@@ -40,6 +40,8 @@ const MAX_TRANSPORT_KEY_BYTES: usize = 1024;
 const MAX_VERIFICATION_SKEW_SECS: u64 = 300;
 /// Displayed SAS character count (`XXXXX-XXXXX`).
 pub const VERIFICATION_SAS_LEN: usize = 11;
+/// Fixed number of hexadecimal digits compared after display formatting.
+const SAS_HEX_DIGITS: usize = VERIFICATION_SAS_LEN - 1;
 
 const TRUST_MAGIC: &[u8] = b"P2PMSGR-TRUST-CONTACT";
 const OFFER_MAGIC: &[u8] = b"P2PMSGR-VERIFY-OFFER";
@@ -391,17 +393,16 @@ impl TrustedContactRecord {
         if summary.peer != self.peer {
             return Err(IdentityError::PeerIdMismatch);
         }
-        follow_root(
-            &self.trusted_root,
-            &summary.classical_proof,
-            &summary.current_root,
-            now,
-        )?;
-        if let Some(pin) = &self.pinned_pq_application_key
-            && pin != &summary.pq_application_key
+        // Re-derive the trust anchor and PQ pin from the proofs themselves. A
+        // summary can only be produced by `verify_verification_response`, but
+        // re-evaluation also binds it to this record's previous root and pin.
+        let evaluation =
+            evaluate_contact_proof(self, &summary.classical_proof, &summary.pq_proof, now)?;
+        if summary.current_root != evaluation.current_root
+            || summary.pq_application_key != evaluation.pq_application_key
         {
             return Err(IdentityError::VerificationRejected(
-                "pinned post-quantum key changed",
+                "summary does not match the validated proofs",
             ));
         }
         self.classical_proof = summary.classical_proof.clone();
@@ -574,15 +575,48 @@ impl fmt::Debug for VerificationResponse {
 }
 
 /// Authenticated, caller-displayed result of a complete mutual transcript.
+///
+/// Fields are private so a caller cannot construct a summary that bypasses
+/// transcript validation. Use the getters after [`verify_verification_response`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct VerificationSummary {
-    pub peer: PeerId,
-    pub transcript_hash: [u8; 32],
-    pub sas: String,
-    pub classical_proof: Vec<u8>,
-    pub pq_proof: Vec<u8>,
-    pub current_root: [u8; 32],
-    pub pq_application_key: Vec<u8>,
+    peer: PeerId,
+    transcript_hash: [u8; 32],
+    sas: String,
+    classical_proof: Vec<u8>,
+    pq_proof: Vec<u8>,
+    current_root: [u8; 32],
+    pq_application_key: Vec<u8>,
+}
+
+impl VerificationSummary {
+    pub fn peer(&self) -> PeerId {
+        self.peer
+    }
+
+    pub fn transcript_hash(&self) -> &[u8; 32] {
+        &self.transcript_hash
+    }
+
+    pub fn sas(&self) -> &str {
+        &self.sas
+    }
+
+    pub fn classical_proof(&self) -> &[u8] {
+        &self.classical_proof
+    }
+
+    pub fn pq_proof(&self) -> &[u8] {
+        &self.pq_proof
+    }
+
+    pub fn current_root(&self) -> &[u8; 32] {
+        &self.current_root
+    }
+
+    pub fn pq_application_key(&self) -> &[u8] {
+        &self.pq_application_key
+    }
 }
 
 /// Generate a fresh offer bound to both peers and the local identity proofs.
@@ -686,8 +720,37 @@ pub fn verify_verification_response(
             "response peer binding mismatch",
         ));
     }
+    validate_offer_structure(offer)?;
+    check_freshness(offer.issued_at, now)?;
+    check_nonce(&offer.nonce)?;
     check_freshness(response.issued_at, now)?;
     check_nonce(&response.nonce)?;
+    // Validate the initiator's side of the transcript too. Previously only the
+    // responder's signatures were checked here, which let a local caller treat
+    // a stale or forged offer as authenticated merely because its hash matched.
+    let offer_signing_bytes = offer_signing_bytes(
+        &offer.responder,
+        &offer.nonce,
+        offer.issued_at,
+        &offer.classical_proof,
+        &offer.pq_proof,
+    );
+    verify_application_signature(
+        &offer.classical_proof,
+        IdentityRole::Application,
+        &offer.initiator,
+        &offer_signing_bytes,
+        &offer.signature,
+        now,
+    )?;
+    verify_pq_application_signature(
+        &offer.pq_proof,
+        IdentityRole::Application,
+        &offer.initiator,
+        &offer_signing_bytes,
+        &offer.pq_signature,
+        now,
+    )?;
     let offer_hash: [u8; 32] = Sha256::digest(encode_offer(offer)?).into();
     if response.offer_hash != offer_hash {
         return Err(IdentityError::VerificationRejected(
@@ -802,17 +865,40 @@ pub fn decode_verification_response(input: &str) -> Result<VerificationResponse,
     decode_response(&bytes)
 }
 
-/// Compare a user-entered SAS in constant-shape form. The caller must display
-/// the SAS and obtain explicit confirmation before promoting trust.
+/// Compare a user-entered SAS as a fixed-size byte string. The caller must
+/// display the SAS and obtain explicit confirmation before promoting trust.
 pub fn sas_matches(displayed: &str, entered: &str) -> bool {
-    let normalize = |value: &str| -> String {
-        value
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit())
-            .collect::<String>()
-            .to_ascii_uppercase()
+    let (Some(displayed), Some(entered)) = (normalize_sas(displayed), normalize_sas(entered))
+    else {
+        return false;
     };
-    normalize(displayed) == normalize(entered)
+    let mut difference = 0u8;
+    for index in 0..SAS_HEX_DIGITS {
+        difference |= displayed[index] ^ entered[index];
+    }
+    difference == 0
+}
+
+/// Accept the displayed grouping plus case-insensitive hex input, but require
+/// exactly ten hexadecimal digits so comparison is always the same length.
+fn normalize_sas(value: &str) -> Option<[u8; SAS_HEX_DIGITS]> {
+    let mut digits = [0u8; SAS_HEX_DIGITS];
+    let mut index = 0;
+    for byte in value.bytes() {
+        let digit = match byte {
+            b'0'..=b'9' => byte,
+            b'a'..=b'f' => byte - (b'a' - b'A'),
+            b'A'..=b'F' => byte,
+            b'-' | b' ' => continue,
+            _ => return None,
+        };
+        if index == SAS_HEX_DIGITS {
+            return None;
+        }
+        digits[index] = digit;
+        index += 1;
+    }
+    (index == SAS_HEX_DIGITS).then_some(digits)
 }
 
 fn offer_signing_bytes(
@@ -995,10 +1081,26 @@ fn validate_name(name: Option<String>) -> Result<Option<String>, IdentityError> 
                     "display name is empty or too long".to_owned(),
                 ));
             }
+            if value.chars().any(is_unsafe_display_char) {
+                return Err(IdentityError::InvalidTrustedContact(
+                    "display name contains a control or formatting character".to_owned(),
+                ));
+            }
             Ok(Some(value))
         }
         None => Ok(None),
     }
+}
+
+fn is_unsafe_display_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
 }
 
 fn put_u16(out: &mut Vec<u8>, value: u16) {
@@ -1398,6 +1500,128 @@ mod tests {
             evaluate_contact_proof(&tampered_record, &[], &[], now()).is_err(),
             "a stored pin that disagrees with the certified proof must fail closed"
         );
+    }
+
+    #[test]
+    fn display_names_reject_control_and_formatting_characters() {
+        let (alice, _) = paired_identities();
+        for name in [
+            "bad\nname".to_owned(),
+            "bad\u{202E}name".to_owned(),
+            "bad\u{200B}name".to_owned(),
+        ] {
+            assert!(
+                TrustedContactRecord::new_unverified(
+                    alice.peer_id(),
+                    alice.public_key_bytes(),
+                    Some(name),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn sas_comparison_requires_the_fixed_ten_digit_shape() {
+        let displayed = "A1B2C-D4E5F";
+        assert!(sas_matches(displayed, "a1b2cd4e5f"));
+        assert!(sas_matches(displayed, "a1b2c d4e5f"));
+        assert!(!sas_matches(displayed, "a1b2cd4e5"));
+        assert!(!sas_matches(displayed, "a1b2cd4e5f0"));
+        assert!(!sas_matches(displayed, "a1b2cd4e5g"));
+    }
+
+    #[test]
+    fn stale_or_forged_offers_do_not_produce_an_authenticated_summary() {
+        let (alice, bob) = paired_identities();
+        let current = now();
+        let mut stale_offer =
+            new_verification_offer(&alice, bob.peer_id(), current).expect("fresh offer");
+        stale_offer.issued_at = current - 10_000;
+        let stale_signing_bytes = offer_signing_bytes(
+            &stale_offer.responder,
+            &stale_offer.nonce,
+            stale_offer.issued_at,
+            &stale_offer.classical_proof,
+            &stale_offer.pq_proof,
+        );
+        stale_offer.signature = alice
+            .sign_with_role(IdentityRole::Application, &stale_signing_bytes)
+            .expect("stale classical signature");
+        stale_offer.pq_signature = alice
+            .pq_sign_with_role(IdentityRole::Application, &stale_signing_bytes)
+            .expect("stale PQ signature");
+
+        let classical_proof = bob.proof().to_bytes();
+        let pq_proof = bob.pq_proof_bytes();
+        let nonce = random_nonce().expect("nonce");
+        let stale_offer_hash: [u8; 32] =
+            Sha256::digest(encode_offer(&stale_offer).expect("encode stale offer")).into();
+        let transcript = transcript_bytes(
+            &stale_offer_hash,
+            &alice.peer_id(),
+            &bob.peer_id(),
+            &nonce,
+            current,
+            &classical_proof,
+            &pq_proof,
+        );
+        let stale_response = VerificationResponse {
+            initiator: alice.peer_id(),
+            responder: bob.peer_id(),
+            offer_hash: stale_offer_hash,
+            nonce,
+            issued_at: current,
+            classical_proof,
+            pq_proof,
+            signature: bob
+                .sign_with_role(IdentityRole::Application, &transcript)
+                .expect("fresh classical signature"),
+            pq_signature: bob
+                .pq_sign_with_role(IdentityRole::Application, &transcript)
+                .expect("fresh PQ signature"),
+        };
+        assert!(
+            verify_verification_response(&stale_offer, &stale_response, current).is_err(),
+            "a signed but stale offer must not be authenticated later"
+        );
+
+        let offer = new_verification_offer(&alice, bob.peer_id(), now()).expect("offer");
+        let response = accept_verification_offer(&bob, &offer, now()).expect("response");
+        let mut forged_offer = offer.clone();
+        forged_offer.signature[0] ^= 0x01;
+        assert!(
+            verify_verification_response(&forged_offer, &response, now()).is_err(),
+            "a modified offer signature must not be authenticated"
+        );
+    }
+
+    #[test]
+    fn apply_verified_rejects_a_summary_backed_by_a_different_identity() {
+        let (alice, bob) = paired_identities();
+        let third = Identity::generate().expect("third");
+        let offer = new_verification_offer(&alice, bob.peer_id(), now()).expect("offer");
+        let response = accept_verification_offer(&bob, &offer, now()).expect("response");
+        let summary = verify_verification_response(&offer, &response, now()).expect("summary");
+
+        let third_offer = new_verification_offer(&alice, third.peer_id(), now()).expect("offer");
+        let third_response =
+            accept_verification_offer(&third, &third_offer, now()).expect("response");
+        let third_summary =
+            verify_verification_response(&third_offer, &third_response, now()).expect("summary");
+
+        let mut forged = summary.clone();
+        forged.classical_proof = third_summary.classical_proof.clone();
+        forged.pq_proof = third_summary.pq_proof.clone();
+        forged.current_root = third_summary.current_root;
+        forged.pq_application_key = third_summary.pq_application_key.clone();
+        let mut record = unverified_record(&bob);
+        record.trusted_root = bob.initial_root();
+        assert!(
+            record.apply_verified(&forged, now()).is_err(),
+            "proofs for another PeerId must not promote this contact"
+        );
+        assert_ne!(record.state(), ContactTrustState::Verified);
     }
 
     #[test]

@@ -277,7 +277,7 @@ pub struct NetworkPrivacyStatus {
 impl Default for NetworkPrivacyStatus {
     fn default() -> Self {
         Self {
-            transport_mode: TransportPrivacyMode::Direct,
+            transport_mode: TransportPrivacyMode::default(),
             socks5_proxy_configured: false,
             dial_policy: DialPolicy::DirectAllowed,
             identify_enabled: false,
@@ -345,6 +345,13 @@ mod tests {
             assert!(mode.description().contains("no direct fallback"));
         }
         assert!(!TransportPrivacyMode::Direct.uses_external_socks5());
+    }
+
+    #[test]
+    fn privacy_status_default_matches_the_configured_fail_closed_route() {
+        let status = NetworkPrivacyStatus::default();
+        assert_eq!(status.transport_mode, TransportPrivacyMode::ExternalSocks5);
+        assert!(!status.socks5_proxy_configured);
     }
 
     #[test]

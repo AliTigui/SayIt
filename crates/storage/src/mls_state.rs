@@ -417,9 +417,9 @@ pub(crate) fn collect_mls_watermarks(
                 "MLS group state does not match its chain".to_owned(),
             ));
         }
-        // The reserved global provider bucket is verified and anchored, but it
-        // is not an application conversation and must not consume the group
-        // budget.
+        // The reserved global provider bucket is verified and anchored too. It
+        // shares the same hard table bound as application conversations, so
+        // the persisted watermark vector cannot exceed that bound.
         if u64::try_from(watermarks.len()).unwrap_or(u64::MAX) > MAX_MLS_GROUPS {
             return Err(StorageError::MlsStateFull);
         }

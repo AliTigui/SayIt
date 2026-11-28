@@ -21,16 +21,19 @@ python3 scripts/generate_sbom.py \
 ```
 
 Both commands run fail-closed self-tests before invoking Cargo. The generated
-`sbom/` directory is ignored because it is an artifact, not source.
+`sbom/root.spdx.json` and `sbom/fuzz.spdx.json` are committed baselines for the
+current lockfiles. Regenerate them whenever `Cargo.lock` or `fuzz/Cargo.lock`
+changes; the security workflow compares the committed files byte-for-byte with
+fresh output and with a second regeneration.
 
 ## Record boundary
 
 Package counts, relationship counts, and `Cargo.lock` SHA-256 digests quoted in
-milestone/security records are historical pre-v3 results where presented as
-final. Historical post-PQ connection-admission and historical post-transport SBOM
-and gate results are separated from current metadata/privacy results in `SECURITY_TESTS.md` sections 8 and 12 and `PROJECT_STATUS.md`.
-This document describes the generator and its scope, not a current count or
-hash.
+older milestone/security records are historical results where presented as
+final. Current committed baseline checks and the exact current digests are
+recorded in `SECURITY_TESTS.md` section 13; older trees are separated there and
+in earlier sections. This document describes the generator and its scope, not a
+count or hash claim.
 
 ## What is recorded
 
@@ -44,10 +47,10 @@ Each document contains:
 - `DEPENDS_ON` relationships from Cargo's resolved graph;
 - the SHA-256 digest of the exact `Cargo.lock` used.
 
-The security workflow generates both SBOMs and checks that regeneration is
-byte-for-byte identical. Release builds copy them into `dist/` as
-`sbom-root.spdx.json` and `sbom-fuzz.spdx.json`, so the published `SHA256SUMS`
-covers them as well.
+The security workflow checks the committed baselines against fresh generation
+and verifies that a second regeneration is byte-for-byte identical. Release
+builds copy them into `dist/` as `sbom-root.spdx.json` and
+`sbom-fuzz.spdx.json`, so the published `SHA256SUMS` covers them as well.
 
 ## Determinism and privacy
 

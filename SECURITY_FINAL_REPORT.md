@@ -1,7 +1,7 @@
 # Security Final Report
 
 - Date: 2026-11-28
-- Scope: local, uncommitted worktree based on `HEAD 1b17ef7eaf1f696fae1860e1e0923b0002a6fd6c`. Current source and the newly rerun gates are authoritative; older documents that name `34968e4`, `SCHEMA_V5`/`V6`, seven fuzz targets, or old test counts are historical.
+- Scope: local, uncommitted worktree based on `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`. Current source and the locally executed gates in `SECURITY_TESTS.md` section 13 are authoritative; older documents that name `34968e4`, `1b17ef7`, `SCHEMA_V5`/`V6`, seven fuzz targets, or old test counts are historical.
 - Evidence boundary: local source review, locally executed Rust tests, local static checks, local advisory/SBOM commands, and official public documentation for Signal/Session comparisons. No CI run, commit, push, PR, review, merge, release, external audit, two-machine trial, packet capture, visual GUI inspection, signed artifact, build attestation, or production-readiness verification is claimed.
 
 ## 1. Executive conclusion
@@ -47,7 +47,7 @@ No claim of Tor/onion anonymity, full metadata confidentiality, traffic-analysis
 
 ### 3.2 Identity authentication
 
-**Implemented.** `crates/identity/src/trust.rs` stores public-only `TrustedContactRecord`s with `Unverified`, `Verified`, `Changed`, and `Compromised` states. The mutual flow binds peers, nonces, timestamps, offer hash, classical and PQ proofs, and both classical and PQ application signatures. SAS is SHA-256 transcript-derived and displayed as `XXXXX-XXXXX`. The library defaults to `AllowUnverified`; the desktop opts into `RequireVerified`. Changed SAS/root discontinuity marks `Changed`; revoked state marks `Compromised`; recovery requires an explicit reset workflow.
+**Implemented.** `crates/identity/src/trust.rs` stores public-only `TrustedContactRecord`s with `Unverified`, `Verified`, `Changed`, and `Compromised` states. The mutual flow binds peers, nonces, timestamps, offer hash, classical and PQ proofs, and both classical and PQ application signatures. SAS is SHA-256 transcript-derived and displayed as `XXXXX-XXXXX`. Offer structure, freshness, classical/PQ signatures, role-key uniqueness, seed/proof consistency, and unsafe display-name characters are validated strictly; future-dated delegations are rejected. `apply_verified` revalidates proof, root, and PQ pin state. The library defaults to `AllowUnverified`; the desktop opts into `RequireVerified`. Changed SAS/root discontinuity marks `Changed`; revoked state marks `Compromised`; recovery requires an explicit reset workflow.
 
 **Limits.** SAS is a 40-bit human comparison value, not a legal-identity proof. The first verification has no prior root anchor. Verification strings do not contain display names. Trust is never derived from a valid proof, certificate, proxy, relay, or connection. Contact labels are local and may be embedded in an out-of-band contact URI.
 
@@ -83,19 +83,19 @@ No claim of Tor/onion anonymity, full metadata confidentiality, traffic-analysis
 
 ### 3.8 Local storage security
 
-**Implemented.** Schema-v7 `trusted_contacts` records are encrypted with profile-bound AAD and indexed by HMAC blind index; authoritative trust state is inside authenticated ciphertext. Vault creation uses Argon2id with bounded import parameters, a random master key, wrapped per-purpose keys, restrictive Unix permissions, and weak-vault rewrap. Unix parent-chain and database-sidecar symlink rejection is in `crates/storage/src/lib.rs`. MLS state, attachments, and control logs have size/count bounds.
+**Implemented.** Schema-v7 `trusted_contacts` records are encrypted with profile-bound AAD and indexed by HMAC blind index; authoritative trust state is inside authenticated ciphertext. Vault creation uses Argon2id with bounded import parameters, a random master key, wrapped per-purpose keys, restrictive Unix permissions, and weak-vault rewrap. Password change guards the exact old profile header in one transaction and fails closed with `RollbackDetected` if that header changed; WAL and SHM sidecars are created and restricted to `0600`. Unix parent-chain and database-sidecar symlink rejection is in `crates/storage/src/lib.rs`. MLS state, attachments, and control logs have size/count bounds.
 
 **Limits.** Whole-vault restore including the anchor is undetectable locally. Windows reparse-point/ACL hardening is not implemented. Explicit deletion is not secure erasure on SSD/CoW media. Blind indexes leak equality/frequency. No protection exists against a compromised endpoint, OS, or memory reader.
 
 ### 3.9 Offline delivery
 
-**Implemented.** The queue is bounded at 16 envelopes of at most 8 KiB each, stored as ciphertext in the vault, locally expired after 24 hours, and legacy `expires_at = 0` records receive a fresh local expiry on restore. Peer timestamps are never authoritative. Only an MLS-authenticated receipt for the exact peer and message deletes a queued envelope; a transport acknowledgement is insufficient. Retry occurs only after an observed local `Connected` event.
+**Implemented.** The queue is bounded at 16 envelopes of at most 8 KiB each, stored as ciphertext in the vault, locally expired after 24 hours, and legacy `expires_at = 0` records receive a fresh local expiry on restore. Peer timestamps are never authoritative. Only an MLS-authenticated receipt for the exact peer and message deletes a queued envelope; a transport acknowledgement is insufficient. The controller checks the expected recipient before MLS decryption, and the conversation records one receipt per sender for each outgoing message so a group peer cannot change delivery state with another member's acknowledgement. Retry occurs only after an observed local `Connected` event.
 
 **Limits.** There is no remote mailbox, no server-side store-and-forward, and no delivery if the recipient never returns. `Queued` is not `Delivered`; `SentToPeer` remains unconfirmed. Expiry is local only.
 
 ### 3.10 Engineering maturity
 
-**Implemented.** Workspace formatting, diagnostics, check, clippy, serialized tests, desktop GUI/native features, fuzz workspace check/clippy, root/fuzz advisories, and deterministic SBOM regeneration were run locally. The security workflow defines diagnostic, SBOM, ten-target fuzz smoke, audit, and deny jobs. Ten fuzz targets are declared, including v4 envelope, trusted-contact, and vault-DB harnesses.
+**Implemented.** Workspace formatting, diagnostics, check, clippy, serialized tests, desktop GUI/native features, fuzz workspace check/clippy, root/fuzz advisories, and deterministic SBOM regeneration were run locally. The security workflow defines diagnostic and advisory jobs, pins `cargo-audit 0.23.0`, `cargo-deny 0.22.1`, and `cargo-fuzz 0.13.2`, verifies committed SBOM baselines, and derives its fuzz smoke from all ten declared targets. CI scope limits are recorded in `docs/CI_LIMITATIONS.md`.
 
 **Limits.** `cargo-fuzz` is unavailable locally; no fuzz campaign or corpus evidence is claimed. The workflow fuzz smoke is only 30 seconds per target. No current CI result is available for this dirty tree. Signed artifacts, build provenance, reproducible builds, key rotation, external review, and production-readiness evidence are absent.
 
@@ -108,16 +108,19 @@ The authoritative, command-by-command record is `SECURITY_TESTS.md` section 13. 
 | Formatting, diff hygiene, diagnostics | Passed; diagnostic guard checked 75 Rust sources. |
 | Workspace check and clippy | Passed with `--offline --locked --all-targets -- -D warnings`. |
 | Fuzz workspace check and clippy | Passed for all ten targets; `cargo-fuzz` unavailable. |
-| Identity library | 67 passed, 0 failed. |
-| Network library | 60 passed, 0 failed. |
-| Chat library | 78 passed, 0 failed. |
+| Identity library | 74 passed, 0 failed. |
+| Network library | 62 passed, 0 failed. |
+| Chat library | 82 passed, 0 failed in the final workspace aggregate; no separate standalone rerun after the final GUI assertion fix. |
+| Messaging library | 27 passed, 0 failed. |
 | Desktop GUI feature | 24 passed, 0 failed. |
 | Desktop native feature | Check, clippy, and build passed; no visual inspection. |
 | Targeted trust/offline/v4/refresh gates | Trust integration 2/0; v4 malformed headers 1/0; v4 receive gate 1/0; ambiguous route 1/0; key refresh 2/0; offline integration 2/0; PQ pin and offline helper tests passed. |
+| Fuzz boundary coverage | `scripts/list_fuzz_targets.py` passed with all ten declared targets and required codec/trust/at-rest boundaries. |
+| Workflow definition | YAML parse passed; the workflow pins audit/deny/fuzz tool versions, checks committed SBOM baselines, and derives fuzz smoke from all declared targets. No CI execution is claimed. |
 | Root advisories | 713 dependencies scanned; 0 vulnerabilities; 5 allowed unmaintained warnings; deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
 | Fuzz advisories | 489 dependencies scanned; 0 vulnerabilities; 2 allowed unmaintained warnings; deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
-| SBOM determinism | Root and fuzz regeneration passed byte comparison; root lock SHA-256 `e3d1117924e2183740d309a6f3f6a49ecd31b1c8b61ab01432de1594e15b5a11`; fuzz lock SHA-256 `8857a0034651772d93b2d745f9351ae50d59e5aa5fea0baa53c1221d3757588f`. |
-| Full workspace aggregate | 428 passed, 0 failed across 28 non-empty suites; chat 100, core 4, crypto 9, desktop 21, files 21, groups 30, identity 70, messaging 29, network 80, security 11, storage 53; 0 doc-tests. |
+| SBOM baselines and determinism | Regeneration byte-matched committed `sbom/root.spdx.json` and `sbom/fuzz.spdx.json` and a second regeneration; root lock SHA-256 `e3d1117924e2183740d309a6f3f6a49ecd31b1c8b61ab01432de1594e15b5a11`; fuzz lock SHA-256 `8857a0034651772d93b2d745f9351ae50d59e5aa5fea0baa53c1221d3757588f`. |
+| Full workspace aggregate | 442 passed, 0 failed across 28 non-empty suites; chat 104, core 4, crypto 9, desktop 21, files 21, groups 30, identity 77, messaging 30, network 82, security 11, storage 53; 0 doc-tests. |
 
 These gates demonstrate local build/test/static consistency only. They do not prove runtime anonymity, external interoperability on two machines, absence of all vulnerabilities, or production safety.
 
@@ -147,7 +150,7 @@ For this project, scores are capped by the absence of external review, current C
 | Pseudonymity | 3/5 | 2/5 | 5/5 | This project uses stable `PeerId`s and encrypted local labels. Signal accounts are phone-number based. Session explicitly documents Ed25519 Account IDs with no phone/email requirement and new key pairs generated on-device. |
 | Local storage security | 3/5 | 3/5 | 2/5 | This project has Argon2id/XChaCha20-Poly1305/AAD/blind indexes/symlink checks but no full-vault rollback or secure erasure guarantee. Signal/Session local storage implementations were not source-reviewed; the evidence-limited score reflects public architectural awareness rather than verified code. Session's local-storage specifics were not established by the reviewed official pages. |
 | Offline delivery | 2/5 | 5/5 | 4/5 | This project only retries local ciphertext after reconnect; no server mailbox exists. Signal's Sesame specification defines server mailboxes, prekeys, and asynchronous delivery. Session nodes store messages until expiry in the recipient swarm. |
-| Engineering maturity | 3/5 | 5/5 | 3/5 | This project passed local gates but lacks CI confirmation for the dirty tree, external audit, signing, provenance, reproducibility, and fuzz campaigns. Signal has mature public specifications, deployments, and extensive published analysis. Session has public protocol docs and deployment, but V2 is in development and no source audit/release verification was performed here. |
+| Engineering maturity | 3/5 | 5/5 | 3/5 | This project passed local gates and now has committed SBOM baselines, pinned security tools, and a bounded workflow design, but lacks CI confirmation for the dirty tree, external audit, signing, provenance, reproducibility, and fuzz campaigns. Signal has mature public specifications, deployments, and extensive published analysis. Session has public protocol docs and deployment, but V2 is in development and no source audit/release verification was performed here. |
 
 ### Interpretation
 
@@ -160,7 +163,7 @@ For this project, scores are capped by the absence of external review, current C
 
 | Phase | Status | Final source-backed outcome |
 | --- | --- | --- |
-| 0 — source-first audit | Resolved | Roadmap created after source-first inspection of the dirty worktree and authoritative `HEAD 1b17ef7...`. |
+| 0 — source-first audit | Resolved | Roadmap created after source-first inspection of the dirty worktree at `HEAD 522017f...`. |
 | 1 — identity/trust | Resolved with limits | Persistent encrypted trust records, mutual SAS flow, trust policy, GUI wiring, and verified-pin source. |
 | 2 — route honesty | Partial by design | External SOCKS5 default, managed Tor rejected, no direct fallback in proxy mode; managed Tor/onion deferred. |
 | 3 — metadata review | Resolved as review | v4 adversarial tests and observer inventory; no traffic-shaping features added. |

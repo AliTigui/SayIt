@@ -141,19 +141,25 @@ impl NetworkOptions {
             })?)
         };
 
-        if self.transport_mode == TransportPrivacyMode::ExternalSocks5 && socks5_proxy.is_none() {
+        if self.transport_mode.uses_external_socks5() && socks5_proxy.is_none() {
             return Err(
                 "External SOCKS5 route requires a proxy IP address and port; direct fallback is disabled"
                     .to_owned(),
             );
         }
-        if self.transport_mode != TransportPrivacyMode::ExternalSocks5 && socks5_proxy.is_some() {
+        if !self.transport_mode.uses_external_socks5() && socks5_proxy.is_some() {
             return Err("SOCKS5 proxy requires an external SOCKS5 route mode".to_owned());
         }
-        if self.transport_mode == TransportPrivacyMode::ExternalSocks5
+        if self.transport_mode.uses_external_socks5()
             && (self.enable_mdns || self.enable_autonat || self.enable_dcutr)
         {
             return Err("external SOCKS5 route disables mDNS, AutoNAT and DCUtR".to_owned());
+        }
+        if self.transport_mode.uses_external_socks5() && self.relay_mode == RelayMode::Server {
+            return Err(
+                "external SOCKS5 route cannot serve as a relay; no listener can accept reservations"
+                    .to_owned(),
+            );
         }
 
         if self.enable_kad && kad_bootstrap_peers.is_empty() {
@@ -226,7 +232,7 @@ pub fn file_send_summary() -> &'static str {
 /// Detailed network wording is opt-in so the default screen stays calm. All
 /// values remain off/empty unless the user changes them explicitly.
 pub fn network_settings_details() -> &'static str {
-    "Optional capabilities are off and address lists are empty by default. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. An external SOCKS5 route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. AutoNAT, mDNS and DCUtR are disabled with external SOCKS5 routes. Managed Tor/onion services are not integrated in this build and fail closed if selected. MLS v3 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but relays and proxies still observe IP, timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. There is no Tor/I2P/mixnet, anonymity, or complete metadata privacy claim. Settings apply when the network worker starts: lock and unlock the vault after changing them."
+    "The transport route defaults to external SOCKS5 and fails closed until you enter a proxy address; optional discovery and relays are off and address lists are empty by default. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. An external SOCKS5 route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. It also cannot act as a relay server because it has no listener. AutoNAT, mDNS and DCUtR are disabled with external SOCKS5 routes. Managed Tor/onion services are not integrated in this build and fail closed if selected. MLS v3 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but relays and proxies still observe IP, timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. There is no Tor/I2P/mixnet, anonymity, or complete metadata privacy claim. Settings apply when the network worker starts: lock and unlock the vault after changing them."
 }
 
 fn channel_group_label(status: ChannelGroupStatus) -> String {
@@ -1231,10 +1237,9 @@ mod tests {
                 .value
                 .clone()
         };
-        assert!(value("Transport mode").contains("Direct TCP + Noise"));
-        assert!(value("Transport mode").contains("QUIC hybrid KEX"));
-        assert!(value("Transport mode").contains("not anonymous"));
-        assert!(value("Transport mode").contains("PeerId auth classical"));
+        assert!(value("Transport mode").contains("External SOCKS5 required by default"));
+        assert!(value("Transport mode").contains("Tor not verified"));
+        assert!(value("Transport mode").contains("no direct fallback"));
         assert_eq!(value("SOCKS5 proxy"), "Not configured");
         assert!(value("Key agreement").contains("0x0051"));
         assert!(value("Key agreement").contains("ML-DSA-65"));

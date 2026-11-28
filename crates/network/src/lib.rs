@@ -1776,6 +1776,12 @@ fn validate_config(config: &NetworkConfig) -> Result<(), NetworkError> {
                 "external SOCKS5 route disables mDNS, AutoNAT and DCUtR".to_owned(),
             ));
         }
+        if config.relay_mode == RelayMode::Server {
+            return Err(NetworkError::InvalidConfig(
+                "external SOCKS5 route cannot serve as a relay: no listener can accept reservations"
+                    .to_owned(),
+            ));
+        }
     } else if config.socks5_proxy.is_some() {
         return Err(NetworkError::InvalidConfig(
             "SOCKS5 proxy address requires an external SOCKS5 route mode".to_owned(),
@@ -3068,12 +3074,15 @@ fn build_swarm(
     let direct_transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> =
         if let Some(pq_config) = config.pq_transport.clone() {
             let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-            libp2p::tcp::tokio::Transport::new(Default::default())
-                .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                .authenticate(security)
-                .multiplex(libp2p::yamux::Config::default())
-                .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
-                .boxed()
+            PerIpPendingTransport::new(
+                libp2p::tcp::tokio::Transport::new(Default::default())
+                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                    .authenticate(security)
+                    .multiplex(libp2p::yamux::Config::default())
+                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                config.max_connections_per_ip,
+            )
+            .boxed()
         } else {
             let noise_direct =
                 libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
@@ -3106,21 +3115,27 @@ fn build_swarm(
                 .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
             if let Some(pq_config) = config.pq_transport.clone() {
                 let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-                socks5::Socks5OnlyTransport::new(proxy)
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(security)
-                    .multiplex(libp2p::yamux::Config::default())
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
-                    .boxed()
+                PerIpPendingTransport::new(
+                    socks5::Socks5OnlyTransport::new(proxy)
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(security)
+                        .multiplex(libp2p::yamux::Config::default())
+                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                    config.max_connections_per_ip,
+                )
+                .boxed()
             } else {
                 let noise_proxy =
                     libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-                socks5::Socks5OnlyTransport::new(proxy)
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(noise_proxy)
-                    .multiplex(libp2p::yamux::Config::default())
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
-                    .boxed()
+                PerIpPendingTransport::new(
+                    socks5::Socks5OnlyTransport::new(proxy)
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(noise_proxy)
+                        .multiplex(libp2p::yamux::Config::default())
+                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                    config.max_connections_per_ip,
+                )
+                .boxed()
             }
         } else {
             direct_transport
@@ -4194,10 +4209,18 @@ mod tests {
         assert!(matches!(
             validate_config(&NetworkConfig {
                 transport_mode: TransportPrivacyMode::Direct,
-                ..base
+                ..base.clone()
             }),
             Err(NetworkError::InvalidConfig(reason))
                 if reason.contains("requires an external SOCKS5 route mode")
+        ));
+        assert!(matches!(
+            validate_config(&NetworkConfig {
+                relay_mode: RelayMode::Server,
+                ..base
+            }),
+            Err(NetworkError::InvalidConfig(reason))
+                if reason.contains("cannot serve as a relay")
         ));
     }
 

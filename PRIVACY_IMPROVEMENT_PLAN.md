@@ -1,6 +1,6 @@
 # Privacy Improvement Plan (Q0–Q5)
 
-This is a **local engineering plan**, not an external audit, not a privacy guarantee, and not a claim that the app is equivalent to Signal or Session. It follows the P0–P14 closeout. Q0–Q5 below are historical plan phases recorded against an earlier tree. The current worktree is based on `HEAD 34968e4` and adds three local, uncommitted changes: a fail-closed SOCKS5-only default (`TransportPrivacyMode::TorRequired`) with explicit `direct()` opt-in, a production v4 application wire with fresh random per-frame route tags and MAC-based group selection, and at-rest hardening (96 MiB/t=4/p=1 Argon2id, weak-vault rewrap on unlock, and restricted SQLite sidecar permissions). No CI, release, commit, push, PR, review, merge, user/manual, or external verification claim is made.
+This is a **local engineering plan**, not an external audit, not a privacy guarantee, and not a claim that the app is equivalent to Signal or Session. It follows the P0–P14 closeout. Q0–Q5 below are historical plan phases recorded against an earlier tree. The current worktree is based on `HEAD 522017f` and adds three local, uncommitted changes: a fail-closed SOCKS5-only default (`TransportPrivacyMode::ExternalSocks5`) with explicit `direct()` opt-in, a production v4 application wire with fresh random per-frame route tags and MAC-based group selection, and at-rest hardening (96 MiB/t=4/p=1 Argon2id, weak-vault rewrap on unlock, and restricted SQLite sidecar permissions). No CI, release, commit, push, PR, review, merge, user/manual, or external verification claim is made.
 
 ## 1. What “fixed” can honestly mean
 
@@ -63,9 +63,9 @@ This app must not claim Session parity. Matching Session’s IP protection would
 
 Source review of `crates/network/src/lib.rs`, `crates/network/src/privacy.rs`, `crates/messaging/src/envelope.rs`, `crates/chat/src/setup.rs`, `crates/files/src/frame.rs`, `crates/groups/src/lib.rs`, and `apps/desktop/src/{app.rs,model.rs}` found:
 
-- Default transport is now `TorRequired`: a user-supplied SOCKS5 proxy is mandatory, no direct listener or fallback is created, and startup fails closed without a valid proxy. Direct TCP/QUIC transport is only an explicit opt-in through `NetworkConfig::direct()` / `NetworkOptions::direct()`. A configured route is not a verified Tor route and is not anonymity.
+- Default transport is now `ExternalSocks5` (legacy `TorRequired` has the same behavior): a user-supplied SOCKS5 proxy is mandatory, no direct listener or fallback is created, and startup fails closed without a valid proxy. Direct TCP/QUIC transport is only an explicit opt-in through `NetworkConfig::direct()` / `NetworkOptions::direct()`. A configured route is not a verified Tor route and is not anonymity.
 - Optional relay mode is off/empty by default; relay addresses must be direct `/p2p/<peer-id>` addresses and `/p2p-circuit` is rejected in configuration.
-- `TransportPrivacyMode::TorRequired` selects a configured SOCKS5-only outbound route; without a valid proxy address it fails closed before a dial is created. It is not a verified Tor route.
+- `TransportPrivacyMode::ExternalSocks5` selects a configured SOCKS5-only outbound route; legacy `TorRequired` aliases the same policy. Without a valid proxy address it fails closed before a dial is created. It is not a verified Tor route.
 - Legacy v2 and v3 application envelopes expose stable metadata before MLS payload decryption. They remain only as compatibility/adversarial test artifacts; production v4 paths reject them.
 - Stable identifiers include PeerId, transport key, Application/File/Mls role keys, conversation ID, transaction ID, transfer ID, channel ID, and sequence. Q4 does not change these identities.
 - Q1 adds a `DialPolicy::RelayOnly` route that rejects direct application dials and requires an observed relayed path.

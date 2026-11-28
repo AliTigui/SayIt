@@ -674,10 +674,28 @@ impl Session {
         )?;
         let mut kdf_blob = vec![ARGON2_ID_V1];
         kdf_blob.extend_from_slice(&new_params.to_bytes());
-        self.conn.execute(
-            "UPDATE profile SET kdf_salt = ?1, kdf_params = ?2, wrapped_master = ?3 WHERE id = 1",
-            params![new_salt.to_vec(), kdf_blob, wrapped_master],
+        let mut old_kdf_blob = vec![ARGON2_ID_V1];
+        old_kdf_blob.extend_from_slice(&record.params.to_bytes());
+
+        // Guard the exact authenticated header so a concurrent password change
+        // cannot be silently overwritten by this one.
+        let transaction = self.conn.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE profile SET kdf_salt = ?1, kdf_params = ?2, wrapped_master = ?3
+             WHERE id = 1 AND kdf_salt = ?4 AND kdf_params = ?5 AND wrapped_master = ?6",
+            params![
+                new_salt.to_vec(),
+                kdf_blob,
+                wrapped_master,
+                record.kdf_salt.to_vec(),
+                old_kdf_blob,
+                record.wrapped_master.clone(),
+            ],
         )?;
+        if changed != 1 {
+            return Err(StorageError::RollbackDetected);
+        }
+        transaction.commit()?;
         self.params = new_params;
         Ok(())
     }
@@ -1037,11 +1055,36 @@ fn restrict_database_files(path: &Path) -> io::Result<()> {
         let mut name = OsString::from(path.as_os_str());
         name.push(suffix);
         let sidecar = PathBuf::from(name);
-        if sidecar.exists() {
-            restrict_file(&sidecar)?;
+        // SQLite creates WAL/SHM lazily. Create them here before restricting so
+        // a sidecar that appears after open cannot inherit permissive modes.
+        if !sidecar.exists() {
+            create_sidecar(&sidecar)?;
         }
+        restrict_file(&sidecar)?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn create_sidecar(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map(|_| ())
+}
+
+#[cfg(not(unix))]
+fn create_sidecar(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map(|_| ())
 }
 
 #[cfg(unix)]

@@ -161,7 +161,7 @@ fn wrong_sas_blocks_setup_and_correct_mutual_sas_promotes_trust() {
     let fresh_summary = verify_verification_response(&decoded_offer, &decoded_response, now)
         .expect("fresh summary");
     alice
-        .complete_contact_verification(&response, &fresh_summary.sas)
+        .complete_contact_verification(&response, fresh_summary.sas())
         .expect("correct SAS");
     assert_eq!(
         alice

@@ -173,6 +173,11 @@ impl RoleDelegation {
                 "delegation validity window is empty".to_owned(),
             ));
         }
+        if now < self.issued_at {
+            return Err(IdentityError::InvalidIdentityProof(
+                "delegation is not yet valid".to_owned(),
+            ));
+        }
         if now > self.expires_at {
             return Err(IdentityError::ExpiredCertificate);
         }
@@ -432,6 +437,29 @@ mod tests {
         assert_eq!(
             identity.delegate_role(IdentityRole::Device, delegated_key(9), 1, now, now + 60),
             Err(IdentityError::WrongRole)
+        );
+    }
+
+    #[test]
+    fn future_dated_delegations_are_rejected() {
+        let identity = Identity::generate().expect("identity");
+        let now = unix_time_seconds();
+        let grant = identity
+            .delegate_role(
+                IdentityRole::Application,
+                delegated_key(10),
+                1,
+                now + 60,
+                now + 3600,
+            )
+            .expect("signed future grant");
+        assert!(
+            matches!(
+                identity.resolve_delegated_grant(&[grant], IdentityRole::Application, now),
+                Err(IdentityError::InvalidIdentityProof(reason))
+                    if reason.contains("not yet valid")
+            ),
+            "a signed grant from the future must not become active early"
         );
     }
 

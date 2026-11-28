@@ -10,6 +10,14 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_AUDIT_VERSION: 0.23.0
+  CARGO_DENY_VERSION: 0.22.1
+  CARGO_FUZZ_VERSION: 0.13.2
+
+# These gates verify source, locked dependency metadata, bounded fuzz smoke,
+# and diagnostic redaction only. They do not verify Tor/anonymity behavior,
+# timing or metadata resistance, two-machine networking, GUI behavior, release
+# signing, build provenance, reproducibility, or production readiness.
 
 jobs:
   diagnostic-redaction:
@@ -26,30 +34,30 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Generate locked SBOMs
+      - name: Verify committed SBOM baselines
         run: |
           python3 scripts/generate_sbom.py \
             --manifest-path Cargo.toml \
             --workspace-name root \
-            --output sbom/root.spdx.json
+            --output "$RUNNER_TEMP/root.spdx.json"
           python3 scripts/generate_sbom.py \
             --manifest-path fuzz/Cargo.toml \
             --workspace-name fuzz \
-            --output sbom/fuzz.spdx.json
+            --output "$RUNNER_TEMP/fuzz.spdx.json"
+          cmp sbom/root.spdx.json "$RUNNER_TEMP/root.spdx.json"
+          cmp sbom/fuzz.spdx.json "$RUNNER_TEMP/fuzz.spdx.json"
       - name: Verify deterministic regeneration
         run: |
-          cp sbom/root.spdx.json "$RUNNER_TEMP/root.spdx.json"
-          cp sbom/fuzz.spdx.json "$RUNNER_TEMP/fuzz.spdx.json"
           python3 scripts/generate_sbom.py \
             --manifest-path Cargo.toml \
             --workspace-name root \
-            --output sbom/root.spdx.json
+            --output "$RUNNER_TEMP/root-again.spdx.json"
           python3 scripts/generate_sbom.py \
             --manifest-path fuzz/Cargo.toml \
             --workspace-name fuzz \
-            --output sbom/fuzz.spdx.json
-          cmp "$RUNNER_TEMP/root.spdx.json" sbom/root.spdx.json
-          cmp "$RUNNER_TEMP/fuzz.spdx.json" sbom/fuzz.spdx.json
+            --output "$RUNNER_TEMP/fuzz-again.spdx.json"
+          cmp "$RUNNER_TEMP/root.spdx.json" "$RUNNER_TEMP/root-again.spdx.json"
+          cmp "$RUNNER_TEMP/fuzz.spdx.json" "$RUNNER_TEMP/fuzz-again.spdx.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sbom
@@ -63,22 +71,24 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
-      - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+      - name: Install pinned cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+      - name: Verify fuzz tool version
+        run: |
+          cargo fuzz --version | grep -F "$CARGO_FUZZ_VERSION"
+      - name: Verify fuzz boundary coverage
+        run: python3 scripts/list_fuzz_targets.py > "$RUNNER_TEMP/fuzz-targets.txt"
       - name: Build fuzz targets
         working-directory: fuzz
         run: cargo fuzz build
       - name: Run short fuzz campaign
         working-directory: fuzz
         run: |
-          for target in \
-            fuzz_envelope fuzz_v3_envelope fuzz_v4_envelope fuzz_setup \
-            fuzz_file fuzz_channel fuzz_identity_export fuzz_contact_uri \
-            fuzz_trust_contact fuzz_vault_db
+          while IFS= read -r target
           do
             cargo fuzz run "$target" -- \
               -max_total_time=30 -max_len=8192 -timeout=5 -rss_limit_mb=2048
-          done
+          done < "$RUNNER_TEMP/fuzz-targets.txt"
 
   dependency-policy:
     name: Dependency advisories and policy
@@ -89,10 +99,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: security-dependency-policy
-      - name: Install audit tooling
+      - name: Install pinned audit tooling
         run: |
-          cargo install cargo-audit --locked
-          cargo install cargo-deny --locked
+          cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+          cargo install cargo-deny --locked --version "$CARGO_DENY_VERSION"
+      - name: Verify audit tool versions
+        run: |
+          cargo audit --version | grep -F "$CARGO_AUDIT_VERSION"
+          cargo deny --version | grep -F "$CARGO_DENY_VERSION"
       - name: Advisory audit
         run: cargo audit --file Cargo.lock
       - name: License, ban, and source policy

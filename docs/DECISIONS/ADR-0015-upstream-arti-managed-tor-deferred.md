@@ -79,9 +79,10 @@ upstream API was investigated:
 
 ## Verification
 
-Local gates actually run after this change:
+Local gates actually run after this change (historical ADR record; current
+counts are in `SECURITY_TESTS.md` section 13):
 
-- `cargo test -p p2p-network --lib`: **60 passed, 0 failed**. Relevant tests
+- `cargo test -p p2p-network --lib`: **62 passed, 0 failed** on the final tree. Relevant tests
   include `transport_mode_default_is_external_socks5_and_direct_is_opt_in`,
   `managed_tor_mode_is_reserved_and_fails_closed_in_description`,
   `legacy_tor_required_alias_keeps_external_socks5_fail_closed_behavior`,

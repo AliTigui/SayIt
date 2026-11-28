@@ -1,9 +1,9 @@
 # Security Implementation Roadmap
 
 > Evidence boundary (2026-11-28): this roadmap was written after a source-first
-> audit of the clean worktree at `HEAD 1b17ef7eaf1f696fae1860e1e0923b0002a6fd6c`.
-> Historical documentation refers to an uncommitted tree based on `34968e4`;
-> the current source is authoritative. Everything below is local engineering
+> audit at `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`; the worktree now
+> contains uncommitted hardening. Historical documentation refers to older
+> trees and defaults; the current source is authoritative. Everything below is local engineering
 > evidence, not CI, release, external audit, two-machine, packet-capture, or
 > production-readiness evidence.
 
@@ -33,7 +33,7 @@ a human contact. A passed unit test is not an external audit.
 | Identity primitives | Independent classical and ML-DSA-65 roles, certificates with expiry/revocation, authenticated root rotation, PeerId binding, bounded identity export, redacted `Debug` | `crates/identity/src/{lib.rs,bundle.rs,certificate.rs,pq.rs,rotation.rs,envelope.rs}` |
 | Transport | `TransportPrivacyMode::ExternalSocks5` is the fail-closed default: user-supplied SOCKS5 proxy required, no direct listener, no direct fallback, no QUIC in that mode; legacy `TorRequired` keeps the same behavior; `ManagedTor` is reserved and rejected; direct mode is explicit opt-in and labelled non-anonymous; relay-only policy is separate | `crates/network/src/{privacy.rs,socks5.rs,lib.rs}` |
 | PQ transport | Optional `/p2p-messenger/noise-pq/1` layered ML-DSA-65 pin check plus authenticated ML-KEM-768 exchange and sequence-bound AEAD framing; disabled by default and not a PQ PeerId | `crates/network/src/pq_transport.rs`, `crates/network/src/pq_auth.rs` |
-| Storage | Argon2id-wrapped random master key (new vault defaults 96 MiB/t=4/p=1, weak-vault rewrap), HKDF subkeys, XChaCha20-Poly1305 records, HMAC blind indexes, schema v4 control digest log and vault-local anchor, schema v5/v6 encrypted MLS state, restricted Unix permissions | `crates/storage/src/{lib.rs,control_log.rs,mls_state.rs,mls_provider.rs}`, `crates/crypto/src/subkeys.rs` |
+| Storage | Argon2id-wrapped random master key (new vault defaults 96 MiB/t=4/p=1, weak-vault rewrap), HKDF subkeys, XChaCha20-Poly1305 records, HMAC blind indexes, schema v4 control digest log and vault-local anchor, schema v5/v6 encrypted MLS state, schema-v7 encrypted trusted contacts, restricted Unix permissions | `crates/storage/src/{lib.rs,control_log.rs,mls_state.rs,mls_provider.rs}`, `crates/crypto/src/subkeys.rs` |
 | Resource controls | Bounded codecs, pending-socket caps, per-IP pre-auth admission, aggregate and per-protocol request budgets, rate-limiter cleanup, offline queue cap 16, file transfer inactivity deadline | `crates/network/src/lib.rs`, `crates/chat/src/controller.rs`, `crates/files/src/transfer.rs` |
 | Supply-chain basics | Locked builds, pinned dependencies, local audit/deny, fuzz targets, deterministic SBOM generator, SHA-pinned workflow actions, diagnostic redaction guard | `Cargo.lock`, `fuzz/`, `deny.toml`, `.github/workflows/`, `scripts/check_diagnostics.py`, `scripts/generate_sbom.py` |
 
@@ -45,22 +45,26 @@ compromised-endpoint protection, or production readiness.
 
 | Phase | Status | Source-backed result |
 | --- | --- | --- |
-| 0 — source-first audit | Implemented | This roadmap was created only after inspecting the dirty worktree and authoritative `HEAD 1b17ef7eaf1f696fae1860e1e0923b0002a6fd6c`; stale documentation is explicitly superseded by current source. |
-| 1 — contact identity and trust | Implemented with claim limits | `crates/identity/src/trust.rs`, schema-v7 encrypted `trusted_contacts`, controller trust policy/verification APIs, and GUI trust actions. Identity library **67 passed, 0 failed**; trust integration **2 passed, 0 failed**; desktop GUI library **24 passed, 0 failed**. |
-| 2 — route honesty | Partial by design | `ExternalSocks5` is the fail-closed default, `TorRequired` is a legacy alias, `ManagedTor` is rejected, and no public listener exists in that mode. Network library **60 passed, 0 failed**; GUI library **24 passed, 0 failed**. Managed Tor/onion remains deferred in ADR-0015. |
+| 0 — source-first audit | Implemented | This roadmap was created after source-first inspection of the dirty worktree at `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`; stale documentation is explicitly superseded by current source. |
+| 1 — contact identity and trust | Implemented with claim limits | `crates/identity/src/trust.rs`, schema-v7 encrypted `trusted_contacts`, controller trust policy/verification APIs, and GUI trust actions. Identity library **74 passed, 0 failed**; trust integration **2 passed, 0 failed**; desktop GUI library **24 passed, 0 failed**. |
+| 2 — route honesty | Partial by design | `ExternalSocks5` is the fail-closed default, `TorRequired` is a legacy alias, `ManagedTor` is rejected, and no public listener exists in that mode. Network library **62 passed, 0 failed**; GUI library **24 passed, 0 failed**. Managed Tor/onion remains deferred in ADR-0015. |
 | 3 — metadata review | Implemented as a bounded review | v4 malformed-header, wrong-MAC, cross-conversation, and ambiguous-route tests were added and passed; `docs/METADATA_VISIBILITY.md` records observer-by-observer visibility. Batching, jitter, idle padding, and cover traffic were reviewed and not introduced. |
-| 4 — key age/refresh | Implemented | Bounded `KeyRefreshPolicy`, persisted local timestamp, explicit due detection and refresh APIs, and no automatic timer or remote trigger. Targeted key-refresh tests **2 passed, 0 failed**; full chat library **78 passed, 0 failed**. This is scheduling, not post-compromise security. |
+| 4 — key age/refresh | Implemented | Bounded `KeyRefreshPolicy`, persisted local timestamp, explicit due detection and refresh APIs, and no automatic timer or remote trigger. Targeted key-refresh tests **2 passed, 0 failed**; chat library **82 passed, 0 failed** in the final workspace aggregate. This is scheduling, not post-compromise security. |
 | 5 — local storage hardening | Implemented | Unix parent-chain and database-sidecar symlink rejection added in `crates/storage/src/lib.rs`; targeted vault tests **2 passed, 0 failed**. |
 | 6 — PQ pins | Implemented with fail-closed lifecycle | Pins come only from verified trusted-contact records; changed pins require explicit re-verification. Identity changed-pin and chat pin tests passed. |
 | 7 — offline delivery | Implemented without a mailbox | Local 24-hour expiry, fresh local expiry for legacy records, bounded queue, and verified-receipt deletion. Offline helper tests passed; chat offline integration **2 passed, 0 failed**. No central mailbox or server trust was introduced. |
-| 8 — supply chain/release | Implemented with documented gaps | Three new fuzz targets cover v4 envelopes, trusted-contact formats, and arbitrary vault DB images; workflow loop expanded. SBOMs regenerated deterministically. `cargo-fuzz`, signing keys, build provenance, reproducible builds, and long coverage-guided campaigns remain unavailable locally. |
-| 9 — full regression | Resolved locally | Formatting, diff hygiene, diagnostics, workspace check/clippy/test, GUI/native, fuzz check/clippy, root/fuzz audit/deny, and deterministic SBOM regeneration were run on the current tree. Exact results are in `SECURITY_TESTS.md` section 13 and `SECURITY_FINAL_REPORT.md`. No CI or external evidence is claimed. |
+| 8 — supply chain/release | Implemented with documented gaps | Ten fuzz targets are declared and boundary coverage is checked by `scripts/list_fuzz_targets.py`; workflow pins `cargo-fuzz 0.13.2`, `cargo-audit 0.23.0`, and `cargo-deny 0.22.1`; committed root/fuzz SBOM baselines are compared with fresh generation. `cargo-fuzz`, signing keys, build provenance, reproducible builds, long coverage-guided campaigns, and CI execution remain unavailable locally. |
+| 9 — full regression | Resolved locally | Formatting, diff hygiene, diagnostics, workspace check/clippy/test, GUI/native, fuzz check/clippy, root/fuzz audit/deny, and deterministic SBOM regeneration were run on the current tree. Final serialized workspace aggregate: **442 passed, 0 failed**. Exact results are in `SECURITY_TESTS.md` section 13 and `SECURITY_FINAL_REPORT.md`. No CI or external evidence is claimed. |
 
-## 3. Remaining weaknesses and implementation plan
+## 3. Original weakness analysis and implementation plan (historical baseline)
+
+The status table in section 2 records what is implemented now. The baseline
+weaknesses and planned changes below are retained for provenance; where a gap is
+still open, the current status table and `SECURITY_LIMITATIONS.md` state it.
 
 ### Phase 1 — Contact identity verification and trust anchors (Critical)
 
-**Current weakness.** `ContactPayload` carries only a PeerId, transport public
+**Baseline weakness (historical).** `ContactPayload` carries only a PeerId, transport public
 key, and optional display name. The GUI never imports it or displays a peer
 fingerprint for comparison. `IdentityProof` and `PqIdentityProof` validate a
 self-contained certificate chain against a PeerId but are not anchored in a
@@ -122,7 +126,7 @@ proxy or opening a listener. GUI text says external SOCKS5 is not verified Tor
 and that managed onion services are unavailable. This is route honesty and
 fail-closed validation, not a Tor implementation.
 
-**Current weakness.** No managed Tor runtime, bootstrap verification,
+**Baseline weakness (historical).** No managed Tor runtime, bootstrap verification,
 onion-service lifecycle, `.onion` validation, or evidence that an external
 proxy is Tor exists. No custom onion protocol is acceptable.
 
@@ -143,8 +147,9 @@ upstream crates are not in the local lockfile or cache and are not yet
 integrated. GUI status already distinguishes managed Tor (unavailable) from
 configured external SOCKS5.
 
-**Verification.** Local `cargo test -p p2p-network --lib` passed **60 passed,
-0 failed**, including mode-validation and no-direct-listener tests; local
+**Verification (historical baseline; current count in section 13).** Local
+`cargo test -p p2p-network --lib` passed **62 passed, 0 failed** on the final
+tree, including mode-validation and no-direct-listener tests; local
 `cargo test -p p2p-desktop --features gui --lib` passed **24 passed, 0 failed**,
 including the GUI non-claim assertions. Integration tests with a controlled
 Arti/Tor environment, `.onion` parsing tests, packet capture for no DNS/direct
@@ -157,7 +162,7 @@ non-anonymous. `ManagedTor` is rejected in this build.
 
 ### Phase 3 — Metadata and traffic-analysis reduction (High)
 
-**Current weakness.** v4 random tags remove link-by-tag but not timing,
+**Baseline weakness (historical).** v4 random tags remove link-by-tag but not timing,
 direction, volume, connection patterns, or coarse outer-size observation.
 
 **Relevant files.** `crates/messaging/src/envelope.rs`,
@@ -180,7 +185,7 @@ metadata-inventory documentation. No claim of complete metadata confidentiality.
 
 ### Phase 4 — Forward secrecy and post-compromise recovery (High)
 
-**Current weakness.** `self_update_commit` exists, and MLS epoch validation is
+**Baseline weakness (historical).** `self_update_commit` exists, and MLS epoch validation is
 strict, but key refresh is manual/admin-driven. There is no automatic rotation
 policy, compromise-recovery workflow, concurrent-commit policy, or verified
 post-compromise-security claim.
@@ -202,7 +207,7 @@ offline member handling. No PCS claim without the full lifecycle test.
 
 ### Phase 5 — Storage and endpoint hardening (High)
 
-**Current weakness.** Windows ACLs and reparse-point protection are absent;
+**Baseline weakness (historical).** Windows ACLs and reparse-point protection are absent;
 Unix parent-chain symlink protection for the vault is incomplete; private-key
 copies and temporary buffer lifetimes need review; encrypted backup/restore is
 not implemented; full-vault rollback including the local anchor is undetectable.
@@ -225,7 +230,7 @@ secret scans. No claim of protection from a fully compromised OS.
 
 ### Phase 6 — Post-quantum completeness and dependency stability (High)
 
-**Current weakness.** MLS KEM/signatures, setup/file signatures, direct QUIC
+**Baseline weakness (historical).** MLS KEM/signatures, setup/file signatures, direct QUIC
 hybrid KEX, and the opt-in PQ transport are PQ-backed, but libp2p PeerId/TLS
 and TCP/SOCKS5 Noise authentication remain classical. Pins are not persisted
 or user-verified. OpenMLS is pinned to a release candidate.
@@ -244,7 +249,7 @@ transport identity replacement supported upstream.
 
 ### Phase 7 — Offline delivery improvements (Medium)
 
-**Current weakness.** The offline queue is ciphertext-only, bounded at 16, and
+**Baseline weakness (historical).** The offline queue is ciphertext-only, bounded at 16, and
 encrypted in the vault, but there is no optional authenticated mailbox,
 expiration, malicious-operator resistance, or delivery-receipt deletion flow.
 
@@ -261,21 +266,26 @@ ciphertext rejection, and receipt-driven deletion tests.
 
 ### Phase 8 — Supply-chain and release security (High)
 
-**Current weakness.** Local audit/deny, fuzz targets, SBOM, SHA-pinned actions,
-and checksums exist, but no signed artifacts, build provenance, reproducible
-build evaluation, long coverage-guided fuzz campaign, or current fuzz build on
-this host.
+**Current status.** Local audit/deny, ten fuzz targets, committed deterministic
+SBOM baselines, SHA-pinned actions, and pinned security-tool versions exist. The
+workflow verifies tool versions, compares committed SBOMs with regenerated
+output, and derives its smoke loop from every declared fuzz target. No signed
+artifacts, build provenance, reproducible-build evaluation, long
+coverage-guided fuzz campaign, or current fuzz build on this host exists.
 
-**Relevant files.** `.github/workflows/`, `deny.toml`, `fuzz/`,
-`scripts/generate_sbom.py`, `packaging/`.
+**Relevant files.** `.github/workflows/security.yml`, `deny.toml`, `fuzz/`,
+`sbom/`, `scripts/generate_sbom.py`, `scripts/list_fuzz_targets.py`,
+`docs/CI_LIMITATIONS.md`, `docs/SBOM.md`, `packaging/`.
 
-**Required changes.** Maintain separate root/fuzz advisory coverage, expand
-fuzz targets to v4/contact/trust/storage formats, add deterministic SBOM and
-release verification instructions, and document signing/key rotation and
-provenance gaps.
+**Remaining work.** Keep SBOM baselines synchronized with lockfile changes,
+run the pinned workflow in CI, expand fuzz corpora and campaign duration, add
+signed release identity/key rotation, build attestation, reproducibility
+evidence, and release-verification instructions.
 
-**Verification.** Exact local command results; unavailable tools recorded.
-No CI, release, or external campaign claim from local files.
+**Verification.** Exact local command results and unavailable tools are
+recorded in `SECURITY_TESTS.md`; workflow scope limits are in
+`docs/CI_LIMITATIONS.md`. No CI, release, or external campaign claim is made
+from local files.
 
 ### Phase 9 — Full regression and adversarial verification (Critical)
 

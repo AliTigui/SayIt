@@ -2418,10 +2418,23 @@ impl MessengerController {
         let Ok(Some(mut record)) = storage.trusted_contact(&peer) else {
             return;
         };
-        if matches!(error, p2p_identity::IdentityError::RevokedIdentity) {
-            record.mark_compromised();
-        } else {
-            record.mark_changed(TrustChangeReason::RootChanged);
+        // Only an actual identity-continuity failure changes stored trust.
+        // Malformed payloads, expiry, and transport errors are retryable and
+        // must not force a human re-verification cycle.
+        match error {
+            p2p_identity::IdentityError::RevokedIdentity => record.mark_compromised(),
+            p2p_identity::IdentityError::PeerIdMismatch
+            | p2p_identity::IdentityError::InvalidRotation(_) => {
+                record.mark_changed(TrustChangeReason::RootChanged)
+            }
+            p2p_identity::IdentityError::VerificationRejected(reason)
+                if reason.contains("root")
+                    || reason.contains("pinned")
+                    || reason.contains("summary") =>
+            {
+                record.mark_changed(TrustChangeReason::RootChanged)
+            }
+            _ => return,
         }
         let _ = storage.store_trusted_contact(&record);
     }
@@ -2446,7 +2459,11 @@ impl MessengerController {
     ) -> Result<String, ChatError> {
         let offer = decode_verification_offer(offer_text)?;
         let response = decode_verification_response(response_text)?;
-        Ok(verify_verification_response(&offer, &response, unix_time_seconds())?.sas)
+        Ok(
+            verify_verification_response(&offer, &response, unix_time_seconds())?
+                .sas()
+                .to_owned(),
+        )
     }
 
     /// Validate a response, require explicit SAS confirmation, and only then
@@ -2477,7 +2494,7 @@ impl MessengerController {
                 return Err(ChatError::Verification("response verification failed"));
             }
         };
-        if !sas_matches(&summary.sas, entered_sas) {
+        if !sas_matches(summary.sas(), entered_sas) {
             self.record_sas_failure(response.responder);
             return Err(ChatError::Verification("SAS mismatch"));
         }
@@ -2489,7 +2506,7 @@ impl MessengerController {
             .trusted_contact(&response.responder)?
             .ok_or(ChatError::ContactNotVerified)?;
         if let Err(error) =
-            evaluate_contact_proof(&record, &summary.classical_proof, &summary.pq_proof, now)
+            evaluate_contact_proof(&record, summary.classical_proof(), summary.pq_proof(), now)
         {
             self.record_trust_failure(response.responder, &error);
             return Err(ChatError::Verification(
@@ -3218,10 +3235,9 @@ impl MessengerController {
                 welcome: None,
                 welcome_acked: true,
             });
-            // The MLS leaf changed locally, so the key age restarts now even if
-            // peer acknowledgements are still pending. A second refresh is
-            // blocked by `pending_operation` until this one completes.
-            state.last_key_refresh = unix_time_seconds();
+            // The local leaf changed, but the group operation is not complete
+            // until every peer acknowledges the Update. The key age is recorded
+            // in `finish_operation_if_ready`, not here.
         }
         self.persist_conversation(conversation_id)?;
         self.dispatch_group_operation(conversation_id)
@@ -3229,8 +3245,9 @@ impl MessengerController {
 
     /// Conversations whose locally recorded MLS key age has reached the policy
     /// bound and that this local administrator can refresh now. Pending group
-    /// operations, non-joined conversations, and non-admin conversations are
-    /// excluded rather than forced. Results are sorted for stable callers.
+    /// operations, non-joined conversations, non-admin conversations, and groups
+    /// with an offline member are excluded rather than forced. Results are
+    /// sorted for stable callers.
     pub fn refresh_due_conversations(&self) -> Vec<[u8; 16]> {
         let local = self.identity.peer_id();
         let now = unix_time_seconds();
@@ -3242,6 +3259,10 @@ impl MessengerController {
                     && state.admin == local
                     && state.members.contains(&local)
                     && state.pending_operation.is_none()
+                    && state
+                        .members
+                        .iter()
+                        .all(|member| *member == local || self.is_connected(member))
                     && now.saturating_sub(state.last_key_refresh) >= max_age
             })
             .map(|(conversation_id, _)| *conversation_id)
@@ -3250,16 +3271,27 @@ impl MessengerController {
             .collect()
     }
 
-    /// Apply every currently due refresh. This is explicit only: no timer,
-    /// inbound frame, or peer message invokes it. Refreshes are applied in the
-    /// sorted order returned by [`Self::refresh_due_conversations`]; if an
-    /// update fails, earlier updates remain applied and the error is returned.
+    /// Apply every currently due refresh. Refreshes are applied in the sorted
+    /// order returned by [`Self::refresh_due_conversations`]; if an update
+    /// fails, earlier updates remain applied and the error is returned. Callers
+    /// that poll should normally use [`Self::refresh_one_due_key`] so one busy
+    /// UI tick cannot start a burst of group operations.
     pub fn refresh_due_keys(&mut self) -> Result<Vec<[u8; 16]>, ChatError> {
         let due = self.refresh_due_conversations();
         for conversation_id in &due {
             self.update_member_key(*conversation_id)?;
         }
         Ok(due)
+    }
+
+    /// Refresh at most one due conversation. This is the bounded entry point
+    /// for the GUI poll loop; it never forces an offline or pending group.
+    pub fn refresh_one_due_key(&mut self) -> Result<Option<[u8; 16]>, ChatError> {
+        let Some(conversation_id) = self.refresh_due_conversations().into_iter().next() else {
+            return Ok(None);
+        };
+        self.update_member_key(conversation_id)?;
+        Ok(Some(conversation_id))
     }
 
     /// Select a conversation for the GUI. This changes only local view state;
@@ -4031,6 +4063,14 @@ impl MessengerController {
                 operation.welcome_acked && operation.awaited.values().all(|acked| *acked)
             });
         if ready && let Some(state) = self.conversations.get_mut(&conversation_id) {
+            if state
+                .pending_operation
+                .as_ref()
+                .is_some_and(|operation| operation.operation == GroupOperation::Update)
+            {
+                // Only a fully acknowledged Update restarts the local key age.
+                state.last_key_refresh = unix_time_seconds();
+            }
             state.pending_operation = None;
             self.persist_conversation(conversation_id)?;
         }
@@ -6794,6 +6834,24 @@ impl MessengerController {
         Ok(receipt_bytes)
     }
 
+    /// Only a recipient recorded when the message was composed may acknowledge
+    /// it. The check runs before the receipt body is decrypted or applied.
+    fn ensure_expected_receipt_sender(
+        &self,
+        message_id: [u8; 16],
+        peer: PeerId,
+    ) -> Result<(), ChatError> {
+        if self
+            .pending_receipts
+            .get(&message_id)
+            .is_some_and(|expected| expected.contains(&peer))
+        {
+            Ok(())
+        } else {
+            Err(ChatError::UnexpectedSender)
+        }
+    }
+
     fn handle_message_response(
         &mut self,
         request_id: MessageRequestId,
@@ -6804,6 +6862,10 @@ impl MessengerController {
             return Ok(());
         };
         let peer = identity_peer(swarm_peer)?;
+        // A response is only meaningful from a recipient we actually sent this
+        // message to. Check before MLS decryption so an unexpected group member
+        // cannot change local delivery state with a valid group receipt.
+        self.ensure_expected_receipt_sender(local_message_id, peer)?;
         let envelope = EnvelopeV4::from_bytes(bytes)?;
         let parent_conversation_id = *self
             .message_conversations
@@ -6861,17 +6923,19 @@ impl MessengerController {
                     "receipt message ID does not match the request",
                 ));
             }
-            let complete = match self.pending_receipts.get_mut(&receipt.message_id) {
-                Some(expected) => {
-                    expected.remove(&peer);
-                    let complete = expected.is_empty();
-                    if complete {
-                        self.pending_receipts.remove(&receipt.message_id);
-                    }
-                    complete
+            let complete = {
+                let expected = self
+                    .pending_receipts
+                    .get_mut(&receipt.message_id)
+                    .ok_or(ChatError::UnexpectedSender)?;
+                if !expected.remove(&peer) {
+                    return Err(ChatError::UnexpectedSender);
                 }
-                None => true,
+                expected.is_empty()
             };
+            if complete {
+                self.pending_receipts.remove(&receipt.message_id);
+            }
             if complete {
                 setup_trigger = self.pending_channel_policy_acks.remove(&receipt.message_id);
             }
@@ -7005,7 +7069,7 @@ mod tests {
                 .get(&bob.peer_id())
                 .expect("pinned peer")
                 .as_slice(),
-            summary.pq_application_key.as_slice()
+            summary.pq_application_key()
         );
 
         record.mark_changed(TrustChangeReason::SasMismatch);
@@ -7440,6 +7504,103 @@ mod tests {
             controller.refresh_due_conversations().is_empty(),
             "a pending MLS operation and a non-admin group must never be forced"
         );
+    }
+
+    #[test]
+    fn key_age_restarts_only_after_a_fully_acknowledged_update() {
+        let (local, mut controller) = test_controller();
+        let conversation = MlsConversation::new(&local).expect("joined group");
+        let conversation_id = conversation.id();
+        let old = unix_time_seconds().saturating_sub(10_000);
+        let mut state = ConversationState::new(
+            conversation,
+            local.peer_id(),
+            BTreeSet::from([local.peer_id()]),
+        );
+        state.last_key_refresh = old;
+        controller.conversations.insert(conversation_id, state);
+
+        controller
+            .update_member_key(conversation_id)
+            .expect("start update");
+        assert_eq!(
+            controller.conversations[&conversation_id].last_key_refresh, old,
+            "starting an Update must not claim the new key is established"
+        );
+
+        for acked in controller
+            .conversations
+            .get_mut(&conversation_id)
+            .expect("conversation")
+            .pending_operation
+            .as_mut()
+            .expect("pending update")
+            .awaited
+            .values_mut()
+        {
+            *acked = true;
+        }
+        controller
+            .finish_operation_if_ready(conversation_id)
+            .expect("finish update");
+        assert!(controller.conversations[&conversation_id].last_key_refresh > old);
+        assert!(
+            controller.conversations[&conversation_id]
+                .pending_operation
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn due_key_refresh_waits_for_every_member_to_connect() {
+        let (local, mut controller) = test_controller();
+        let peer = Identity::generate().expect("peer");
+        let policy = KeyRefreshPolicy::new(KeyRefreshPolicy::MIN).expect("minimum policy");
+        controller.set_key_refresh_policy(policy);
+        let conversation = MlsConversation::new(&local).expect("joined group");
+        let conversation_id = conversation.id();
+        let mut state = ConversationState::new(
+            conversation,
+            local.peer_id(),
+            BTreeSet::from([local.peer_id(), peer.peer_id()]),
+        );
+        state.last_key_refresh = unix_time_seconds().saturating_sub(policy.max_key_age_secs());
+        controller.conversations.insert(conversation_id, state);
+
+        assert!(
+            controller.refresh_due_conversations().is_empty(),
+            "an offline member must block an automatic MLS commit"
+        );
+        controller.connected_peers.insert(peer.peer_id());
+        assert_eq!(
+            controller.refresh_due_conversations(),
+            vec![conversation_id]
+        );
+    }
+
+    #[test]
+    fn poll_entry_point_refreshes_at_most_one_due_group() {
+        let (local, mut controller) = test_controller();
+        let policy = KeyRefreshPolicy::new(KeyRefreshPolicy::MIN).expect("minimum policy");
+        controller.set_key_refresh_policy(policy);
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let conversation = MlsConversation::new(&local).expect("joined group");
+            let id = conversation.id();
+            let mut state = ConversationState::new(
+                conversation,
+                local.peer_id(),
+                BTreeSet::from([local.peer_id()]),
+            );
+            state.last_key_refresh = unix_time_seconds().saturating_sub(policy.max_key_age_secs());
+            controller.conversations.insert(id, state);
+            ids.push(id);
+        }
+        ids.sort();
+
+        let refreshed = controller.refresh_one_due_key().expect("one refresh");
+        assert_eq!(refreshed, Some(ids[0]));
+        assert_eq!(controller.refresh_due_conversations(), vec![ids[1]]);
     }
 
     fn test_controller() -> (Identity, MessengerController) {
@@ -9879,6 +10040,43 @@ mod tests {
                 .contains_key(&fixture.message_id)
         );
         assert_eq!(controller.last_error, None);
+    }
+
+    #[test]
+    fn receipt_from_an_unexpected_peer_is_rejected_before_it_changes_delivery() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut fixture = ready_channel_vault(directory.path(), "unexpected receipt secret");
+        let mut controller = reopen_vault(&fixture.vault, &fixture.identity).expect("restart");
+        let swarm_peer = swarm_peer(&fixture.peer.peer_id()).expect("swarm peer id");
+        let expected = Identity::generate().expect("expected recipient");
+        controller
+            .pending_receipts
+            .insert(fixture.message_id, BTreeSet::from([expected.peer_id()]));
+
+        let receipt = fixture
+            .peer_group
+            .receipt_v4(&fixture.peer, ReceiptStatus::Delivered, fixture.message_id)
+            .expect("peer receipt")
+            .0
+            .to_bytes()
+            .expect("encode receipt");
+        let request = controller
+            .network
+            .send_message(swarm_peer, receipt.clone())
+            .expect("track receipt request");
+        controller
+            .outstanding_messages
+            .insert(request, fixture.message_id);
+
+        assert!(matches!(
+            controller.handle_message_response(request, swarm_peer, &receipt),
+            Err(ChatError::UnexpectedSender)
+        ));
+        assert_eq!(
+            controller.pending_receipts.get(&fixture.message_id),
+            Some(&BTreeSet::from([expected.peer_id()])),
+            "rejected receipt must not consume the expected sender"
+        );
     }
 
     #[test]

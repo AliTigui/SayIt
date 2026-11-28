@@ -9,7 +9,7 @@ use std::fmt;
 use libp2p_identity::{Keypair, ed25519};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::pq::PqSeed;
+use crate::pq::{PqSeed, public_key};
 use crate::{
     DEFAULT_CERT_VALIDITY_SECONDS, IdentityCertificate, IdentityError, IdentityProof, IdentityRole,
     PqIdentityProof, PqSeeds, unix_time_seconds,
@@ -232,6 +232,19 @@ impl IdentityBundle {
             if self.role_key(role)?.public().to_bytes() != self.proof.role_public_key(role)? {
                 return Err(IdentityError::InvalidIdentityProof(
                     "private role keys do not match their certificates".to_owned(),
+                ));
+            }
+        }
+        for role in [
+            IdentityRole::Root,
+            IdentityRole::Device,
+            IdentityRole::Mls,
+            IdentityRole::Application,
+            IdentityRole::File,
+        ] {
+            if public_key(self.pq_seed(role)?)? != self.pq_proof.role_public_key(role)? {
+                return Err(IdentityError::InvalidIdentityProof(
+                    "post-quantum seeds do not match their certified keys".to_owned(),
                 ));
             }
         }
@@ -548,6 +561,24 @@ mod tests {
         let hex: String = root.iter().map(|byte| format!("{byte:02x}")).collect();
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains(&hex));
+    }
+
+    #[test]
+    fn bundle_rejects_pq_seeds_that_do_not_match_the_proof() {
+        let mut bundle = IdentityBundle::generate().expect("bundle");
+        bundle
+            .validate_at(unix_time_seconds())
+            .expect("valid bundle");
+        let replacement = crate::pq::random_seed().expect("seed");
+        bundle
+            .pq_seeds
+            .set(IdentityRole::Application, replacement)
+            .expect("set seed");
+        assert!(matches!(
+            bundle.validate_at(unix_time_seconds()),
+            Err(IdentityError::InvalidIdentityProof(reason))
+                if reason.contains("post-quantum seeds")
+        ));
     }
 
     #[test]

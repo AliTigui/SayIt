@@ -278,6 +278,22 @@ impl PqIdentityProof {
         if &peer != expected_peer {
             return Err(IdentityError::PeerIdMismatch);
         }
+        let role_keys = [
+            &self.root,
+            &self.device,
+            &self.mls,
+            &self.application,
+            &self.file,
+        ];
+        for (index, first) in role_keys.iter().enumerate() {
+            for second in role_keys.iter().skip(index + 1) {
+                if first == second {
+                    return Err(IdentityError::InvalidIdentityProof(
+                        "PQ role keys must be independent".to_owned(),
+                    ));
+                }
+            }
+        }
         if !verify_public(
             &self.root,
             &root_binding(&self.root, self.issued_at, self.expires_at),
@@ -442,7 +458,9 @@ fn put_bytes(bytes: &mut Vec<u8>, value: &[u8]) {
     bytes.extend_from_slice(value);
 }
 
-fn public_key(seed: &[u8; PQ_SEED_BYTES]) -> Result<[u8; PQ_PUBLIC_KEY_BYTES], IdentityError> {
+pub(crate) fn public_key(
+    seed: &[u8; PQ_SEED_BYTES],
+) -> Result<[u8; PQ_PUBLIC_KEY_BYTES], IdentityError> {
     let seed: &Seed = seed
         .as_slice()
         .try_into()
@@ -597,6 +615,23 @@ mod tests {
         let decoded = PqIdentityProof::from_bytes(&bytes).expect("decode");
         decoded.validate_at(&peer, 1_001).expect("valid proof");
         assert_eq!(decoded.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn pq_proof_rejects_reused_role_keys() {
+        let keypair = libp2p_identity::Keypair::generate_ed25519();
+        let peer = keypair.public().to_peer_id();
+        let mut seeds = PqSeeds::generate().expect("PQ seeds");
+        let mls_seed = seeds.mls.clone();
+        seeds
+            .set(IdentityRole::Application, mls_seed)
+            .expect("reuse a seed");
+        let proof = PqIdentityProof::new(&peer, 1_000, &seeds).expect("PQ proof");
+        assert!(matches!(
+            proof.validate_at(&peer, 1_001),
+            Err(IdentityError::InvalidIdentityProof(reason))
+                if reason.contains("independent")
+        ));
     }
 
     #[test]

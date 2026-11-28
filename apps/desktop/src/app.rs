@@ -370,6 +370,11 @@ impl MessengerApp {
     fn poll_chat(&mut self) {
         if let Some(chat) = self.chat.as_mut() {
             chat.poll();
+            // The local key-age policy is enforced here: at most one eligible
+            // group per UI poll, and only when every member is connected.
+            if let Err(error) = chat.refresh_one_due_key() {
+                self.chat_error = Some(format!("Automatic key refresh skipped: {error}"));
+            }
             if let Some(error) = chat.last_error() {
                 self.chat_error = Some(error.to_owned());
                 chat.clear_error();
@@ -1243,7 +1248,11 @@ impl MessengerApp {
         });
 
         card(ui, p, |ui| {
-            note(ui, p, "Everything here is optional and off by default.");
+            note(
+                ui,
+                p,
+                "The default route is external SOCKS5 and fails closed until a proxy is set; all optional discovery and relays are off.",
+            );
             egui::CollapsingHeader::new("Advanced network settings")
                 .default_open(false)
                 .show(ui, |ui| {
@@ -1269,6 +1278,14 @@ impl MessengerApp {
                                 }
                             });
                     });
+                    if self.network_options.transport_mode.uses_external_socks5() {
+                        // The fail-closed route has no listener, so relay-server
+                        // and direct-discovery settings cannot work with it.
+                        self.network_options.relay_mode = RelayMode::Off;
+                        self.network_options.enable_mdns = false;
+                        self.network_options.enable_autonat = false;
+                        self.network_options.enable_dcutr = false;
+                    }
                     ui.label("SOCKS5 proxy address (IP:port, e.g. 127.0.0.1:9050)");
                     ui.add(
                         TextEdit::singleline(&mut self.network_options.socks5_proxy)
@@ -1283,7 +1300,7 @@ impl MessengerApp {
                         "Ping (low frequency)",
                     );
                     ui.add_enabled(
-                        self.network_options.transport_mode != TransportPrivacyMode::ExternalSocks5,
+                        !self.network_options.transport_mode.uses_external_socks5(),
                         egui::Checkbox::new(
                             &mut self.network_options.enable_mdns,
                             "mDNS local discovery (advisory only)",
@@ -1294,7 +1311,7 @@ impl MessengerApp {
                         "Kademlia discovery (user-supplied bootstrap peers only)",
                     );
                     ui.add_enabled(
-                        self.network_options.transport_mode != TransportPrivacyMode::ExternalSocks5,
+                        !self.network_options.transport_mode.uses_external_socks5(),
                         egui::Checkbox::new(
                             &mut self.network_options.enable_autonat,
                             "AutoNAT best-effort status probe",
@@ -1302,8 +1319,7 @@ impl MessengerApp {
                     );
                     ui.add_enabled(
                         self.network_options.dial_policy != DialPolicy::RelayOnly
-                            && self.network_options.transport_mode
-                                != TransportPrivacyMode::ExternalSocks5,
+                            && !self.network_options.transport_mode.uses_external_socks5(),
                         egui::Checkbox::new(
                             &mut self.network_options.enable_dcutr,
                             "DCUtR hole punching when a relayed path exists",
@@ -1331,11 +1347,15 @@ impl MessengerApp {
                         egui::ComboBox::from_id_salt("p2p_messenger_relay_mode")
                             .selected_text(self.network_options.relay_mode.description())
                             .show_ui(ui, |ui| {
-                                for (mode, label) in [
+                                let modes = [
                                     (RelayMode::Off, "Off"),
                                     (RelayMode::Client, "Client"),
                                     (RelayMode::Server, "Server"),
-                                ] {
+                                ];
+                                for (mode, label) in modes.into_iter().filter(|(mode, _)| {
+                                    !self.network_options.transport_mode.uses_external_socks5()
+                                        || *mode != RelayMode::Server
+                                }) {
                                     ui.selectable_value(
                                         &mut self.network_options.relay_mode,
                                         mode,

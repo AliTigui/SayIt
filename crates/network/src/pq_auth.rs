@@ -32,6 +32,11 @@ const MAGIC: [u8; 4] = *b"PQA1";
 const NONCE_BYTES: usize = 32;
 const ACK_OK: u8 = 0;
 const CHALLENGE_DOMAIN: &[u8] = b"p2p-messenger/pq-auth/challenge/v1";
+/// A request signature is valid for the life of the attached proof, so remember
+/// accepted request nonces for longer than the maximum certificate lifetime.
+const REQUEST_REPLAY_WINDOW_SECS: u64 = 31 * 24 * 60 * 60;
+/// Bound replay state so remote peers cannot allocate memory without limit.
+const MAX_SEEN_REQUESTS: usize = 4096;
 
 /// An inbound PQ authentication request.
 #[derive(Clone)]
@@ -84,6 +89,7 @@ pub(crate) struct PqAuth {
     by_outbound: HashMap<OutboundRequestId, ConnectionId>,
     can_receive: HashSet<ConnectionId>,
     authenticated: HashSet<ConnectionId>,
+    seen_requests: HashMap<(PeerId, [u8; NONCE_BYTES]), u64>,
 }
 
 impl PqAuth {
@@ -197,15 +203,16 @@ impl PqAuth {
         local_peer: PeerId,
         now: u64,
     ) -> Vec<Action> {
-        let Some(session) = self.sessions.get_mut(&connection_id) else {
+        if !self
+            .sessions
+            .get(&connection_id)
+            .is_some_and(|session| session.peer == peer)
+        {
             return self.reject(
                 connection_id,
                 peer,
-                "pq authentication request had no session",
+                "pq authentication request had no matching session",
             );
-        };
-        if session.peer != peer {
-            return self.reject(connection_id, peer, "pq authentication peer mismatch");
         }
         let request = match decode_request(bytes) {
             Ok(request) => request,
@@ -220,7 +227,16 @@ impl PqAuth {
         if let Err(error) = verify_request(&request, peer, local_peer, now) {
             return self.reject(connection_id, peer, verification_reason(&error));
         }
-        session.peer_verified = true;
+        if !self.claim_request_nonce(peer, request.nonce, now) {
+            return self.reject(
+                connection_id,
+                peer,
+                "pq authentication request was replayed",
+            );
+        }
+        if let Some(session) = self.sessions.get_mut(&connection_id) {
+            session.peer_verified = true;
+        }
         self.can_receive.insert(connection_id);
         let mut actions = vec![Action::Respond {
             channel,
@@ -291,6 +307,31 @@ impl PqAuth {
             return false;
         };
         session.peer_verified && session.ack_received && self.authenticated.insert(connection_id)
+    }
+
+    /// Record one accepted request nonce. Returns false on replay. The table
+    /// is time-bounded and size-bounded so a remote peer cannot grow it
+    /// without limit.
+    fn claim_request_nonce(&mut self, peer: PeerId, nonce: [u8; NONCE_BYTES], now: u64) -> bool {
+        self.seen_requests.retain(|_, expires| *expires > now);
+        while self.seen_requests.len() >= MAX_SEEN_REQUESTS {
+            let Some(oldest) = self
+                .seen_requests
+                .iter()
+                .min_by_key(|(_, expires)| **expires)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            self.seen_requests.remove(&oldest);
+        }
+        let key = (peer, nonce);
+        if self.seen_requests.contains_key(&key) {
+            return false;
+        }
+        self.seen_requests
+            .insert(key, now.saturating_add(REQUEST_REPLAY_WINDOW_SECS));
+        true
     }
 
     fn reject(
@@ -550,6 +591,24 @@ mod tests {
             Identity::generate().expect("initiator identity"),
             Identity::generate().expect("responder identity"),
         )
+    }
+
+    #[test]
+    fn accepted_request_nonces_are_replay_checked_and_bounded() {
+        let (alice, bob) = identities();
+        let mut auth = PqAuth::default();
+        let nonce = [7u8; NONCE_BYTES];
+        assert!(auth.claim_request_nonce(alice.peer_id(), nonce, 1_000));
+        assert!(!auth.claim_request_nonce(alice.peer_id(), nonce, 1_001));
+        assert!(auth.claim_request_nonce(bob.peer_id(), nonce, 1_002));
+
+        for index in 0..MAX_SEEN_REQUESTS {
+            let mut other_nonce = [0u8; NONCE_BYTES];
+            other_nonce[0] = index as u8;
+            other_nonce[1] = (index >> 8) as u8;
+            auth.claim_request_nonce(alice.peer_id(), other_nonce, 1_003);
+        }
+        assert!(auth.seen_requests.len() <= MAX_SEEN_REQUESTS);
     }
 
     #[test]

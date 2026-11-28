@@ -1,7 +1,7 @@
 //! Local conversation state: outgoing sequence numbers, replay protection,
 //! delivery transitions, and ciphertext-at-rest envelope persistence.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use libp2p_identity::PeerId;
 use p2p_identity::Identity;
@@ -76,6 +76,9 @@ pub struct Conversation {
     next_sequence: u64,
     replay: ReplayCache,
     outgoing: HashMap<[u8; 16], DeliveryState>,
+    /// Peers whose receipt has already been applied to each outgoing message.
+    /// An MLS-protected receipt still has to come from the peer that sent it.
+    receipt_senders: HashMap<[u8; 16], BTreeSet<PeerId>>,
     incoming: Vec<Envelope>,
 }
 
@@ -95,6 +98,7 @@ impl Conversation {
             next_sequence: 1,
             replay: ReplayCache::new(DEFAULT_REPLAY_CAPACITY),
             outgoing: HashMap::new(),
+            receipt_senders: HashMap::new(),
             incoming: Vec::new(),
         }
     }
@@ -233,7 +237,7 @@ impl Conversation {
 
         let receipt = if inner.kind == MessageKind::Receipt {
             let receipt = Receipt::from_bytes(&inner.body)?;
-            self.apply_receipt(receipt)?;
+            self.apply_receipt(receipt, inner.sender)?;
             Some(receipt)
         } else {
             None
@@ -279,7 +283,7 @@ impl Conversation {
 
         let receipt = if envelope.kind == MessageKind::Receipt {
             let receipt = Receipt::from_bytes(application_bytes)?;
-            self.apply_receipt(receipt)?;
+            self.apply_receipt(receipt, envelope.sender)?;
             Some(receipt)
         } else {
             None
@@ -428,7 +432,7 @@ impl Conversation {
         }
         for envelope in receipts {
             let receipt = Receipt::from_bytes(&envelope.payload)?;
-            let _ = conversation.apply_receipt(receipt);
+            let _ = conversation.apply_receipt(receipt, envelope.sender);
             conversation.incoming.push(envelope);
         }
         conversation
@@ -437,18 +441,32 @@ impl Conversation {
         Ok(conversation)
     }
 
-    fn apply_receipt(&mut self, receipt: Receipt) -> Result<(), MessageError> {
+    fn apply_receipt(&mut self, receipt: Receipt, sender: PeerId) -> Result<(), MessageError> {
         let state = self
             .outgoing
-            .get_mut(&receipt.message_id)
+            .get(&receipt.message_id)
+            .copied()
             .ok_or(MessageError::UnknownMessage)?;
         if !state.can_receive_receipt(receipt.status) {
             return Err(MessageError::InvalidStateTransition);
         }
-        *state = match receipt.status {
-            ReceiptStatus::Delivered => DeliveryState::Delivered,
-            ReceiptStatus::Read => DeliveryState::Read,
-        };
+        // One acknowledgement per peer. A new envelope with a fresh ID must not
+        // let the same peer re-apply a receipt after replay state is restored.
+        if !self
+            .receipt_senders
+            .entry(receipt.message_id)
+            .or_default()
+            .insert(sender)
+        {
+            return Err(MessageError::InvalidStateTransition);
+        }
+        self.outgoing.insert(
+            receipt.message_id,
+            match receipt.status {
+                ReceiptStatus::Delivered => DeliveryState::Delivered,
+                ReceiptStatus::Read => DeliveryState::Read,
+            },
+        );
         Ok(())
     }
 }
@@ -593,7 +611,7 @@ mod tests {
 
     #[test]
     fn receipt_transitions_require_an_known_outgoing_message() {
-        let (local, _) = identities();
+        let (local, remote) = identities();
         let mut conversation = Conversation::with_id(local.peer_id(), [1u8; 16]);
         let envelope = conversation
             .compose(&local, MessageKind::Text, vec![])
@@ -604,7 +622,7 @@ mod tests {
 
         let unknown_receipt = Receipt::new(ReceiptStatus::Delivered, [99u8; 16]);
         assert!(matches!(
-            conversation.apply_receipt(unknown_receipt),
+            conversation.apply_receipt(unknown_receipt, remote.peer_id()),
             Err(MessageError::UnknownMessage)
         ));
 
@@ -639,6 +657,86 @@ mod tests {
             receipt_envelope.receipt,
             Some(Receipt::new(ReceiptStatus::Delivered, outgoing.message_id))
         );
+        assert_eq!(
+            conversation.delivery_state(&outgoing.message_id),
+            Some(DeliveryState::Delivered)
+        );
+    }
+
+    #[test]
+    fn one_peer_cannot_reapply_a_receipt_for_the_same_outgoing_message() {
+        let (local, remote) = identities();
+        let other = Identity::generate().expect("other peer");
+        let mut conversation = Conversation::with_id(local.peer_id(), [3u8; 16]);
+        let outgoing = conversation
+            .compose(&local, MessageKind::Text, b"cipher".to_vec())
+            .expect("compose");
+        conversation
+            .mark_sent_to_peer(&outgoing.message_id)
+            .expect("sent");
+        let receipt = Receipt::new(ReceiptStatus::Delivered, outgoing.message_id);
+
+        let first = Envelope::new(
+            &remote,
+            EnvelopeParams {
+                conversation_id: [3u8; 16],
+                epoch: 0,
+                message_id: [8u8; 16],
+                sender_sequence: 1,
+                created_at: 0,
+                kind: MessageKind::Receipt,
+            },
+            receipt.to_bytes(),
+        )
+        .expect("first receipt envelope");
+        conversation.receive(first).expect("first receipt accepted");
+        assert_eq!(
+            conversation.delivery_state(&outgoing.message_id),
+            Some(DeliveryState::Delivered)
+        );
+
+        // Simulate a local restore that has not yet observed the acknowledgement.
+        conversation
+            .restore_outgoing(&outgoing.message_id, DeliveryState::SentToPeer)
+            .expect("restore unconfirmed state");
+        let duplicate = Envelope::new(
+            &remote,
+            EnvelopeParams {
+                conversation_id: [3u8; 16],
+                epoch: 0,
+                message_id: [9u8; 16],
+                sender_sequence: 2,
+                created_at: 0,
+                kind: MessageKind::Receipt,
+            },
+            receipt.to_bytes(),
+        )
+        .expect("duplicate receipt envelope");
+        assert!(matches!(
+            conversation.receive(duplicate),
+            Err(MessageError::InvalidStateTransition)
+        ));
+        assert_eq!(
+            conversation.delivery_state(&outgoing.message_id),
+            Some(DeliveryState::SentToPeer)
+        );
+
+        let second_peer_receipt = Envelope::new(
+            &other,
+            EnvelopeParams {
+                conversation_id: [3u8; 16],
+                epoch: 0,
+                message_id: [10u8; 16],
+                sender_sequence: 1,
+                created_at: 0,
+                kind: MessageKind::Receipt,
+            },
+            receipt.to_bytes(),
+        )
+        .expect("second peer receipt envelope");
+        conversation
+            .receive(second_peer_receipt)
+            .expect("a different peer may still acknowledge");
         assert_eq!(
             conversation.delivery_state(&outgoing.message_id),
             Some(DeliveryState::Delivered)

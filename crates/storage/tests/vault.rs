@@ -565,6 +565,17 @@ fn unix_permissions_are_restrictive() {
         .permissions()
         .mode()
         & 0o777;
+    for suffix in ["-wal", "-shm"] {
+        let mut name = std::ffi::OsString::from(vault.database_path().as_os_str());
+        name.push(suffix);
+        let sidecar = std::path::PathBuf::from(name);
+        let sidecar_mode = fs::metadata(&sidecar)
+            .expect("SQLite WAL sidecar exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(sidecar_mode, 0o600);
+    }
     assert_eq!(dir_mode, 0o700);
     assert_eq!(file_mode, 0o600);
     assert_eq!(attachment_dir_mode, 0o700);
