@@ -4,7 +4,9 @@
 use std::net::SocketAddr;
 use std::str::FromStr;
 
-use p2p_chat::{ChannelGroupStatus, ConversationInfo, parse_address};
+use p2p_chat::{
+    ChannelGroupStatus, ContactTrustPolicy, ConversationInfo, TrustedContactRecord, parse_address,
+};
 use p2p_core::AppInfo;
 use p2p_network::{
     DialPolicy, NetworkConfig, NetworkPrivacyStatus, RelayMode, TransportPrivacyMode,
@@ -95,7 +97,7 @@ impl NetworkOptions {
 impl Default for NetworkOptions {
     fn default() -> Self {
         Self {
-            transport_mode: TransportPrivacyMode::TorRequired,
+            transport_mode: TransportPrivacyMode::ExternalSocks5,
             socks5_proxy: String::new(),
             enable_identify: false,
             enable_ping: false,
@@ -139,19 +141,19 @@ impl NetworkOptions {
             })?)
         };
 
-        if self.transport_mode == TransportPrivacyMode::TorRequired && socks5_proxy.is_none() {
+        if self.transport_mode == TransportPrivacyMode::ExternalSocks5 && socks5_proxy.is_none() {
             return Err(
-                "SOCKS5/Tor route requires a proxy IP address and port; direct fallback is disabled"
+                "External SOCKS5 route requires a proxy IP address and port; direct fallback is disabled"
                     .to_owned(),
             );
         }
-        if self.transport_mode != TransportPrivacyMode::TorRequired && socks5_proxy.is_some() {
-            return Err("SOCKS5 proxy requires SOCKS5/Tor route mode".to_owned());
+        if self.transport_mode != TransportPrivacyMode::ExternalSocks5 && socks5_proxy.is_some() {
+            return Err("SOCKS5 proxy requires an external SOCKS5 route mode".to_owned());
         }
-        if self.transport_mode == TransportPrivacyMode::TorRequired
+        if self.transport_mode == TransportPrivacyMode::ExternalSocks5
             && (self.enable_mdns || self.enable_autonat || self.enable_dcutr)
         {
-            return Err("SOCKS5/Tor route disables mDNS, AutoNAT and DCUtR".to_owned());
+            return Err("external SOCKS5 route disables mDNS, AutoNAT and DCUtR".to_owned());
         }
 
         if self.enable_kad && kad_bootstrap_peers.is_empty() {
@@ -224,7 +226,7 @@ pub fn file_send_summary() -> &'static str {
 /// Detailed network wording is opt-in so the default screen stays calm. All
 /// values remain off/empty unless the user changes them explicitly.
 pub fn network_settings_details() -> &'static str {
-    "Optional capabilities are off and address lists are empty by default. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. A SOCKS5/Tor route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. AutoNAT, mDNS and DCUtR are disabled with SOCKS5/Tor routes. MLS v3 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but relays and proxies still observe IP, timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. There is no Tor/I2P/mixnet, anonymity, or complete metadata privacy claim. Settings apply when the network worker starts: lock and unlock the vault after changing them."
+    "Optional capabilities are off and address lists are empty by default. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. An external SOCKS5 route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. AutoNAT, mDNS and DCUtR are disabled with external SOCKS5 routes. Managed Tor/onion services are not integrated in this build and fail closed if selected. MLS v3 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but relays and proxies still observe IP, timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. There is no Tor/I2P/mixnet, anonymity, or complete metadata privacy claim. Settings apply when the network worker starts: lock and unlock the vault after changing them."
 }
 
 fn channel_group_label(status: ChannelGroupStatus) -> String {
@@ -548,10 +550,60 @@ pub fn security_rows(
         },
         StatusRow {
             label: "Anonymity",
-            value: "No Tor/I2P/mixnet; a configured SOCKS5 proxy is policy only, may hide IP from a direct peer, but proxy identity and reachability are not established, and peers or relays can observe timing, volume, and coarse size metadata"
+            value: "No managed Tor, onion service, I2P, or mixnet in this build; an external SOCKS5 proxy is policy only, may hide IP from a direct peer, but Tor identity and reachability are not established, and peers or relays can observe timing, volume, and coarse size metadata"
                 .to_owned(),
         },
     ]
+}
+
+/// Public-only trust status derived from locally stored contact records. No
+/// connection, discovery, certificate, or proxy state can appear as trust here.
+pub fn contact_trust_rows(
+    policy: ContactTrustPolicy,
+    records: &[TrustedContactRecord],
+) -> Vec<StatusRow> {
+    let mut rows = vec![
+        StatusRow {
+            label: "Contact policy",
+            value: policy.description().to_owned(),
+        },
+        StatusRow {
+            label: "Contact records",
+            value: format!(
+                "{} encrypted local record(s); connection and discovery events never change trust",
+                records.len()
+            ),
+        },
+    ];
+    if records.is_empty() {
+        rows.push(StatusRow {
+            label: "Contact trust",
+            value: "No contacts imported".to_owned(),
+        });
+        return rows;
+    }
+    for record in records {
+        let name = record.display_name().unwrap_or("unnamed contact");
+        let fingerprint = record
+            .fingerprint()
+            .map(|value| truncate(value.as_ref(), 22).to_owned())
+            .unwrap_or_else(|_| "unavailable".to_owned());
+        let verified = if record.verified_at() == 0 {
+            "no local verification time".to_owned()
+        } else {
+            format!("local verification time {}", record.verified_at())
+        };
+        rows.push(StatusRow {
+            label: "Contact trust",
+            value: format!(
+                "{} · {name} · {fingerprint} · {} · {} · {verified}",
+                truncate(&record.peer().to_string(), 14),
+                record.state().description(),
+                record.reason().description()
+            ),
+        });
+    }
+    rows
 }
 
 fn truncate(value: &str, max_chars: usize) -> &str {
@@ -584,7 +636,7 @@ pub fn runtime_banner(info: &AppInfo, state: &VaultState, network: Option<&Netwo
 mod tests {
     use super::*;
     use p2p_chat::{ChannelInfo, ConversationStatus, GroupOperation};
-    use p2p_identity::Identity;
+    use p2p_identity::{ContactTrustState, Identity, TrustChangeReason};
 
     #[test]
     fn theme_toggles() {
@@ -1036,12 +1088,12 @@ mod tests {
     #[test]
     fn network_options_socks5_route_requires_an_ip_literal_proxy() {
         let valid = NetworkOptions {
-            transport_mode: TransportPrivacyMode::TorRequired,
+            transport_mode: TransportPrivacyMode::ExternalSocks5,
             socks5_proxy: "127.0.0.1:9050".to_owned(),
             ..NetworkOptions::direct()
         };
         let config = valid.to_config().expect("valid proxy route");
-        assert_eq!(config.transport_mode, TransportPrivacyMode::TorRequired);
+        assert_eq!(config.transport_mode, TransportPrivacyMode::ExternalSocks5);
         assert_eq!(
             config.socks5_proxy,
             Some("127.0.0.1:9050".parse().expect("proxy socket addr"))
@@ -1049,7 +1101,7 @@ mod tests {
 
         assert!(
             NetworkOptions {
-                transport_mode: TransportPrivacyMode::TorRequired,
+                transport_mode: TransportPrivacyMode::ExternalSocks5,
                 ..NetworkOptions::direct()
             }
             .to_config()
@@ -1057,7 +1109,7 @@ mod tests {
         );
         assert!(
             NetworkOptions {
-                transport_mode: TransportPrivacyMode::TorRequired,
+                transport_mode: TransportPrivacyMode::ExternalSocks5,
                 socks5_proxy: "localhost:9050".to_owned(),
                 ..NetworkOptions::direct()
             }
@@ -1066,7 +1118,7 @@ mod tests {
         );
         assert!(
             NetworkOptions {
-                transport_mode: TransportPrivacyMode::TorRequired,
+                transport_mode: TransportPrivacyMode::ExternalSocks5,
                 socks5_proxy: "127.0.0.1:9050".to_owned(),
                 enable_mdns: true,
                 ..NetworkOptions::direct()
@@ -1207,7 +1259,8 @@ mod tests {
             value("Identify observation").contains("4 identify event(s) observed since startup")
         );
         assert!(value("NAT observation").contains("no AutoNAT observation"));
-        assert!(value("Anonymity").contains("No Tor/I2P/mixnet"));
+        assert!(value("Anonymity").contains("No managed Tor, onion service, I2P, or mixnet"));
+        assert!(value("Anonymity").contains("Tor identity and reachability are not established"));
     }
 
     #[test]
@@ -1216,6 +1269,77 @@ mod tests {
         assert!(!hint.contains("path"));
         assert!(hint.contains("Choose a file") || hint.contains("native build"));
         assert!(file_send_summary().contains("quarantined"));
+    }
+
+    #[test]
+    fn contact_trust_rows_show_four_states_without_private_material() {
+        use p2p_identity::{
+            accept_verification_offer, new_verification_offer, unix_time_seconds,
+            verify_verification_response,
+        };
+
+        let alice = Identity::generate().expect("alice");
+        let bob = Identity::generate().expect("bob");
+        let changed_peer = Identity::generate().expect("changed");
+        let compromised_peer = Identity::generate().expect("compromised");
+
+        let mut verified = TrustedContactRecord::new_unverified(
+            bob.peer_id(),
+            bob.public_key_bytes(),
+            Some("verified contact".to_owned()),
+        )
+        .expect("verified record");
+        let offer = new_verification_offer(&alice, bob.peer_id(), unix_time_seconds())
+            .expect("verification offer");
+        let response =
+            accept_verification_offer(&bob, &offer, unix_time_seconds()).expect("response");
+        let summary =
+            verify_verification_response(&offer, &response, unix_time_seconds()).expect("summary");
+        verified
+            .apply_verified(&summary, unix_time_seconds())
+            .expect("apply verification");
+
+        let mut changed = TrustedContactRecord::new_unverified(
+            changed_peer.peer_id(),
+            changed_peer.public_key_bytes(),
+            None,
+        )
+        .expect("changed record");
+        changed.mark_changed(TrustChangeReason::RootChanged);
+        let mut compromised = TrustedContactRecord::new_unverified(
+            compromised_peer.peer_id(),
+            compromised_peer.public_key_bytes(),
+            None,
+        )
+        .expect("compromised record");
+        compromised.mark_compromised();
+        let unverified =
+            TrustedContactRecord::new_unverified(alice.peer_id(), alice.public_key_bytes(), None)
+                .expect("unverified record");
+
+        let rows = contact_trust_rows(
+            ContactTrustPolicy::RequireVerified,
+            &[verified, unverified, changed, compromised],
+        );
+        assert_eq!(rows.len(), 6);
+        assert!(
+            rows[0]
+                .value
+                .contains("requires completed out-of-band verification")
+        );
+        let trust = rows
+            .iter()
+            .filter(|row| row.label == "Contact trust")
+            .map(|row| row.value.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(trust.len(), 4);
+        assert!(trust[0].contains(ContactTrustState::Verified.description()));
+        assert!(trust[1].contains(ContactTrustState::Unverified.description()));
+        assert!(trust[2].contains(ContactTrustState::Changed.description()));
+        assert!(trust[3].contains(ContactTrustState::Compromised.description()));
+        let joined = trust.join("\n");
+        assert!(!joined.contains("private"));
+        assert!(!joined.contains("seed"));
     }
 
     #[test]

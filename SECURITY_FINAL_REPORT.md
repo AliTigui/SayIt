@@ -1,0 +1,190 @@
+# Security Final Report
+
+- Date: 2026-11-28
+- Scope: local, uncommitted worktree based on `HEAD 1b17ef7eaf1f696fae1860e1e0923b0002a6fd6c`. Current source and the newly rerun gates are authoritative; older documents that name `34968e4`, `SCHEMA_V5`/`V6`, seven fuzz targets, or old test counts are historical.
+- Evidence boundary: local source review, locally executed Rust tests, local static checks, local advisory/SBOM commands, and official public documentation for Signal/Session comparisons. No CI run, commit, push, PR, review, merge, release, external audit, two-machine trial, packet capture, visual GUI inspection, signed artifact, build attestation, or production-readiness verification is claimed.
+
+## 1. Executive conclusion
+
+The roadmap phases 0–9 were completed as source-backed engineering work with explicit limits:
+
+- A public-only, persistent trusted-contact workflow now exists with mutual Ed25519/ML-DSA application-signature transcripts, SHA-256 transcript binding, and an out-of-band SAS comparison. A valid proof or certificate never promotes trust by itself.
+- Production application frames use v4 random route tags and group-keyed MAC-based route selection, with fail-closed rejection of malformed, wrong-MAC, cross-conversation, and ambiguous routes.
+- MLS remains the group encryption layer on the pinned hybrid ciphersuite `0x0051` (`MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65`). Key refresh is explicit and bounded, not automatic and not a post-compromise-security guarantee.
+- Transport modes are honest: `ExternalSocks5` is the fail-closed default, `TorRequired` is a legacy alias, `ManagedTor` is rejected, and no anonymity claim is made. Managed Tor/onion integration is deferred by ADR-0015.
+- The encrypted vault has Argon2id, XChaCha20-Poly1305, profile/conversation-bound AAD, HMAC blind indexes, schema-v7 trusted contacts, and Unix parent-chain/database-sidecar symlink rejection. Whole-vault-plus-anchor restore, Windows reparse points, and compromised-endpoint access remain outside its protection.
+- PQ pins are derived only from verified trusted-contact records; changed pins fail closed until explicit re-verification. PQ transport is opt-in and still anchored by classical `PeerId`s.
+- The offline queue is local, bounded, ciphertext-only, locally expired, and deleted only after a verified MLS receipt. There is no server mailbox and no delivery while both endpoints are offline.
+- Three new fuzz targets and ten workflow targets exist; SBOMs were regenerated deterministically. `cargo-fuzz`, signed releases, build provenance, reproducibility evidence, and long fuzz campaigns remain unavailable locally.
+
+No claim of Tor/onion anonymity, full metadata confidentiality, traffic-analysis resistance, default full post-quantum identity, automatic forward secrecy/PCS, legal identity authentication, full rollback protection, external audit, CI success, or production readiness follows from this work.
+
+## 2. Threat model and decision boundaries
+
+### In scope
+
+- A malicious relay, proxy, discovery source, or peer that supplies malformed frames, stale proofs, wrong-role keys, cross-conversation frames, or ambiguous route tags.
+- A local attacker who can read vault files, observe symlink-swapped database paths, restore an old database without a matching anchor, or feed legacy records with hostile expiry values.
+- A certificate/proxy/connection event being incorrectly interpreted as contact trust or anonymity.
+- A compromised or misconfigured SOCKS5 proxy, an unavailable `ManagedTor` mode, and UI status labels that overclaim route privacy.
+- Dependency/advisory drift and stale SBOM artifacts.
+
+### Out of scope or explicitly deferred
+
+- A fully compromised endpoint, OS, memory reader, or coercive user-interface observer.
+- Tor bootstrap, onion-service lifecycle, rendezvous handling, strict `.onion` validation, DNS/IPv6 leak testing, and packet capture (ADR-0015).
+- Server-side mailbox delivery, mandatory central infrastructure, and malicious mailbox simulations.
+- Signed release identity, key rotation, build provenance, reproducible builds, installer verification, and external security review (`docs/RELEASE_SECURITY_GAPS.md`).
+- Traffic shaping: batching, randomized scheduling, idle padding, and cover traffic were reviewed and deliberately not implemented (`docs/METADATA_VISIBILITY.md`).
+
+## 3. Implemented controls and remaining limitations
+
+### 3.1 Cryptographic security
+
+**Implemented.** XChaCha20-Poly1305 with fresh nonces in `crates/crypto/src/aead.rs`; bounded Argon2id parameters and 96 MiB/t=4/p=1 defaults in `crates/crypto/src/kdf.rs`; purpose-separated HKDF labels in `crates/crypto/src/subkeys.rs`; role-separated Ed25519 and ML-DSA keys in `crates/identity/src/`; OpenMLS pinned to suite `0x0051` in `crates/groups/src/lib.rs`; v4 HMAC-SHA256 route MAC and fresh random tags in `crates/messaging/src/envelope.rs`.
+
+**Limits.** No custom primitive is claimed, but the application composes RC-stage OpenMLS and a separate PQ transport layer; no external cryptographic review was performed. Fixed-bucket padding coarsens length only. HMAC blind indexes preserve equality/frequency information.
+
+### 3.2 Identity authentication
+
+**Implemented.** `crates/identity/src/trust.rs` stores public-only `TrustedContactRecord`s with `Unverified`, `Verified`, `Changed`, and `Compromised` states. The mutual flow binds peers, nonces, timestamps, offer hash, classical and PQ proofs, and both classical and PQ application signatures. SAS is SHA-256 transcript-derived and displayed as `XXXXX-XXXXX`. The library defaults to `AllowUnverified`; the desktop opts into `RequireVerified`. Changed SAS/root discontinuity marks `Changed`; revoked state marks `Compromised`; recovery requires an explicit reset workflow.
+
+**Limits.** SAS is a 40-bit human comparison value, not a legal-identity proof. The first verification has no prior root anchor. Verification strings do not contain display names. Trust is never derived from a valid proof, certificate, proxy, relay, or connection. Contact labels are local and may be embedded in an out-of-band contact URI.
+
+### 3.3 Forward secrecy
+
+**Implemented.** MLS epoch-based encryption, member removal, and `self_update_commit` are present. `KeyRefreshPolicy` is bounded to 1 hour–30 days (default 24 hours), persisted locally as `last_key_refresh`, and exposed through `refresh_due_conversations()`/`refresh_due_keys()`. Due refresh excludes non-joined, non-admin, and pending-operation conversations.
+
+**Limits.** No timer, inbound frame, or peer message invokes a refresh. The desktop exposes a manual MLS key refresh; `refresh_due_keys()` is an explicit API. This is scheduling, not a post-compromise-security guarantee. Local plaintext, decrypted memory, and currently available epoch state are not removed by forward secrecy.
+
+### 3.4 Post-quantum protection
+
+**Implemented.** Production MLS uses ML-KEM-768 and ML-DSA-65 under suite `0x0051`. Mandatory PQ proof admission runs before application events. Optional pinned PQ transport uses ML-DSA-65/ML-KEM-768 with HKDF and framed AEAD, and rejects unpinned, wrong-pin, and classical-only downgrade attempts. `MessengerController::verified_pq_pins()` derives pins only from verified trusted-contact records; unverified/changed/compromised records and missing certified application keys fail closed.
+
+**Limits.** `pq_transport` defaults to `None`. The classical libp2p `PeerId` remains the transport anchor, including in the optional PQ path. QUIC is disabled in PQ transport mode. `pq_auth` is an admission check, not a post-quantum replacement for transport identity. No global PQ claim is made.
+
+### 3.5 IP anonymity
+
+**Implemented.** `TransportPrivacyMode::{Direct, ExternalSocks5, TorRequired, ManagedTor}` separates explicit direct routing, user-supplied external SOCKS5, a legacy alias, and a rejected reserved mode. Proxy mode has no direct listener, no direct fallback, and no QUIC/UDP route. Validation requires a proxy address and disables mDNS/AutoNAT/DCUtR in proxy mode. `ManagedTor` fails closed with an explicit error.
+
+**Limits.** The application cannot verify that an external proxy is Tor. There is no onion service, bootstrap state, keystore, rendezvous handling, or `.onion` validation. No DNS/IPv6 leak test, packet capture, or two-machine route verification was performed. `ExternalSocks5` may hide a source IP from a direct peer as a policy effect only; proxy operators and network observers still see routing metadata.
+
+### 3.6 Metadata protection
+
+**Implemented.** v4 outer frames contain only protocol/version, a fresh random route tag, a fresh nonce, body length, MLS-protected body bytes, and a group-keyed MAC. Stable sender, conversation, channel, message, and epoch identifiers remain inside MLS-authenticated content. Ambiguous or zero-MAC matches fail closed. Fixed-bucket MLS padding remains.
+
+**Limits.** Direct peers, relays, SOCKS5 operators, and network observers still see timing, direction, volume, connection patterns, coarse body buckets, and transport/proxy addresses. No batching, jitter, idle padding, cover traffic, or traffic-analysis defense is implemented. The detailed observer inventory is in `docs/METADATA_VISIBILITY.md`.
+
+### 3.7 Pseudonymity
+
+**Implemented.** Stable network identities are Ed25519-derived libp2p `PeerId`s; local profile names and trusted-contact labels are encrypted at rest. Verification payloads bind peers and proofs without display names. v4 application frames carry no clear sender name.
+
+**Limits.** `PeerId` is stable and linkable; it is not an anonymous or rotating identity. A display name is a user label, not authenticated identity, and can be shared in a contact URI.
+
+### 3.8 Local storage security
+
+**Implemented.** Schema-v7 `trusted_contacts` records are encrypted with profile-bound AAD and indexed by HMAC blind index; authoritative trust state is inside authenticated ciphertext. Vault creation uses Argon2id with bounded import parameters, a random master key, wrapped per-purpose keys, restrictive Unix permissions, and weak-vault rewrap. Unix parent-chain and database-sidecar symlink rejection is in `crates/storage/src/lib.rs`. MLS state, attachments, and control logs have size/count bounds.
+
+**Limits.** Whole-vault restore including the anchor is undetectable locally. Windows reparse-point/ACL hardening is not implemented. Explicit deletion is not secure erasure on SSD/CoW media. Blind indexes leak equality/frequency. No protection exists against a compromised endpoint, OS, or memory reader.
+
+### 3.9 Offline delivery
+
+**Implemented.** The queue is bounded at 16 envelopes of at most 8 KiB each, stored as ciphertext in the vault, locally expired after 24 hours, and legacy `expires_at = 0` records receive a fresh local expiry on restore. Peer timestamps are never authoritative. Only an MLS-authenticated receipt for the exact peer and message deletes a queued envelope; a transport acknowledgement is insufficient. Retry occurs only after an observed local `Connected` event.
+
+**Limits.** There is no remote mailbox, no server-side store-and-forward, and no delivery if the recipient never returns. `Queued` is not `Delivered`; `SentToPeer` remains unconfirmed. Expiry is local only.
+
+### 3.10 Engineering maturity
+
+**Implemented.** Workspace formatting, diagnostics, check, clippy, serialized tests, desktop GUI/native features, fuzz workspace check/clippy, root/fuzz advisories, and deterministic SBOM regeneration were run locally. The security workflow defines diagnostic, SBOM, ten-target fuzz smoke, audit, and deny jobs. Ten fuzz targets are declared, including v4 envelope, trusted-contact, and vault-DB harnesses.
+
+**Limits.** `cargo-fuzz` is unavailable locally; no fuzz campaign or corpus evidence is claimed. The workflow fuzz smoke is only 30 seconds per target. No current CI result is available for this dirty tree. Signed artifacts, build provenance, reproducible builds, key rotation, external review, and production-readiness evidence are absent.
+
+## 4. Exact local gate evidence
+
+The authoritative, command-by-command record is `SECURITY_TESTS.md` section 13. Summary results from the current worktree:
+
+| Gate | Result |
+| --- | --- |
+| Formatting, diff hygiene, diagnostics | Passed; diagnostic guard checked 75 Rust sources. |
+| Workspace check and clippy | Passed with `--offline --locked --all-targets -- -D warnings`. |
+| Fuzz workspace check and clippy | Passed for all ten targets; `cargo-fuzz` unavailable. |
+| Identity library | 67 passed, 0 failed. |
+| Network library | 60 passed, 0 failed. |
+| Chat library | 78 passed, 0 failed. |
+| Desktop GUI feature | 24 passed, 0 failed. |
+| Desktop native feature | Check, clippy, and build passed; no visual inspection. |
+| Targeted trust/offline/v4/refresh gates | Trust integration 2/0; v4 malformed headers 1/0; v4 receive gate 1/0; ambiguous route 1/0; key refresh 2/0; offline integration 2/0; PQ pin and offline helper tests passed. |
+| Root advisories | 713 dependencies scanned; 0 vulnerabilities; 5 allowed unmaintained warnings; deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
+| Fuzz advisories | 489 dependencies scanned; 0 vulnerabilities; 2 allowed unmaintained warnings; deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
+| SBOM determinism | Root and fuzz regeneration passed byte comparison; root lock SHA-256 `e3d1117924e2183740d309a6f3f6a49ecd31b1c8b61ab01432de1594e15b5a11`; fuzz lock SHA-256 `8857a0034651772d93b2d745f9351ae50d59e5aa5fea0baa53c1221d3757588f`. |
+| Full workspace aggregate | 428 passed, 0 failed across 28 non-empty suites; chat 100, core 4, crypto 9, desktop 21, files 21, groups 30, identity 70, messaging 29, network 80, security 11, storage 53; 0 doc-tests. |
+
+These gates demonstrate local build/test/static consistency only. They do not prove runtime anonymity, external interoperability on two machines, absence of all vulnerabilities, or production safety.
+
+## 5. Comparison method
+
+Scores are **evidence-confidence scores for this review**, not absolute product rankings and not a substitute for a source audit of Signal or Session.
+
+- `0`: absent or contradicted by reviewed evidence.
+- `1`: minimal, planned, or explicitly deferred.
+- `2`: partial implementation with major gaps.
+- `3`: substantive implementation with important unverified or unresolved boundaries.
+- `4`: strong published architecture/evidence with residual limitations.
+- `5`: strong evidence including mature deployment, public specifications, and substantial external/formal review relevant to the category.
+
+For this project, scores are capped by the absence of external review, current CI evidence, production history, and verified anonymity/release claims. Signal and Session were assessed only from official documentation and public specifications listed in section 8; their source trees and deployments were not inspected here. Where official documentation does not support a score, the score is explicitly evidence-limited.
+
+## 6. Category-by-category comparison
+
+| Category | This project | Signal | Session | Basis and boundary |
+| --- | ---: | ---: | ---: | --- |
+| Cryptographic security | 3/5 | 5/5 | 3/5 | This project uses standard libraries and bounded codecs but has no external review and pins an RC OpenMLS stack. Signal's X3DH/Double Ratchet/PQXDH specifications and published formal analyses support a high evidence score. Session's published protocol uses Signal protocol for 1:1 and sender keys for groups, with V2 in development; no source review here. |
+| Identity authentication | 3/5 | 4/5 | 3/5 | This project has mutual SAS and persistent public-only records, but first use is TOFU-like and SAS does not prove personhood. Signal safety numbers require out-of-band comparison and changes must be manually approved; Signal support explicitly says this does not verify identity. Session Account IDs are Ed25519-derived and pseudonymous, with address-based encryption; no human identity proof is established. |
+| Forward secrecy | 3/5 | 5/5 | 1/5 | This project has MLS epochs and explicit refresh, not automatic rotation or PCS. Signal's Double Ratchet is explicitly designed for forward secrecy and self-healing. Session's current protocol documentation says V2 plans to re-implement PFS, implying the deployed V1 design does not provide it. |
+| Post-quantum protection | 3/5 | 4/5 | 1/5 | This project has PQ MLS suite, mandatory PQ admission, and opt-in pinned transport, but classical `PeerId` anchoring remains. Signal publishes PQXDH. Session V2 plans post-quantum cryptography and is still in development. |
+| IP anonymity | 1/5 | 2/5 | 4/5 | This project has external SOCKS5 policy and rejects managed Tor; proxy identity is unverified. Signal's sealed sender reduces what the service learns about senders but is not an onion/anonymity system. Session documents default onion requests specifically to protect IP addresses, while noting the protocol is limited. No packet capture was performed for any product. |
+| Metadata protection | 2/5 | 3/5 | 4/5 | This project removes stable v4 outer tags and fails closed, but timing/size/volume/peer remain visible and no cover traffic exists. Signal's sealed sender and documented data-minimization reduce service-side metadata, but delivery/contact metadata and phone-number identifiers remain. Session documents minimal metadata and onion routing, but message timestamps, expiry, namespace, recipient Account ID, and swarm routing are visible in the protocol description. |
+| Pseudonymity | 3/5 | 2/5 | 5/5 | This project uses stable `PeerId`s and encrypted local labels. Signal accounts are phone-number based. Session explicitly documents Ed25519 Account IDs with no phone/email requirement and new key pairs generated on-device. |
+| Local storage security | 3/5 | 3/5 | 2/5 | This project has Argon2id/XChaCha20-Poly1305/AAD/blind indexes/symlink checks but no full-vault rollback or secure erasure guarantee. Signal/Session local storage implementations were not source-reviewed; the evidence-limited score reflects public architectural awareness rather than verified code. Session's local-storage specifics were not established by the reviewed official pages. |
+| Offline delivery | 2/5 | 5/5 | 4/5 | This project only retries local ciphertext after reconnect; no server mailbox exists. Signal's Sesame specification defines server mailboxes, prekeys, and asynchronous delivery. Session nodes store messages until expiry in the recipient swarm. |
+| Engineering maturity | 3/5 | 5/5 | 3/5 | This project passed local gates but lacks CI confirmation for the dirty tree, external audit, signing, provenance, reproducibility, and fuzz campaigns. Signal has mature public specifications, deployments, and extensive published analysis. Session has public protocol docs and deployment, but V2 is in development and no source audit/release verification was performed here. |
+
+### Interpretation
+
+- This project is strongest relative to the comparison in local-storage controls, explicit trust-state transitions, and honest fail-closed routing.
+- It is weakest in verified IP anonymity, complete metadata protection, and release/provenance maturity.
+- Signal leads on cryptographic protocol maturity, forward secrecy, and asynchronous delivery evidence.
+- Session leads on pseudonymous account architecture and documented onion-routed IP protection, while currently lagging on forward secrecy and post-quantum support according to its own official V2 plans.
+
+## 7. Resolved, partial, and open roadmap status
+
+| Phase | Status | Final source-backed outcome |
+| --- | --- | --- |
+| 0 — source-first audit | Resolved | Roadmap created after source-first inspection of the dirty worktree and authoritative `HEAD 1b17ef7...`. |
+| 1 — identity/trust | Resolved with limits | Persistent encrypted trust records, mutual SAS flow, trust policy, GUI wiring, and verified-pin source. |
+| 2 — route honesty | Partial by design | External SOCKS5 default, managed Tor rejected, no direct fallback in proxy mode; managed Tor/onion deferred. |
+| 3 — metadata review | Resolved as review | v4 adversarial tests and observer inventory; no traffic-shaping features added. |
+| 4 — key age/refresh | Resolved with limits | Bounded local scheduling API and persistence; explicit refresh only. |
+| 5 — storage hardening | Resolved with limits | Unix symlink/parent-chain and sidecar checks; Windows and whole-vault rollback remain open. |
+| 6 — PQ pins | Resolved with limits | Verified-contact-only pins and fail-closed changed-pin lifecycle; no default full-PQ transport identity. |
+| 7 — offline delivery | Resolved with limits | Local queue expiry and verified-receipt deletion; no mailbox. |
+| 8 — supply chain/release | Partial | Ten fuzz targets, deterministic SBOMs, local audit/deny; no signing, provenance, reproducibility, or fuzz campaign. |
+| 9 — full regression | Resolved locally | All available local gates recorded in `SECURITY_TESTS.md` section 13; no CI/external claim. |
+
+## 8. Sources used for external comparison
+
+- Signal, *The Double Ratchet Algorithm*, Revision 4 (2025-11-04): <https://signal.org/docs/specifications/doubleratchet/>
+- Signal, *X3DH Key Agreement Protocol*: <https://signal.org/docs/specifications/x3dh/>
+- Signal, *PQXDH Key Agreement Protocol*, Revision 3 (2023-05-24, updated 2024-01-23): <https://signal.org/docs/specifications/pqxdh/>
+- Signal, *The Sesame Algorithm*: <https://signal.org/docs/specifications/sesame/>
+- Signal, *Technology preview: Sealed sender for Signal*: <https://signal.org/blog/sealed-sender/>
+- Signal Support, *What is a safety number and why do I see that it changed?*: <https://support.signal.org/hc/en-us/articles/360007060632-What-is-a-safety-number-and-why-do-I-see-that-it-changed>
+- Session Docs, *Session Protocol*: <https://docs.getsession.org/session-network/session-protocol>
+- Session Docs, *Onion requests and message routing*: <https://docs.getsession.org/session-network/session-protocol/onion-requests-and-message-routing>
+- Session Docs, *Account IDs and self managed keys*: <https://docs.getsession.org/session-network/session-protocol/account-ids-and-self-managed-keys>
+- Session, *Session Protocol: Technical implementation details*: <https://getsession.org/session-protocol-technical-information>
+- Session, *Session Protocol V2: PFS, Post-Quantum and the Future of Private Messaging*: <https://getsession.org/blog/session-protocol-v2>
+
+## 9. Final claim boundary
+
+This report records what the current local source and gates support. It does **not** certify the application. The largest unresolved gaps are verified anonymity, complete traffic-analysis protection, full post-quantum transport identity, external cryptographic review, current CI evidence for this tree, signed release identity, reproducible build provenance, and two-machine/user validation. No commit, push, pull request, review, merge, release, CI run, or external verification was performed.

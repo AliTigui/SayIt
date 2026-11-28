@@ -17,12 +17,20 @@ pub enum TransportPrivacyMode {
     /// observe addresses and timing, and TLS/libp2p PeerId authentication
     /// remains classical.
     Direct,
-    /// A user-configured SOCKS5 proxy route is required, typically a local Tor
-    /// SOCKS5 service. No direct dial or listener is used. This is the default
-    /// and fails closed until a proxy is configured. It does not verify that
-    /// the proxy is Tor or that traffic is anonymous.
+    /// A user-configured external SOCKS5 proxy is required. No direct dial or
+    /// listener is used. This is the default and fails closed until a proxy is
+    /// configured. The proxy is not established as Tor and no anonymity is
+    /// claimed.
     #[default]
+    ExternalSocks5,
+    /// Legacy alias for [`Self::ExternalSocks5`]. It is retained for callers
+    /// compiled against the earlier name and has exactly the same fail-closed
+    /// behavior; it still does not verify Tor.
     TorRequired,
+    /// Reserved for a future upstream Arti-managed Tor and onion service. It
+    /// is deliberately unavailable in this build and configuration validation
+    /// fails closed rather than inventing an onion protocol or using a proxy.
+    ManagedTor,
 }
 
 impl TransportPrivacyMode {
@@ -32,10 +40,32 @@ impl TransportPrivacyMode {
             Self::Direct => {
                 "Direct TCP + Noise or QUIC hybrid KEX (not anonymous; PeerId auth classical)"
             }
-            Self::TorRequired => {
-                "SOCKS5/Tor route required by default (proxy not verified; no direct fallback)"
+            Self::ExternalSocks5 => {
+                "External SOCKS5 required by default (Tor not verified; no direct fallback)"
             }
+            Self::TorRequired => {
+                "Legacy alias for external SOCKS5 (Tor not verified; no direct fallback)"
+            }
+            Self::ManagedTor => "Managed Tor unavailable in this build (startup fails closed)",
         }
+    }
+
+    /// True when the configured route requires a user-supplied external SOCKS5
+    /// proxy. The legacy `TorRequired` name shares this behavior without
+    /// implying that the proxy is Tor.
+    pub fn uses_external_socks5(self) -> bool {
+        matches!(self, Self::ExternalSocks5 | Self::TorRequired)
+    }
+
+    /// True when a managed Tor runtime was requested. No managed runtime is
+    /// implemented in this build, so validation rejects it.
+    pub fn is_managed_tor(self) -> bool {
+        self == Self::ManagedTor
+    }
+
+    /// True when no public direct TCP/QUIC listener may be opened.
+    pub fn forbids_direct_listener(self) -> bool {
+        self.uses_external_socks5() || self.is_managed_tor()
     }
 }
 
@@ -295,21 +325,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transport_mode_default_is_tor_required_and_direct_is_opt_in() {
+    fn transport_mode_default_is_external_socks5_and_direct_is_opt_in() {
         assert_eq!(
             TransportPrivacyMode::default(),
-            TransportPrivacyMode::TorRequired
+            TransportPrivacyMode::ExternalSocks5
         );
         assert!(
             TransportPrivacyMode::Direct
                 .description()
                 .contains("not anonymous")
         );
-        assert!(
-            TransportPrivacyMode::TorRequired
-                .description()
-                .contains("no direct fallback")
-        );
+        for mode in [
+            TransportPrivacyMode::ExternalSocks5,
+            TransportPrivacyMode::TorRequired,
+        ] {
+            assert!(mode.uses_external_socks5());
+            assert!(mode.forbids_direct_listener());
+            assert!(!mode.description().contains("Tor verified"));
+            assert!(mode.description().contains("no direct fallback"));
+        }
+        assert!(!TransportPrivacyMode::Direct.uses_external_socks5());
+    }
+
+    #[test]
+    fn managed_tor_mode_is_reserved_and_fails_closed_in_description() {
+        let mode = TransportPrivacyMode::ManagedTor;
+        assert!(mode.is_managed_tor());
+        assert!(mode.forbids_direct_listener());
+        assert!(!mode.uses_external_socks5());
+        assert!(mode.description().contains("unavailable"));
+        assert!(mode.description().contains("fails closed"));
     }
 
     #[test]

@@ -11,6 +11,7 @@ publish.workspace = true
 p2p-core.workspace = true
 p2p-crypto.workspace = true
 p2p-identity.workspace = true
+libp2p-identity.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 getrandom.workspace = true

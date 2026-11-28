@@ -131,6 +131,7 @@ GitHub Releases are an optional download convenience only. The application has n
 - `MACOS_SIGNING_IDENTITY` may be set to sign the app bundle with a locally installed Developer ID Application identity.
 - Checksums authenticate artifacts against the release channel used to obtain them; they do not establish developer identity without an authenticated channel or signature.
 - A package checksum and an integrity-verified file transfer are not malware-scan results. The default desktop configuration has no scanner and no allowed extensions.
+- See [RELEASE_SECURITY_GAPS.md](RELEASE_SECURITY_GAPS.md) for the current signing-key, provenance, reproducibility, and fuzz-campaign gaps.
 
 ## Current validation limits
 

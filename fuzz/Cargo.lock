@@ -3223,6 +3223,7 @@ dependencies = [
  "p2p-files",
  "p2p-identity",
  "p2p-messaging",
+ "p2p-storage",
 ]
 
 [[package]]
@@ -3308,6 +3309,7 @@ name = "p2p-storage"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "libp2p-identity",
  "openmls_traits",
  "p2p-core",
  "p2p-crypto",

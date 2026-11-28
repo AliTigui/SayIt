@@ -24,9 +24,9 @@ pub use channel::{
     MAX_CHANNEL_NAME_BYTES, MAX_CHANNEL_TEXT_BYTES,
 };
 pub use controller::{
-    ChannelGroupStatus, ChannelInfo, ChatMessage, ConversationInfo, ConversationStatus,
-    DEFAULT_FILE_TRANSFER_TIMEOUT, MAX_FILE_TRANSFER_TIMEOUT, MessageOrigin, MessengerController,
-    RedialState,
+    ChannelGroupStatus, ChannelInfo, ChatMessage, ContactTrustPolicy, ConversationInfo,
+    ConversationStatus, DEFAULT_FILE_TRANSFER_TIMEOUT, KeyRefreshPolicy, MAX_FILE_TRANSFER_TIMEOUT,
+    MessageOrigin, MessengerController, RedialState,
 };
 use libp2p::Multiaddr;
 pub use libp2p_identity::PeerId;
@@ -36,6 +36,9 @@ pub use p2p_files::{
 };
 pub use p2p_groups::{
     CIPHERSUITE_ID, CommitOutcome, GroupError as GroupCryptoError, GroupOperation,
+};
+pub use p2p_identity::{
+    ContactTrustState, TrustChangeReason, TrustedContactRecord, VerificationSummary,
 };
 pub use p2p_security::{
     FileFormat, FileScanner, MAX_RELEASE_BYTES, MAX_RELEASE_CHUNKS, MAX_RELEASE_NAME_BYTES,
@@ -77,6 +80,8 @@ pub enum ChatError {
     FileTransferNotComplete,
     #[error("file transfer timeout must be between 1 ms and 1 hour")]
     InvalidTransferTimeout,
+    #[error("key refresh age must be between 1 hour and 30 days")]
+    InvalidKeyRefreshPolicy,
     #[error("invalid file frame: {0}")]
     InvalidFileFrame(&'static str),
     #[error("invalid MLS setup frame: {0}")]
@@ -127,6 +132,14 @@ pub enum ChatError {
     EmptyMessage,
     #[error("invalid peer identifier: {0}")]
     InvalidPeerId(String),
+    #[error("encrypted trusted contact store operation failed: {0}")]
+    TrustedContact(String),
+    #[error("contact verification failed: {0}")]
+    Verification(&'static str),
+    #[error("contact is not verified out of band")]
+    ContactNotVerified,
+    #[error("contact trust state requires explicit re-verification")]
+    ContactRequiresReverification,
 }
 
 /// Parse a user-supplied peer ID. The value is public and verified for its

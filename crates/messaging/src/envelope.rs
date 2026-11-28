@@ -1296,4 +1296,45 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn v4_malformed_headers_are_rejected_before_body_allocation() {
+        let key = [0x88; V4_MAC_LEN];
+        let bytes = EnvelopeV4::new(vec![0x99; 64], &key)
+            .expect("v4 envelope")
+            .to_bytes()
+            .expect("encoded v4");
+        let body_len_offset = 4 + 2 + V4_ROUTE_TAG_LEN + V4_NONCE_LEN;
+
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] ^= 0x01;
+        assert!(matches!(
+            EnvelopeV4::from_bytes(&bad_magic),
+            Err(MessageError::BadProtocol)
+        ));
+
+        let mut bad_version = bytes.clone();
+        bad_version[4..6].copy_from_slice(&3u16.to_le_bytes());
+        assert!(matches!(
+            EnvelopeV4::from_bytes(&bad_version),
+            Err(MessageError::UnsupportedVersion(3))
+        ));
+
+        let mut zero_length = bytes.clone();
+        zero_length[body_len_offset..body_len_offset + 4].copy_from_slice(&0u32.to_le_bytes());
+        assert!(EnvelopeV4::from_bytes(&zero_length).is_err());
+
+        let mut huge_length = bytes.clone();
+        huge_length[body_len_offset..body_len_offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(
+            EnvelopeV4::from_bytes(&huge_length).is_err(),
+            "an attacker-declared body length must not drive allocation"
+        );
+
+        let oversized = vec![0u8; MAX_ENVELOPE_BYTES + 1];
+        assert!(matches!(
+            EnvelopeV4::from_bytes(&oversized),
+            Err(MessageError::TooLarge { .. })
+        ));
+    }
 }

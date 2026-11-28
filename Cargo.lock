@@ -4857,6 +4857,7 @@ name = "p2p-storage"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "libp2p-identity",
  "openmls",
  "openmls_rust_crypto",
  "openmls_traits",

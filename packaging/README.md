@@ -7,4 +7,4 @@ These scripts build distributable artifacts from a native `p2p-desktop` binary. 
 - `macos/package.sh`: `.app`, portable `.tar.gz`, and `.dmg` using `hdiutil`; optional `MACOS_SIGNING_IDENTITY`.
 - `NOTICE.md`: included in every package with license, unsigned-status, and no-central-infrastructure notes.
 
-See [docs/BUILDING.md](../docs/BUILDING.md) for exact commands, artifact names, verification, and platform limitations. The release matrix is defined in `.github/workflows/build.yml`.
+See [docs/BUILDING.md](../docs/BUILDING.md) for exact commands, artifact names, verification, and platform limitations. See [docs/RELEASE_SECURITY_GAPS.md](../docs/RELEASE_SECURITY_GAPS.md) for unsigned, provenance, reproducibility, and fuzz-campaign gaps. The release matrix is defined in `.github/workflows/build.yml`.

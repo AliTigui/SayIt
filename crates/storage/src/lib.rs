@@ -19,11 +19,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use libp2p_identity::PeerId;
 use p2p_crypto::{
     ARGON2_ID_V1, Argon2Params, CryptoError, KEY_LEN, Purpose, SALT_LEN, Subkeys, decrypt_bytes,
     derive_kek, encrypt_bytes, fresh_salt, unwrap_key, wrap_key,
 };
-use p2p_identity::{Identity, IdentityError};
+use p2p_identity::{
+    Identity, IdentityError, MAX_TRUSTED_CONTACT_RECORD_BYTES, TrustedContactRecord,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -47,6 +50,11 @@ const SETTING_AAD: &[u8] = b"p2p-messenger/setting/v1";
 const MESSAGE_AAD: &[u8] = b"p2p-messenger/message/v1";
 const MESSAGE_ID_INDEX: &[u8] = b"p2p-messenger/message-id/v1";
 const CONVERSATION_INDEX: &[u8] = b"p2p-messenger/conversation-id/v1";
+const TRUSTED_CONTACT_INDEX: &[u8] = b"p2p-messenger/trusted-contact-id/v1";
+const TRUSTED_CONTACT_AAD: &[u8] = b"p2p-messenger/trusted-contact/v1";
+/// Bounded number of locally stored contact records. This prevents a hostile
+/// import loop from filling the vault with encrypted public proofs.
+pub const MAX_TRUSTED_CONTACTS: usize = 256;
 /// One MiB wire envelope plus framing overhead. Oversized rows are rejected
 /// before they reach SQLite.
 const MAX_STORED_MESSAGE_BYTES: usize = 1024 * 1024 + 1024;
@@ -93,6 +101,10 @@ pub enum StorageError {
     MlsStateIntegrity(String),
     #[error("encrypted MLS state store is full")]
     MlsStateFull,
+    #[error("encrypted trusted contact record is invalid: {0}")]
+    TrustedContactIntegrity(String),
+    #[error("trusted contact store is full")]
+    TrustedContactFull,
     #[error("filesystem error: {0}")]
     Io(#[from] io::Error),
     #[error("cryptographic error: {0}")]
@@ -119,9 +131,9 @@ impl Vault {
     /// Open (or prepare) a vault directory with restrictive permissions.
     pub fn open(directory: impl Into<PathBuf>) -> Result<Self, StorageError> {
         let directory = directory.into();
-        reject_symlink(&directory)?;
+        reject_vault_path_symlinks(&directory)?;
         fs::create_dir_all(&directory)?;
-        reject_symlink(&directory)?;
+        reject_vault_path_symlinks(&directory)?;
         restrict_directory(&directory)?;
         Ok(Self { directory })
     }
@@ -326,6 +338,7 @@ fn rewrap_weak_kdf(
 }
 
 fn open_connection(path: &Path) -> Result<Connection, StorageError> {
+    reject_database_symlinks(path)?;
     let conn = Connection::open(path)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -334,6 +347,7 @@ fn open_connection(path: &Path) -> Result<Connection, StorageError> {
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
     )?;
+    reject_database_symlinks(path)?;
     restrict_database_files(path)?;
     Ok(conn)
 }
@@ -427,6 +441,135 @@ impl Session {
                     .map_err(|_| StorageError::InvalidProfile("setting is not UTF-8".to_owned()))
             }
         }
+    }
+
+    fn trusted_contact_blind_index(&self, peer: &PeerId) -> Vec<u8> {
+        let mut input = TRUSTED_CONTACT_INDEX.to_vec();
+        input.extend_from_slice(&peer.to_bytes());
+        self.subkeys.blind_index(&input).to_vec()
+    }
+
+    fn trusted_contact_aad(&self) -> Vec<u8> {
+        tagged_aad(TRUSTED_CONTACT_AAD, &self.profile_id)
+    }
+
+    /// Persist a public-only trusted-contact record. The record is encrypted
+    /// with a profile-bound AAD and looked up by a PeerId blind index; a row
+    /// relocated to a different blind index fails closed on read.
+    pub fn store_trusted_contact(&self, record: &TrustedContactRecord) -> Result<(), StorageError> {
+        let bytes = record.to_bytes()?;
+        if bytes.len() > MAX_TRUSTED_CONTACT_RECORD_BYTES {
+            return Err(StorageError::TrustedContactIntegrity(
+                "record exceeds storage bound".to_owned(),
+            ));
+        }
+        let peer = record.peer();
+        let blind_index = self.trusted_contact_blind_index(&peer);
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trusted_contacts WHERE blind_index = ?1)",
+            params![blind_index],
+            |row| row.get::<_, i64>(0).map(|value| value != 0),
+        )?;
+        if !exists {
+            let count: i64 =
+                self.conn
+                    .query_row("SELECT COUNT(*) FROM trusted_contacts", [], |row| {
+                        row.get(0)
+                    })?;
+            if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_TRUSTED_CONTACTS {
+                return Err(StorageError::TrustedContactFull);
+            }
+        }
+        let ciphertext = encrypt_bytes(
+            &self.subkeys.derive(Purpose::Db),
+            &bytes,
+            &self.trusted_contact_aad(),
+        )?;
+        self.conn.execute(
+            "INSERT INTO trusted_contacts (blind_index, ciphertext, state, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(blind_index) DO UPDATE SET
+                 ciphertext = excluded.ciphertext,
+                 state = excluded.state,
+                 updated_at = excluded.updated_at",
+            params![
+                blind_index,
+                ciphertext,
+                record.state() as u8,
+                now_seconds()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Read one trusted-contact record. Any damaged, misbound, or malformed
+    /// record is an integrity failure; it is never treated as unverified data.
+    pub fn trusted_contact(
+        &self,
+        peer: &PeerId,
+    ) -> Result<Option<TrustedContactRecord>, StorageError> {
+        let blind_index = self.trusted_contact_blind_index(peer);
+        let ciphertext: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT ciphertext FROM trusted_contacts WHERE blind_index = ?1",
+                params![blind_index],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match ciphertext {
+            None => Ok(None),
+            Some(ciphertext) => {
+                let plaintext = decrypt_bytes(
+                    &self.subkeys.derive(Purpose::Db),
+                    &ciphertext,
+                    &self.trusted_contact_aad(),
+                )?;
+                let record = TrustedContactRecord::from_bytes(&plaintext)
+                    .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
+                if record.peer() != *peer {
+                    return Err(StorageError::TrustedContactIntegrity(
+                        "record is bound to another PeerId".to_owned(),
+                    ));
+                }
+                Ok(Some(record))
+            }
+        }
+    }
+
+    /// Read all locally stored contact records, in last-update order.
+    pub fn trusted_contacts(&self) -> Result<Vec<TrustedContactRecord>, StorageError> {
+        let mut statement = self.conn.prepare(
+            "SELECT blind_index, ciphertext, state FROM trusted_contacts ORDER BY updated_at, blind_index",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (blind_index, ciphertext, state) = row?;
+            let plaintext = decrypt_bytes(
+                &self.subkeys.derive(Purpose::Db),
+                &ciphertext,
+                &tagged_aad(TRUSTED_CONTACT_AAD, &self.profile_id),
+            )?;
+            let record = TrustedContactRecord::from_bytes(&plaintext)
+                .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
+            let expected_index = self.trusted_contact_blind_index(&record.peer());
+            if blind_index != expected_index || i64::from(record.state() as u8) != state {
+                return Err(StorageError::TrustedContactIntegrity(
+                    "record is bound to another blind index or state".to_owned(),
+                ));
+            }
+            // Re-binding to the exact peer AAD is checked separately on the
+            // single-record path; here the blind index already binds the peer.
+            records.push(record);
+        }
+        Ok(records)
     }
 
     /// Persist one opaque message envelope. The caller supplies only bytes it
@@ -783,8 +926,19 @@ const SCHEMA_V6: &str = "
 ALTER TABLE profile ADD COLUMN mls_key_version INTEGER NOT NULL DEFAULT 0;
 ";
 
+/// Encrypted, bounded contact-trust records. The state column is a local index
+/// only; authoritative trust state lives in the authenticated ciphertext.
+const SCHEMA_V7: &str = "
+CREATE TABLE trusted_contacts (
+    blind_index BLOB PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    state INTEGER NOT NULL CHECK (state BETWEEN 0 AND 3),
+    updated_at INTEGER NOT NULL
+);
+";
+
 const MIGRATIONS: &[&str] = &[
-    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
 ];
 
 fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
@@ -826,6 +980,40 @@ fn reject_symlink(path: &Path) -> Result<(), StorageError> {
 
 #[cfg(not(unix))]
 fn reject_symlink(_path: &Path) -> Result<(), StorageError> {
+    Ok(())
+}
+
+/// Reject symlinks in the vault directory's ancestor chain, not only at the
+/// final component. A symlinked parent can redirect vault creation outside the
+/// directory the user selected. The check is repeated after creation to close
+/// the ordinary create-time race; a concurrent local attacker remains out of
+/// scope because the OS is already trusted.
+#[cfg(unix)]
+fn reject_vault_path_symlinks(path: &Path) -> Result<(), StorageError> {
+    reject_symlink(path)?;
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        reject_symlink(ancestor)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn reject_vault_path_symlinks(_path: &Path) -> Result<(), StorageError> {
+    // Windows ACL and reparse-point hardening remains a separate cross-platform
+    // pass; this helper is Unix-only and never weakens the Unix check.
+    Ok(())
+}
+
+fn reject_database_symlinks(path: &Path) -> Result<(), StorageError> {
+    reject_symlink(path)?;
+    for suffix in ["-wal", "-shm"] {
+        let mut name = OsString::from(path.as_os_str());
+        name.push(suffix);
+        reject_symlink(&PathBuf::from(name))?;
+    }
     Ok(())
 }
 

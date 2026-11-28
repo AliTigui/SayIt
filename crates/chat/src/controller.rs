@@ -17,11 +17,17 @@ use p2p_groups::{
     ChannelGroupBinding, ChannelKeyPackage, ChannelWelcome, GroupOperation, MlsChannelGroup,
     MlsConversation, MlsKeyPackage, channel_group_id,
 };
-use p2p_identity::Identity;
+use p2p_identity::{
+    ContactPayload, ContactTrustState, Identity, TrustChangeReason, TrustedContactRecord,
+    VerificationOffer, VerificationSummary, decode_verification_offer,
+    decode_verification_response, encode_verification_offer, encode_verification_response,
+    evaluate_contact_proof, new_verification_offer, sas_matches, unix_time_seconds,
+    verify_verification_response,
+};
 use p2p_messaging::{DeliveryState, EnvelopeV4, MessageKind, ReceiptStatus, random_id};
 use p2p_network::{
     ConnectionState, FileEvent, FileRequestId, FileResponseId, MessageEvent, MessageRequestId,
-    Network, NetworkConfig, NetworkPrivacyStatus, SetupEvent, SetupResponseId,
+    Network, NetworkConfig, NetworkPrivacyStatus, PqTransportConfig, SetupEvent, SetupResponseId,
 };
 use p2p_security::{ScanRequest, ScanStatus, SecurityConfig};
 use p2p_storage::{ControlRecordOutcome, GLOBAL_PROVIDER_GROUP, Session};
@@ -64,6 +70,63 @@ impl ConversationStatus {
             Self::WelcomeSent => "Welcome sent (join not acknowledged)",
             Self::Joined => "MLS group joined",
             Self::Failed(reason) => reason,
+        }
+    }
+}
+
+/// Local policy for beginning a conversation with a peer that has no completed
+/// out-of-band contact verification. The library default preserves existing
+/// callers and never labels such a peer as trusted; the desktop application
+/// opts into `RequireVerified`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContactTrustPolicy {
+    #[default]
+    AllowUnverified,
+    RequireVerified,
+}
+
+impl ContactTrustPolicy {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::AllowUnverified => {
+                "Setup allowed without human verification; peer is not trusted"
+            }
+            Self::RequireVerified => "Setup requires completed out-of-band verification",
+        }
+    }
+}
+
+/// Local maximum age before an administrator is allowed to refresh an MLS leaf
+/// key. This is a scheduling policy, not a post-compromise-security guarantee:
+/// it never refreshes while an operation is pending or a member is offline, and
+/// it does not remove or re-add members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyRefreshPolicy {
+    max_key_age: Duration,
+}
+
+impl KeyRefreshPolicy {
+    pub const MIN: Duration = Duration::from_secs(60 * 60);
+    pub const MAX: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+    /// Reject zero, sub-hour, and month-plus ages so a caller cannot accidentally
+    /// disable the bound or create a near-continuous commit stream.
+    pub fn new(max_key_age: Duration) -> Result<Self, ChatError> {
+        if max_key_age < Self::MIN || max_key_age > Self::MAX {
+            return Err(ChatError::InvalidKeyRefreshPolicy);
+        }
+        Ok(Self { max_key_age })
+    }
+
+    pub fn max_key_age_secs(self) -> u64 {
+        self.max_key_age.as_secs()
+    }
+}
+
+impl Default for KeyRefreshPolicy {
+    fn default() -> Self {
+        Self {
+            max_key_age: Duration::from_secs(24 * 60 * 60),
         }
     }
 }
@@ -208,11 +271,22 @@ const MAX_OFFLINE_QUEUE: usize = 16;
 const MAX_QUEUED_ENVELOPE_BYTES: usize = 8 * 1024;
 const MAX_PENDING_OPERATION_BYTES: usize = 16 * 1024;
 
+/// Local lifetime for a ciphertext-only offline queue entry. The timestamp is
+/// produced by this device, never accepted from a peer, and is not a promise of
+/// delivery or deletion on any remote service.
+const OFFLINE_QUEUE_TTL_SECS: u64 = 24 * 60 * 60;
+
 const OUTGOING_QUEUED_CODE: u8 = 2;
 const OUTGOING_SENT_CODE: u8 = 3;
 
 fn default_next_sequence() -> u64 {
     1
+}
+
+/// Legacy conversation records have no refresh timestamp. Start the local clock
+/// at restore instead of forcing an immediate MLS Update commit.
+fn default_last_key_refresh() -> u64 {
+    unix_time_seconds()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -244,6 +318,10 @@ struct PersistedQueuedMessage {
     conversation_id: [u8; 16],
     message_id: [u8; 16],
     envelope_bytes: Vec<u8>,
+    #[serde(default)]
+    queued_at: u64,
+    #[serde(default)]
+    expires_at: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -314,6 +392,10 @@ struct PersistedConversation {
     receipts: Vec<PersistedReceiptExpectation>,
     #[serde(default)]
     queued: Vec<PersistedQueuedMessage>,
+    /// Local wall-clock start of the current MLS key age. Legacy records are
+    /// assigned a fresh clock at restore; no peer supplies this value.
+    #[serde(default = "default_last_key_refresh")]
+    last_key_refresh: u64,
 }
 
 /// Encrypted snapshot for one non-default channel group. It binds the derived
@@ -346,6 +428,10 @@ struct PersistedChannelQueuedMessage {
     channel_id: [u8; 16],
     message_id: [u8; 16],
     envelope_bytes: Vec<u8>,
+    #[serde(default)]
+    queued_at: u64,
+    #[serde(default)]
+    expires_at: u64,
 }
 
 struct RestoredConversations {
@@ -488,8 +574,11 @@ impl PersistedConversation {
                     conversation_id: item.conversation_id,
                     message_id: item.message_id,
                     envelope_bytes: item.envelope_bytes.clone(),
+                    queued_at: item.queued_at,
+                    expires_at: item.expires_at,
                 })
                 .collect(),
+            last_key_refresh: state.last_key_refresh,
         }
     }
 
@@ -597,6 +686,8 @@ impl PersistedChannelGroup {
                 channel_id: item.channel_id,
                 message_id: item.message_id,
                 envelope_bytes: item.envelope_bytes.clone(),
+                queued_at: item.queued_at,
+                expires_at: item.expires_at,
             })
             .collect();
         Ok(Self {
@@ -913,6 +1004,7 @@ impl ConversationState {
             status: ConversationStatus::Joined,
             pending_operation: None,
             channels: BTreeMap::new(),
+            last_key_refresh: unix_time_seconds(),
         };
         state.channels.insert(
             DEFAULT_CHANNEL_ID,
@@ -1029,6 +1121,9 @@ struct ConversationState {
     status: ConversationStatus,
     pending_operation: Option<PendingOperation>,
     channels: BTreeMap<[u8; 16], ChannelState>,
+    /// Local clock only. Persisted inside encrypted conversation metadata and
+    /// reset only by an explicit MLS Update or a deliberate local restore.
+    last_key_refresh: u64,
 }
 
 impl fmt::Debug for ConversationState {
@@ -1040,6 +1135,7 @@ impl fmt::Debug for ConversationState {
             .field("channel_count", &self.channels.len())
             .field("status", &self.status)
             .field("pending_operation", &self.pending_operation)
+            .field("last_key_refresh", &self.last_key_refresh)
             .finish_non_exhaustive()
     }
 }
@@ -1150,6 +1246,8 @@ struct QueuedMessage {
     conversation_id: [u8; 16],
     channel_id: [u8; 16],
     message_id: [u8; 16],
+    queued_at: u64,
+    expires_at: u64,
     envelope_bytes: Vec<u8>,
 }
 
@@ -1160,10 +1258,60 @@ impl fmt::Debug for QueuedMessage {
             .field("conversation_id", &hex(&self.conversation_id))
             .field("channel_id", &hex(&self.channel_id))
             .field("message_id", &hex(&self.message_id))
+            .field("queued_at", &self.queued_at)
+            .field("expires_at", &self.expires_at)
             .field("envelope_len", &self.envelope_bytes.len())
             .field("envelope_bytes", &"<mls-ciphertext>")
             .finish_non_exhaustive()
     }
+}
+
+fn offline_expiry_elapsed(expires_at: u64, now: u64) -> bool {
+    expires_at != 0 && expires_at <= now
+}
+
+impl QueuedMessage {
+    fn is_expired(&self, now: u64) -> bool {
+        offline_expiry_elapsed(self.expires_at, now)
+    }
+}
+
+/// Records written before expiry existed receive a fresh local lifetime on
+/// restore instead of being silently kept forever or instantly discarded.
+fn restored_offline_expiry(expires_at: u64, now: u64) -> u64 {
+    if expires_at == 0 {
+        now.saturating_add(OFFLINE_QUEUE_TTL_SECS)
+    } else {
+        expires_at
+    }
+}
+
+/// Drop locally expired ciphertext and report conversations whose encrypted
+/// record must be rewritten. No peer timestamp is consulted.
+fn prune_expired_offline_queue(queue: &mut VecDeque<QueuedMessage>, now: u64) -> HashSet<[u8; 16]> {
+    let mut kept = VecDeque::with_capacity(queue.len());
+    let mut changed = HashSet::new();
+    while let Some(item) = queue.pop_front() {
+        if item.is_expired(now) {
+            changed.insert(item.conversation_id);
+        } else {
+            kept.push_back(item);
+        }
+    }
+    *queue = kept;
+    changed
+}
+
+/// Only an already MLS-authenticated receipt for the exact peer and message may
+/// delete a queued envelope; a transport acknowledgement is never sufficient.
+fn remove_verified_receipt_from_queue(
+    queue: &mut VecDeque<QueuedMessage>,
+    peer: &PeerId,
+    message_id: &[u8; 16],
+) -> bool {
+    let before = queue.len();
+    queue.retain(|item| !(item.peer == *peer && item.message_id == *message_id));
+    queue.len() != before
 }
 
 /// How to interpret a transport response for one outbound file frame.
@@ -1302,6 +1450,11 @@ pub struct MessengerController {
     transfer_timeout: Duration,
     transfer_deadlines: HashMap<PeerId, TransferDeadline>,
     storage: Option<Session>,
+    /// Outstanding locally generated offers, keyed by the contact they bind.
+    /// Bounded by the vault contact cap.
+    verification_offers: HashMap<PeerId, VerificationOffer>,
+    trust_policy: ContactTrustPolicy,
+    key_refresh_policy: KeyRefreshPolicy,
     last_error: Option<String>,
 }
 
@@ -1363,6 +1516,7 @@ impl MessengerController {
         storage: &Session,
     ) -> Result<RestoredConversations, ChatError> {
         let local = identity.peer_id();
+        let now = unix_time_seconds();
         let mut restored = RestoredConversations::empty();
         let mut first_joined = None;
         let mut parent_ids = Vec::new();
@@ -1566,6 +1720,10 @@ impl MessengerController {
                         "restored queued message is inconsistent",
                     ));
                 }
+                let expires_at = restored_offline_expiry(item.expires_at, now);
+                if offline_expiry_elapsed(expires_at, now) {
+                    continue;
+                }
                 state
                     .conversation
                     .verify_queued_v4(&item.envelope_bytes)
@@ -1577,6 +1735,12 @@ impl MessengerController {
                     conversation_id,
                     channel_id: DEFAULT_CHANNEL_ID,
                     message_id: item.message_id,
+                    queued_at: if item.queued_at == 0 {
+                        now
+                    } else {
+                        item.queued_at
+                    },
+                    expires_at,
                     envelope_bytes: item.envelope_bytes.clone(),
                 });
             }
@@ -1627,6 +1791,7 @@ impl MessengerController {
                 ));
             }
 
+            state.last_key_refresh = record.last_key_refresh;
             state.pending_operation = match &record.pending_operation {
                 PersistedPendingOperation::Flag(false) => None,
                 PersistedPendingOperation::Flag(true) => {
@@ -1799,6 +1964,10 @@ impl MessengerController {
                         "restored channel queued message is inconsistent",
                     ));
                 }
+                let expires_at = restored_offline_expiry(item.expires_at, now);
+                if offline_expiry_elapsed(expires_at, now) {
+                    continue;
+                }
                 group.verify_queued_v4(&item.envelope_bytes).map_err(|_| {
                     ChatError::MlsRestore(
                         "restored channel v4 queue frame is not group-authenticated",
@@ -1809,6 +1978,12 @@ impl MessengerController {
                     conversation_id: record.parent_conversation_id,
                     channel_id: record.channel_id,
                     message_id: item.message_id,
+                    queued_at: if item.queued_at == 0 {
+                        now
+                    } else {
+                        item.queued_at
+                    },
+                    expires_at,
                     envelope_bytes: item.envelope_bytes.clone(),
                 });
             }
@@ -1936,6 +2111,7 @@ impl MessengerController {
             Some(storage) => Self::restore_joined_conversations(identity, storage)?,
             None => RestoredConversations::empty(),
         };
+        let config = Self::apply_trusted_pq_pins(config, storage.as_ref())?;
         let redial_config = RedialConfig::from(&config);
         let network = Network::start(identity, config)?;
         Ok(Self {
@@ -1972,6 +2148,9 @@ impl MessengerController {
             transfer_timeout,
             transfer_deadlines: HashMap::new(),
             storage,
+            verification_offers: HashMap::new(),
+            trust_policy: ContactTrustPolicy::default(),
+            key_refresh_policy: KeyRefreshPolicy::default(),
             last_error: None,
         })
     }
@@ -2006,6 +2185,324 @@ impl MessengerController {
 
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// Local policy for allowing unverified contacts to begin MLS setup.
+    pub fn trust_policy(&self) -> ContactTrustPolicy {
+        self.trust_policy
+    }
+
+    /// Set the policy. RequireVerified blocks setup until a mutual SAS check
+    /// completes; AllowUnverified never labels the peer as trusted.
+    pub fn set_trust_policy(&mut self, policy: ContactTrustPolicy) {
+        self.trust_policy = policy;
+    }
+
+    /// Local MLS leaf-key age bound. No refresh is automatic; this only controls
+    /// which conversations [`Self::refresh_due_conversations`] reports as due.
+    pub fn key_refresh_policy(&self) -> KeyRefreshPolicy {
+        self.key_refresh_policy
+    }
+
+    /// Replace the local refresh policy. The policy is bounded by
+    /// [`KeyRefreshPolicy::new`] and never changes an existing MLS key itself.
+    pub fn set_key_refresh_policy(&mut self, policy: KeyRefreshPolicy) {
+        self.key_refresh_policy = policy;
+    }
+
+    /// Build the pinned PQ transport table only from locally verified contacts.
+    /// Unverified, changed, and compromised records contribute no pin, and a
+    /// verified record without a certified application key fails closed rather
+    /// than falling back to a self-contained peer proof.
+    pub fn verified_pq_pins(
+        records: &[TrustedContactRecord],
+    ) -> Result<PqTransportConfig, ChatError> {
+        let mut pins = PqTransportConfig::default();
+        for record in records {
+            if record.state() != ContactTrustState::Verified {
+                continue;
+            }
+            let key = record.pinned_pq_application_key().ok_or_else(|| {
+                ChatError::TrustedContact(
+                    "verified contact has no certified PQ application pin".to_owned(),
+                )
+            })?;
+            pins.insert(record.peer(), key)
+                .map_err(ChatError::TrustedContact)?;
+        }
+        Ok(pins)
+    }
+
+    /// When PQ transport is enabled, replace caller-supplied pins with the
+    /// verified-contact table. Any caller pin not backed by a verified record
+    /// is rejected; a vault is mandatory so pins survive restart only through
+    /// the encrypted trusted-contact records.
+    fn apply_trusted_pq_pins(
+        mut config: NetworkConfig,
+        storage: Option<&Session>,
+    ) -> Result<NetworkConfig, ChatError> {
+        if config.pq_transport.is_none() {
+            return Ok(config);
+        }
+        let storage = storage.ok_or_else(|| {
+            ChatError::TrustedContact(
+                "pinned PQ transport requires a vault-backed trusted-contact store".to_owned(),
+            )
+        })?;
+        let records = storage.trusted_contacts()?;
+        let trusted = Self::verified_pq_pins(&records)?;
+        if trusted.application_keys.is_empty() {
+            return Err(ChatError::TrustedContact(
+                "pinned PQ transport requires at least one verified contact with a PQ pin"
+                    .to_owned(),
+            ));
+        }
+        let configured = config
+            .pq_transport
+            .as_ref()
+            .expect("pq_transport was checked")
+            .application_keys
+            .clone();
+        for (peer, key) in configured {
+            if trusted.application_keys.get(&peer) != Some(&key) {
+                return Err(ChatError::TrustedContact(
+                    "configured PQ pin is not backed by a verified contact".to_owned(),
+                ));
+            }
+        }
+        config.pq_transport = Some(trusted);
+        Ok(config)
+    }
+
+    fn stored_contact(&self, peer: &PeerId) -> Result<Option<TrustedContactRecord>, ChatError> {
+        match &self.storage {
+            Some(storage) => Ok(storage.trusted_contact(peer)?),
+            None => Ok(None),
+        }
+    }
+
+    fn stored_contact_state(&self, peer: &PeerId) -> Result<ContactTrustState, ChatError> {
+        Ok(self
+            .stored_contact(peer)?
+            .map(|record| record.state())
+            .unwrap_or(ContactTrustState::Unverified))
+    }
+
+    /// Import a v1 contact URI as an unverified record. A verified, changed, or
+    /// compromised record is never silently downgraded by a re-import.
+    pub fn import_contact_uri(&mut self, uri: &str) -> Result<TrustedContactRecord, ChatError> {
+        let contact = ContactPayload::parse(uri)?;
+        if contact.peer_id == self.identity.peer_id() {
+            return Err(ChatError::Verification("cannot import yourself"));
+        }
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        match storage.trusted_contact(&contact.peer_id)? {
+            Some(existing)
+                if matches!(
+                    existing.state(),
+                    ContactTrustState::Verified
+                        | ContactTrustState::Changed
+                        | ContactTrustState::Compromised
+                ) =>
+            {
+                return Err(ChatError::ContactRequiresReverification);
+            }
+            Some(_) => {}
+            None => {}
+        }
+        let record = TrustedContactRecord::from_contact(&contact)?;
+        storage.store_trusted_contact(&record)?;
+        Ok(record)
+    }
+
+    /// Snapshot of one locally stored contact record.
+    pub fn trusted_contact(&self, peer: PeerId) -> Result<Option<TrustedContactRecord>, ChatError> {
+        self.stored_contact(&peer)
+    }
+
+    /// Snapshot of all locally stored contact records.
+    pub fn trusted_contacts(&self) -> Result<Vec<TrustedContactRecord>, ChatError> {
+        match &self.storage {
+            Some(storage) => Ok(storage.trusted_contacts()?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Local trust state for a peer. No connection or discovery event can
+    /// promote this value.
+    pub fn contact_trust_state(&self, peer: PeerId) -> Result<ContactTrustState, ChatError> {
+        self.stored_contact_state(&peer)
+    }
+
+    /// Explicitly return a changed or compromised record to unverified before
+    /// a fresh verification attempt. The old trusted root is discarded only by
+    /// this deliberate user action.
+    pub fn reset_contact_trust(&mut self, peer: PeerId) -> Result<(), ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut record = storage
+            .trusted_contact(&peer)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        let contact = ContactPayload::new(peer, record.transport_public_key()?, None)?;
+        record.reset_unverified(&contact)?;
+        storage.store_trusted_contact(&record)?;
+        self.verification_offers.remove(&peer);
+        Ok(())
+    }
+
+    /// Mark a known contact compromised from a local user decision.
+    pub fn mark_contact_compromised(&mut self, peer: PeerId) -> Result<(), ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut record = storage
+            .trusted_contact(&peer)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        record.mark_compromised();
+        storage.store_trusted_contact(&record)?;
+        self.verification_offers.remove(&peer);
+        Ok(())
+    }
+
+    /// Create a fresh signed offer for an already imported contact. The text is
+    /// public and is transferred out of band together with the displayed SAS.
+    pub fn begin_contact_verification(&mut self, peer: PeerId) -> Result<String, ChatError> {
+        let record = self
+            .stored_contact(&peer)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        let state = record.state();
+        if matches!(
+            state,
+            ContactTrustState::Changed | ContactTrustState::Compromised
+        ) {
+            return Err(ChatError::ContactRequiresReverification);
+        }
+        if self.verification_offers.len() >= p2p_storage::MAX_TRUSTED_CONTACTS {
+            return Err(ChatError::Verification("too many pending offers"));
+        }
+        let offer = new_verification_offer(&self.identity, peer, unix_time_seconds())?;
+        let text = encode_verification_offer(&offer)?;
+        self.verification_offers.insert(peer, offer);
+        Ok(text)
+    }
+
+    /// Validate a peer's offer and return this user's signed response.
+    pub fn respond_to_contact_verification(&self, offer_text: &str) -> Result<String, ChatError> {
+        let offer = decode_verification_offer(offer_text)?;
+        if offer.responder != self.identity.peer_id() {
+            return Err(ChatError::Verification(
+                "offer is addressed to another peer",
+            ));
+        }
+        let record = self
+            .stored_contact(&offer.initiator)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        if record.state() == ContactTrustState::Compromised {
+            return Err(ChatError::ContactRequiresReverification);
+        }
+        let response =
+            p2p_identity::accept_verification_offer(&self.identity, &offer, unix_time_seconds())?;
+        Ok(encode_verification_response(&response)?)
+    }
+
+    fn record_trust_failure(&mut self, peer: PeerId, error: &p2p_identity::IdentityError) {
+        let Some(storage) = self.storage.as_ref() else {
+            return;
+        };
+        let Ok(Some(mut record)) = storage.trusted_contact(&peer) else {
+            return;
+        };
+        if matches!(error, p2p_identity::IdentityError::RevokedIdentity) {
+            record.mark_compromised();
+        } else {
+            record.mark_changed(TrustChangeReason::RootChanged);
+        }
+        let _ = storage.store_trusted_contact(&record);
+    }
+
+    fn record_sas_failure(&mut self, peer: PeerId) {
+        let Some(storage) = self.storage.as_ref() else {
+            return;
+        };
+        let Ok(Some(mut record)) = storage.trusted_contact(&peer) else {
+            return;
+        };
+        record.mark_changed(TrustChangeReason::SasMismatch);
+        let _ = storage.store_trusted_contact(&record);
+    }
+
+    /// Derive the SAS both parties should compare out of band. This does not
+    /// change trust state and never accepts a verification by itself.
+    pub fn contact_verification_sas(
+        &self,
+        offer_text: &str,
+        response_text: &str,
+    ) -> Result<String, ChatError> {
+        let offer = decode_verification_offer(offer_text)?;
+        let response = decode_verification_response(response_text)?;
+        Ok(verify_verification_response(&offer, &response, unix_time_seconds())?.sas)
+    }
+
+    /// Validate a response, require explicit SAS confirmation, and only then
+    /// promote the contact to Verified in the encrypted vault.
+    pub fn complete_contact_verification(
+        &mut self,
+        response_text: &str,
+        entered_sas: &str,
+    ) -> Result<VerificationSummary, ChatError> {
+        let response = decode_verification_response(response_text)?;
+        let offer = self
+            .verification_offers
+            .values()
+            .find(|candidate| {
+                candidate.initiator == response.initiator
+                    && candidate.responder == response.responder
+            })
+            .cloned()
+            .ok_or(ChatError::Verification("no matching local offer"))?;
+        if response.responder != offer.responder {
+            return Err(ChatError::Verification("response peer mismatch"));
+        }
+        let now = unix_time_seconds();
+        let summary = match verify_verification_response(&offer, &response, now) {
+            Ok(summary) => summary,
+            Err(error) => {
+                self.record_trust_failure(response.responder, &error);
+                return Err(ChatError::Verification("response verification failed"));
+            }
+        };
+        if !sas_matches(&summary.sas, entered_sas) {
+            self.record_sas_failure(response.responder);
+            return Err(ChatError::Verification("SAS mismatch"));
+        }
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut record = storage
+            .trusted_contact(&response.responder)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        if let Err(error) =
+            evaluate_contact_proof(&record, &summary.classical_proof, &summary.pq_proof, now)
+        {
+            self.record_trust_failure(response.responder, &error);
+            return Err(ChatError::Verification(
+                "proof does not continue trusted root",
+            ));
+        }
+        if let Err(error) = record.apply_verified(&summary, now) {
+            self.record_trust_failure(response.responder, &error);
+            return Err(ChatError::Verification("verified record was rejected"));
+        }
+        storage.store_trusted_contact(&record)?;
+        self.verification_offers.remove(&response.responder);
+        Ok(summary)
     }
 
     pub fn connection_state(&self) -> &ConnectionState {
@@ -2243,6 +2740,18 @@ impl MessengerController {
             return Err(ChatError::InvalidPeerId(
                 "cannot start a conversation with yourself".to_owned(),
             ));
+        }
+        let trust_state = self.stored_contact_state(&peer)?;
+        if matches!(
+            trust_state,
+            ContactTrustState::Changed | ContactTrustState::Compromised
+        ) {
+            return Err(ChatError::ContactRequiresReverification);
+        }
+        if self.trust_policy == ContactTrustPolicy::RequireVerified
+            && trust_state != ContactTrustState::Verified
+        {
+            return Err(ChatError::ContactNotVerified);
         }
         if !self.is_connected(&peer) {
             return Err(ChatError::PeerNotConnected);
@@ -2709,9 +3218,48 @@ impl MessengerController {
                 welcome: None,
                 welcome_acked: true,
             });
+            // The MLS leaf changed locally, so the key age restarts now even if
+            // peer acknowledgements are still pending. A second refresh is
+            // blocked by `pending_operation` until this one completes.
+            state.last_key_refresh = unix_time_seconds();
         }
         self.persist_conversation(conversation_id)?;
         self.dispatch_group_operation(conversation_id)
+    }
+
+    /// Conversations whose locally recorded MLS key age has reached the policy
+    /// bound and that this local administrator can refresh now. Pending group
+    /// operations, non-joined conversations, and non-admin conversations are
+    /// excluded rather than forced. Results are sorted for stable callers.
+    pub fn refresh_due_conversations(&self) -> Vec<[u8; 16]> {
+        let local = self.identity.peer_id();
+        let now = unix_time_seconds();
+        let max_age = self.key_refresh_policy.max_key_age_secs();
+        self.conversations
+            .iter()
+            .filter(|(_, state)| {
+                state.status == ConversationStatus::Joined
+                    && state.admin == local
+                    && state.members.contains(&local)
+                    && state.pending_operation.is_none()
+                    && now.saturating_sub(state.last_key_refresh) >= max_age
+            })
+            .map(|(conversation_id, _)| *conversation_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Apply every currently due refresh. This is explicit only: no timer,
+    /// inbound frame, or peer message invokes it. Refreshes are applied in the
+    /// sorted order returned by [`Self::refresh_due_conversations`]; if an
+    /// update fails, earlier updates remain applied and the error is returned.
+    pub fn refresh_due_keys(&mut self) -> Result<Vec<[u8; 16]>, ChatError> {
+        let due = self.refresh_due_conversations();
+        for conversation_id in &due {
+            self.update_member_key(*conversation_id)?;
+        }
+        Ok(due)
     }
 
     /// Select a conversation for the GUI. This changes only local view state;
@@ -2988,7 +3536,7 @@ impl MessengerController {
     fn retry_queued(&mut self, peer: &PeerId) -> Result<(), ChatError> {
         let mut remaining = VecDeque::new();
         let mut last_error = None;
-        let mut changed = HashSet::new();
+        let mut changed = prune_expired_offline_queue(&mut self.offline_queue, unix_time_seconds());
         while let Some(item) = self.offline_queue.pop_front() {
             if item.peer != *peer {
                 remaining.push_back(item);
@@ -5970,11 +6518,14 @@ impl MessengerController {
                     Err(error) => sent_error = Some(ChatError::Network(error)),
                 }
             } else {
+                let queued_at = unix_time_seconds();
                 self.offline_queue.push_back(QueuedMessage {
                     peer: *recipient,
                     conversation_id,
                     channel_id: channel_route.unwrap_or(DEFAULT_CHANNEL_ID),
                     message_id,
+                    queued_at,
+                    expires_at: queued_at.saturating_add(OFFLINE_QUEUE_TTL_SECS),
                     envelope_bytes: envelope_bytes.clone(),
                 });
             }
@@ -6324,6 +6875,11 @@ impl MessengerController {
             if complete {
                 setup_trigger = self.pending_channel_policy_acks.remove(&receipt.message_id);
             }
+            let _removed_queued = remove_verified_receipt_from_queue(
+                &mut self.offline_queue,
+                &peer,
+                &receipt.message_id,
+            );
             self.set_line_delivery(
                 receipt.message_id,
                 if complete {
@@ -6418,6 +6974,171 @@ mod tests {
     }
 
     #[test]
+    fn pq_pins_come_only_from_verified_contact_records() {
+        use p2p_identity::{accept_verification_offer, verify_verification_response};
+
+        let alice = Identity::generate().expect("alice");
+        let bob = Identity::generate().expect("bob");
+        let now = unix_time_seconds();
+        let offer = new_verification_offer(&alice, bob.peer_id(), now).expect("offer");
+        let response = accept_verification_offer(&bob, &offer, now).expect("response");
+        let summary =
+            verify_verification_response(&offer, &response, now).expect("verification summary");
+        let mut record =
+            TrustedContactRecord::new_unverified(bob.peer_id(), bob.public_key_bytes(), None)
+                .expect("unverified record");
+
+        assert!(
+            MessengerController::verified_pq_pins(&[record.clone()])
+                .expect("unverified table")
+                .application_keys
+                .is_empty()
+        );
+
+        record
+            .apply_verified(&summary, now)
+            .expect("verified record");
+        let pins =
+            MessengerController::verified_pq_pins(&[record.clone()]).expect("verified table");
+        assert_eq!(
+            pins.application_keys
+                .get(&bob.peer_id())
+                .expect("pinned peer")
+                .as_slice(),
+            summary.pq_application_key.as_slice()
+        );
+
+        record.mark_changed(TrustChangeReason::SasMismatch);
+        assert!(
+            MessengerController::verified_pq_pins(&[record])
+                .expect("changed table")
+                .application_keys
+                .is_empty(),
+            "a changed contact must not retain a transport pin"
+        );
+    }
+
+    #[test]
+    fn offline_queue_prunes_only_locally_expired_entries() {
+        let alice = Identity::generate().expect("alice");
+        let bob = Identity::generate().expect("bob");
+        let expired_id = [1u8; 16];
+        let live_id = [2u8; 16];
+        let legacy_id = [3u8; 16];
+        let mut queue = VecDeque::from([
+            QueuedMessage {
+                peer: alice.peer_id(),
+                conversation_id: [9u8; 16],
+                channel_id: DEFAULT_CHANNEL_ID,
+                message_id: expired_id,
+                queued_at: 90,
+                expires_at: 100,
+                envelope_bytes: vec![1],
+            },
+            QueuedMessage {
+                peer: bob.peer_id(),
+                conversation_id: [9u8; 16],
+                channel_id: DEFAULT_CHANNEL_ID,
+                message_id: live_id,
+                queued_at: 90,
+                expires_at: 101,
+                envelope_bytes: vec![2],
+            },
+            QueuedMessage {
+                peer: alice.peer_id(),
+                conversation_id: [9u8; 16],
+                channel_id: DEFAULT_CHANNEL_ID,
+                message_id: legacy_id,
+                queued_at: 0,
+                expires_at: 0,
+                envelope_bytes: vec![3],
+            },
+        ]);
+
+        let changed = prune_expired_offline_queue(&mut queue, 100);
+        assert!(changed.contains(&[9u8; 16]));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].message_id, live_id);
+        assert_eq!(queue[1].message_id, legacy_id);
+        assert!(!queue[1].is_expired(100));
+        assert_eq!(
+            restored_offline_expiry(queue[1].expires_at, 100),
+            100 + OFFLINE_QUEUE_TTL_SECS
+        );
+    }
+
+    #[test]
+    fn legacy_persisted_queue_records_default_to_a_fresh_local_expiry() {
+        let peer = Identity::generate().expect("peer");
+        let json = serde_json::json!({
+            "peer": peer.peer_id().to_bytes(),
+            "conversation_id": vec![1u8; 16],
+            "message_id": vec![2u8; 16],
+            "envelope_bytes": [3u8, 4u8],
+        })
+        .to_string();
+        let decoded: PersistedQueuedMessage =
+            serde_json::from_str(&json).expect("legacy queue record");
+        assert_eq!(decoded.queued_at, 0);
+        assert_eq!(decoded.expires_at, 0);
+        assert_eq!(
+            restored_offline_expiry(decoded.expires_at, 1_000),
+            1_000 + OFFLINE_QUEUE_TTL_SECS
+        );
+    }
+
+    #[test]
+    fn verified_receipt_deletes_only_the_exact_peer_and_message() {
+        let alice = Identity::generate().expect("alice");
+        let bob = Identity::generate().expect("bob");
+        let target_id = [7u8; 16];
+        let other_id = [8u8; 16];
+        let mut queue = VecDeque::from([
+            QueuedMessage {
+                peer: alice.peer_id(),
+                conversation_id: [9u8; 16],
+                channel_id: DEFAULT_CHANNEL_ID,
+                message_id: target_id,
+                queued_at: 10,
+                expires_at: u64::MAX,
+                envelope_bytes: vec![1],
+            },
+            QueuedMessage {
+                peer: bob.peer_id(),
+                conversation_id: [9u8; 16],
+                channel_id: DEFAULT_CHANNEL_ID,
+                message_id: target_id,
+                queued_at: 10,
+                expires_at: u64::MAX,
+                envelope_bytes: vec![2],
+            },
+            QueuedMessage {
+                peer: alice.peer_id(),
+                conversation_id: [9u8; 16],
+                channel_id: DEFAULT_CHANNEL_ID,
+                message_id: other_id,
+                queued_at: 10,
+                expires_at: u64::MAX,
+                envelope_bytes: vec![3],
+            },
+        ]);
+
+        assert!(remove_verified_receipt_from_queue(
+            &mut queue,
+            &alice.peer_id(),
+            &target_id
+        ));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].peer, bob.peer_id());
+        assert_eq!(queue[1].message_id, other_id);
+        assert!(!remove_verified_receipt_from_queue(
+            &mut queue,
+            &alice.peer_id(),
+            &target_id
+        ));
+    }
+
+    #[test]
     fn legacy_v4_setup_frames_fail_the_controller_decode_gate() {
         let sender = Identity::generate().expect("sender");
         let frame = SetupEnvelope::legacy_v4_frame_for_tests(
@@ -6509,6 +7230,104 @@ mod tests {
     }
 
     #[test]
+    fn v4_receive_gate_rejects_malformed_wrong_mac_and_cross_conversation_frames() {
+        let sender = Identity::generate().expect("sender");
+        let local = Identity::generate().expect("local");
+        let mut source = MlsConversation::new(&sender).expect("source group");
+        let (envelope, _message_id) = source
+            .compose_v4(&sender, MessageKind::Text, b"cross-conversation probe")
+            .expect("compose source frame");
+        let bytes = envelope.to_bytes().expect("encode source frame");
+
+        let receiver = MlsConversation::new(&local).expect("unrelated local group");
+        let mut controller =
+            MessengerController::start(&local, NetworkConfig::direct()).expect("controller");
+        controller.conversations.insert(
+            receiver.id(),
+            ConversationState::new(
+                receiver,
+                local.peer_id(),
+                BTreeSet::from([local.peer_id(), sender.peer_id()]),
+            ),
+        );
+
+        assert!(matches!(
+            controller.receive_message(sender.peer_id(), &bytes[..12]),
+            Err(ChatError::Message(_))
+        ));
+
+        let mut tampered = EnvelopeV4::from_bytes(&bytes).expect("decode source frame");
+        tampered.mac[0] ^= 0x01;
+        let tampered_bytes = tampered.to_bytes().expect("encode tampered frame");
+        assert!(matches!(
+            controller.receive_message(sender.peer_id(), &tampered_bytes),
+            Err(ChatError::UnknownMessageRoute)
+        ));
+
+        assert!(matches!(
+            controller.receive_message(sender.peer_id(), &bytes),
+            Err(ChatError::UnknownMessageRoute)
+        ));
+        assert!(
+            controller.messages.is_empty(),
+            "an unauthenticated route must not create a displayed message"
+        );
+    }
+
+    #[test]
+    fn two_groups_authenticating_one_v4_mac_are_ambiguous_and_fail_closed() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let (admin, vault, session) = vault_session(directory.path());
+        let peer = Identity::generate().expect("peer");
+        let source_id = [0xA1u8; 16];
+        let mut source = group_with_peer(
+            &admin,
+            &peer,
+            source_id,
+            session.try_clone().expect("session clone"),
+        );
+        let first = MlsConversation::load_with_storage(
+            &admin,
+            source_id,
+            session.try_clone().expect("session clone"),
+        )
+        .expect("first restored group");
+        let second = MlsConversation::load_with_storage(
+            &admin,
+            source_id,
+            session.try_clone().expect("session clone"),
+        )
+        .expect("second restored group");
+        let (envelope, _message_id) = source
+            .compose_v4(&admin, MessageKind::Text, b"ambiguous route probe")
+            .expect("compose frame");
+        let bytes = envelope.to_bytes().expect("encode frame");
+        drop(vault);
+
+        let mut controller =
+            MessengerController::start(&admin, NetworkConfig::direct()).expect("controller");
+        for (alias, group) in [[0xB1u8; 16], [0xB2u8; 16]]
+            .into_iter()
+            .zip([first, second])
+        {
+            controller.conversations.insert(
+                alias,
+                ConversationState::new(
+                    group,
+                    admin.peer_id(),
+                    BTreeSet::from([admin.peer_id(), peer.peer_id()]),
+                ),
+            );
+        }
+
+        assert!(matches!(
+            controller.receive_message(admin.peer_id(), &bytes),
+            Err(ChatError::AmbiguousMessageRoute)
+        ));
+        assert!(controller.messages.is_empty());
+    }
+
+    #[test]
     fn default_controller_privacy_status_is_all_off_and_unobserved() {
         let identity = Identity::generate().expect("identity");
         let controller =
@@ -6532,6 +7351,95 @@ mod tests {
         assert_eq!(status.identified_peers, 0);
         assert_eq!(status.relayed_connections, 0);
         assert!(status.nat_description().contains("no AutoNAT observation"));
+    }
+
+    #[test]
+    fn key_refresh_policy_is_bounded_and_explicit() {
+        assert!(KeyRefreshPolicy::new(Duration::ZERO).is_err());
+        assert!(KeyRefreshPolicy::new(KeyRefreshPolicy::MIN - Duration::from_secs(1)).is_err());
+        assert!(KeyRefreshPolicy::new(KeyRefreshPolicy::MAX + Duration::from_secs(1)).is_err());
+        let bounded = KeyRefreshPolicy::new(KeyRefreshPolicy::MIN).expect("minimum policy");
+        assert_eq!(bounded.max_key_age_secs(), 60 * 60);
+
+        let (local, mut controller) = test_controller();
+        assert_eq!(controller.key_refresh_policy(), KeyRefreshPolicy::default());
+        let conversation = MlsConversation::new(&local).expect("joined group");
+        let conversation_id = conversation.id();
+        controller.conversations.insert(
+            conversation_id,
+            ConversationState::new(
+                conversation,
+                local.peer_id(),
+                BTreeSet::from([local.peer_id()]),
+            ),
+        );
+        assert!(controller.refresh_due_conversations().is_empty());
+
+        controller.set_key_refresh_policy(bounded);
+        controller
+            .conversations
+            .get_mut(&conversation_id)
+            .expect("state")
+            .last_key_refresh = unix_time_seconds().saturating_sub(bounded.max_key_age_secs());
+        assert_eq!(
+            controller.refresh_due_conversations(),
+            vec![conversation_id]
+        );
+        let refreshed = controller.refresh_due_keys().expect("explicit refresh");
+        assert_eq!(refreshed, vec![conversation_id]);
+        assert!(
+            controller.conversations[&conversation_id]
+                .pending_operation
+                .is_some()
+        );
+        assert!(controller.refresh_due_conversations().is_empty());
+    }
+
+    #[test]
+    fn key_refresh_never_forces_a_pending_or_non_admin_conversation() {
+        let (local, mut controller) = test_controller();
+        let other = Identity::generate().expect("other administrator");
+        let policy = KeyRefreshPolicy::new(KeyRefreshPolicy::MIN).expect("minimum policy");
+        controller.set_key_refresh_policy(policy);
+
+        let admin_group = MlsConversation::new(&local).expect("admin group");
+        let admin_id = admin_group.id();
+        controller.conversations.insert(
+            admin_id,
+            ConversationState::new(
+                admin_group,
+                local.peer_id(),
+                BTreeSet::from([local.peer_id()]),
+            ),
+        );
+        let non_admin_group = MlsConversation::new(&local).expect("non-admin group");
+        let non_admin_id = non_admin_group.id();
+        controller.conversations.insert(
+            non_admin_id,
+            ConversationState::new(
+                non_admin_group,
+                other.peer_id(),
+                BTreeSet::from([local.peer_id(), other.peer_id()]),
+            ),
+        );
+
+        for state in controller.conversations.values_mut() {
+            state.last_key_refresh = unix_time_seconds().saturating_sub(policy.max_key_age_secs());
+        }
+        assert_eq!(controller.refresh_due_conversations(), vec![admin_id]);
+
+        controller
+            .update_member_key(admin_id)
+            .expect("first explicit update");
+        controller
+            .conversations
+            .get_mut(&admin_id)
+            .expect("admin state")
+            .last_key_refresh = unix_time_seconds().saturating_sub(policy.max_key_age_secs());
+        assert!(
+            controller.refresh_due_conversations().is_empty(),
+            "a pending MLS operation and a non-admin group must never be forced"
+        );
     }
 
     fn test_controller() -> (Identity, MessengerController) {
@@ -6563,6 +7471,8 @@ mod tests {
                 conversation_id,
                 channel_id: DEFAULT_CHANNEL_ID,
                 message_id: [index as u8; 16],
+                queued_at: unix_time_seconds(),
+                expires_at: u64::MAX,
                 envelope_bytes: vec![0u8; 4],
             });
         }
@@ -7566,6 +8476,8 @@ mod tests {
             conversation_id,
             channel_id: DEFAULT_CHANNEL_ID,
             message_id,
+            queued_at: unix_time_seconds(),
+            expires_at: u64::MAX,
             envelope_bytes: envelope.to_bytes().expect("encode queued envelope"),
         }
     }
@@ -7827,6 +8739,8 @@ mod tests {
             conversation_id,
             channel_id: DEFAULT_CHANNEL_ID,
             message_id: removed_only_message,
+            queued_at: unix_time_seconds(),
+            expires_at: u64::MAX,
             envelope_bytes: vec![1],
         });
         controller.offline_queue.push_back(QueuedMessage {
@@ -7834,6 +8748,8 @@ mod tests {
             conversation_id,
             channel_id: DEFAULT_CHANNEL_ID,
             message_id: shared_message,
+            queued_at: unix_time_seconds(),
+            expires_at: u64::MAX,
             envelope_bytes: vec![2],
         });
 
@@ -8684,6 +9600,8 @@ mod tests {
             conversation_id: parent,
             channel_id: channel,
             message_id,
+            queued_at: unix_time_seconds(),
+            expires_at: u64::MAX,
             envelope_bytes: envelope.to_bytes().expect("encode ciphertext"),
         };
 

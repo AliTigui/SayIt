@@ -924,8 +924,10 @@ pub struct NetworkConfig {
     /// Sliding window used by the per-peer request and byte limits.
     pub rate_window: Duration,
 
-    /// Requested transport route. `TorRequired` means all dials go through the
-    /// configured SOCKS5 proxy; startup fails closed without one.
+    /// Requested transport route. `ExternalSocks5` means all dials go through
+    /// a user-configured external SOCKS5 proxy; startup fails closed without
+    /// one and does not verify that the proxy is Tor. `ManagedTor` is reserved
+    /// and rejected until an upstream Arti runtime is integrated.
     pub transport_mode: TransportPrivacyMode,
     /// IP literal and port of a local SOCKS5 proxy. Hostnames are rejected so
     /// proxy selection cannot trigger a local DNS lookup.
@@ -996,7 +998,7 @@ impl Default for NetworkConfig {
             max_requests_per_peer_per_window: 64,
             max_request_bytes_per_peer_per_window: 16 * MAX_MESSAGE_BYTES,
             rate_window: Duration::from_secs(1),
-            transport_mode: TransportPrivacyMode::TorRequired,
+            transport_mode: TransportPrivacyMode::ExternalSocks5,
             socks5_proxy: None,
             dial_policy: DialPolicy::DirectAllowed,
             enable_identify: false,
@@ -1756,21 +1758,27 @@ fn privacy_status_from_config(config: &NetworkConfig) -> NetworkPrivacyStatus {
 }
 
 fn validate_config(config: &NetworkConfig) -> Result<(), NetworkError> {
-    if config.transport_mode == TransportPrivacyMode::TorRequired {
+    if config.transport_mode.is_managed_tor() {
+        return Err(NetworkError::InvalidConfig(
+            "managed Tor/onion service is not available in this build; no custom onion protocol or proxy fallback is used"
+                .to_owned(),
+        ));
+    }
+    if config.transport_mode.uses_external_socks5() {
         if config.socks5_proxy.is_none() {
             return Err(NetworkError::InvalidConfig(
-                "SOCKS5/Tor route requires a user-supplied proxy address; direct fallback is disabled"
+                "external SOCKS5 route requires a user-supplied proxy address; direct fallback is disabled"
                     .to_owned(),
             ));
         }
         if config.enable_mdns || config.enable_autonat || config.enable_dcutr {
             return Err(NetworkError::InvalidConfig(
-                "SOCKS5/Tor route disables mDNS, AutoNAT and DCUtR".to_owned(),
+                "external SOCKS5 route disables mDNS, AutoNAT and DCUtR".to_owned(),
             ));
         }
     } else if config.socks5_proxy.is_some() {
         return Err(NetworkError::InvalidConfig(
-            "SOCKS5 proxy address requires SOCKS5/Tor route mode".to_owned(),
+            "SOCKS5 proxy address requires an external SOCKS5 route mode".to_owned(),
         ));
     }
     if config.max_total_connections == 0
@@ -1905,11 +1913,11 @@ fn run_worker(
             }
         };
 
-        // Neither relay-only nor SOCKS5/Tor route mode advertises a direct TCP
+        // Neither relay-only nor external SOCKS5 route mode advertises a direct TCP
         // or QUIC listener. Relay clients still create circuit listeners below,
         // and those reservation dials use the selected transport. Pinned PQ
         // transport has no QUIC upgrade, so it must not open a QUIC listener.
-        if config.transport_mode != TransportPrivacyMode::TorRequired
+        if !config.transport_mode.forbids_direct_listener()
             && config.dial_policy != DialPolicy::RelayOnly
         {
             if let Err(error) = swarm.listen_on(config.listen_addr.clone()) {
@@ -3090,12 +3098,12 @@ fn build_swarm(
         };
 
     let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> =
-        if config.transport_mode == TransportPrivacyMode::TorRequired {
+        if config.transport_mode.uses_external_socks5() {
             // Fail closed on a missing proxy in `validate_config`; never build
-            // a direct TCP fallback transport in SOCKS5/Tor route mode.
+            // a direct TCP fallback transport in external SOCKS5 route mode.
             let proxy = config
                 .socks5_proxy
-                .ok_or_else(|| "SOCKS5/Tor route requires a proxy address".to_owned())?;
+                .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
             if let Some(pq_config) = config.pq_transport.clone() {
                 let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
                 socks5::Socks5OnlyTransport::new(proxy)
@@ -3953,7 +3961,7 @@ mod tests {
     #[test]
     fn default_config_requires_a_proxy_and_has_no_bootstrap_or_relay() {
         let config = NetworkConfig::default();
-        assert_eq!(config.transport_mode, TransportPrivacyMode::TorRequired);
+        assert_eq!(config.transport_mode, TransportPrivacyMode::ExternalSocks5);
         assert!(config.socks5_proxy.is_none());
         assert!(matches!(
             validate_config(&config),
@@ -3962,8 +3970,32 @@ mod tests {
         ));
         assert_eq!(
             privacy_status_from_config(&config).transport_mode,
-            TransportPrivacyMode::TorRequired
+            TransportPrivacyMode::ExternalSocks5
         );
+    }
+
+    #[test]
+    fn legacy_tor_required_alias_keeps_external_socks5_fail_closed_behavior() {
+        let mut config = NetworkConfig::direct();
+        config.transport_mode = TransportPrivacyMode::TorRequired;
+        config.socks5_proxy = Some("127.0.0.1:9050".parse().expect("proxy"));
+        assert!(validate_config(&config).is_ok());
+        assert!(config.transport_mode.uses_external_socks5());
+        assert!(!config.transport_mode.is_managed_tor());
+    }
+
+    #[test]
+    fn managed_tor_mode_fails_closed_without_a_proxy_fallback() {
+        let config = NetworkConfig {
+            transport_mode: TransportPrivacyMode::ManagedTor,
+            socks5_proxy: Some("127.0.0.1:9050".parse().expect("proxy")),
+            ..Default::default()
+        };
+        assert!(matches!(
+            validate_config(&config),
+            Err(NetworkError::InvalidConfig(reason))
+                if reason.contains("managed Tor/onion service is not available")
+        ));
     }
 
     #[test]
@@ -4041,7 +4073,7 @@ mod tests {
     fn tor_required_fails_closed_without_direct_fallback() {
         let identity = Identity::generate().expect("identity");
         let config = NetworkConfig {
-            transport_mode: TransportPrivacyMode::TorRequired,
+            transport_mode: TransportPrivacyMode::ExternalSocks5,
             ..NetworkConfig::direct()
         };
         assert!(matches!(
@@ -4134,7 +4166,7 @@ mod tests {
     fn socks5_route_requires_a_proxy_and_disables_direct_discovery() {
         let proxy = "127.0.0.1:9050".parse().expect("proxy address");
         let base = NetworkConfig {
-            transport_mode: TransportPrivacyMode::TorRequired,
+            transport_mode: TransportPrivacyMode::ExternalSocks5,
             socks5_proxy: Some(proxy),
             ..NetworkConfig::direct()
         };
@@ -4165,7 +4197,7 @@ mod tests {
                 ..base
             }),
             Err(NetworkError::InvalidConfig(reason))
-                if reason.contains("requires SOCKS5/Tor route mode")
+                if reason.contains("requires an external SOCKS5 route mode")
         ));
     }
 

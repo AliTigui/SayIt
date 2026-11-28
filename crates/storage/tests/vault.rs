@@ -588,6 +588,25 @@ fn vault_open_refuses_a_symlinked_directory() {
 
 #[cfg(unix)]
 #[test]
+fn vault_open_refuses_a_symlinked_ancestor_directory() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("temp dir");
+    let target = directory.path().join("target");
+    fs::create_dir(&target).expect("target directory");
+    let parent_link = directory.path().join("parent-link");
+    symlink(&target, &parent_link).expect("parent symlink");
+    let vault_path = parent_link.join("vault");
+
+    assert!(matches!(
+        Vault::open(&vault_path),
+        Err(StorageError::UnsafePath)
+    ));
+    assert!(!target.join("vault").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn attachment_deletion_refuses_a_symlink_before_removing_the_record() {
     use std::os::unix::fs::symlink;
 
@@ -1444,4 +1463,91 @@ fn every_byte_of_mls_state_ciphertext_and_chain_is_bound() {
         restore_mls_state_rows(&conn, &state);
         session.verify_mls_state().expect("chain restored");
     }
+}
+
+const TRUST_CONTACT_SENTINEL: &str = "SENTINEL_TRUSTED_CONTACT_42";
+
+#[test]
+fn trusted_contact_records_are_encrypted_bound_and_survive_restart() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let local = Identity::generate().expect("local identity");
+    let session = vault
+        .create("trust_user", "trust_password", &local)
+        .expect("create vault");
+    let peer = Identity::generate().expect("contact identity");
+    let mut record = p2p_identity::TrustedContactRecord::new_unverified(
+        peer.peer_id(),
+        peer.public_key_bytes(),
+        Some(TRUST_CONTACT_SENTINEL.to_owned()),
+    )
+    .expect("contact record");
+
+    session
+        .store_trusted_contact(&record)
+        .expect("store contact");
+    let loaded = session
+        .trusted_contact(&peer.peer_id())
+        .expect("read contact")
+        .expect("contact exists");
+    assert_eq!(loaded, record);
+    assert_eq!(session.trusted_contacts().expect("list").len(), 1);
+
+    record.mark_compromised();
+    session
+        .store_trusted_contact(&record)
+        .expect("update contact");
+    let reopened = Vault::open(directory.path())
+        .expect("reopen")
+        .unlock("trust_password")
+        .expect("unlock");
+    let persisted = reopened
+        .trusted_contact(&peer.peer_id())
+        .expect("read persisted")
+        .expect("persisted contact");
+    assert_eq!(
+        persisted.state(),
+        p2p_identity::ContactTrustState::Compromised
+    );
+
+    let database = fs::read(directory.path().join("profile.db")).expect("read database bytes");
+    assert!(
+        !contains(&database, TRUST_CONTACT_SENTINEL.as_bytes()),
+        "contact display name must not appear in plaintext"
+    );
+    drop(session);
+    drop(reopened);
+}
+
+#[test]
+fn trusted_contact_store_enforces_record_cap() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let local = Identity::generate().expect("local identity");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let session = vault
+        .create("cap_user", "cap_password", &local)
+        .expect("create vault");
+    // Insert opaque rows directly: the cap is a structural SQLite constraint
+    // check, independent of how each encrypted record was produced.
+    let conn = conn_for(&vault);
+    for index in 0..p2p_storage::MAX_TRUSTED_CONTACTS {
+        let blind_index = format!("cap-row-{index}").into_bytes();
+        conn.execute(
+            "INSERT INTO trusted_contacts (blind_index, ciphertext, state, updated_at)
+             VALUES (?1, ?2, 0, 0)",
+            rusqlite::params![blind_index, vec![0u8; 1]],
+        )
+        .expect("insert cap row");
+    }
+    let extra = Identity::generate().expect("extra peer");
+    let record = p2p_identity::TrustedContactRecord::new_unverified(
+        extra.peer_id(),
+        extra.public_key_bytes(),
+        None,
+    )
+    .expect("record");
+    assert!(matches!(
+        session.store_trusted_contact(&record),
+        Err(StorageError::TrustedContactFull)
+    ));
 }

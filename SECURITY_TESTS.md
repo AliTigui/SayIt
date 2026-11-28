@@ -2,7 +2,7 @@
 
 This document explains how to execute the security-relevant tests that exist in the repository and records exact local results. All results in this document are local-only; no CI, release, commit, push, PR, review, merge, user/manual, or external verification claim is made. The authoritative milestone records are in `PROJECT_STATUS.md` and `SECURITY_MILESTONE_REPORTS.md`, with test-suite history in `tests/README.md`.
 
-> **Current worktree note (2026-11-28):** Section 12 records the current gates for the uncommitted work based on `HEAD 34968e4`; all earlier tables are historical for older trees. That work makes `TorRequired` the fail-closed default with direct transport as explicit opt-in, moves production application frames to v4 (`P2P4`) with fresh random route tags and MAC-based route selection, and hardens at-rest KDF parameters to 96 MiB/t=4/p=1 with weak-vault rewrap and restricted SQLite sidecars. `cargo-fuzz` is not installed on this host, so no current fuzz build or smoke result is claimed. These gates do not establish anonymity, traffic-analysis defense, proxy identity, production readiness, or protection from a fully compromised endpoint.
+> **Current worktree note (2026-11-28):** Section 13 is authoritative for the current uncommitted work based on `HEAD 1b17ef7eaf1f696fae1860e1e0923b0002a6fd6c`; all earlier tables are historical for older trees. That work adds a persistent trusted-contact/SAS trust workflow, an honest external-SOCKS5 default with `ManagedTor` rejected, v4 production frames with fresh random route tags and MAC-based route selection, bounded MLS refresh scheduling, local-storage symlink hardening, fail-closed PQ pin lifecycle, local offline-queue expiry/receipt deletion, and expanded fuzz/SBOM gates. `cargo-fuzz` is not installed on this host, so no current fuzz build or campaign is claimed. These gates do not establish anonymity, traffic-analysis defense, proxy identity, production readiness, or protection from a fully compromised endpoint.
 
 ## 1. Baseline locked verification
 
@@ -100,7 +100,10 @@ cargo check --manifest-path fuzz/Cargo.toml
 cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 cd fuzz
 cargo fuzz build
-for target in fuzz_envelope fuzz_v3_envelope fuzz_setup fuzz_file fuzz_channel fuzz_identity_export fuzz_contact_uri; do
+for target in \
+  fuzz_envelope fuzz_v3_envelope fuzz_v4_envelope fuzz_setup fuzz_file \
+  fuzz_channel fuzz_identity_export fuzz_contact_uri fuzz_trust_contact \
+  fuzz_vault_db; do
   cargo fuzz run "$target" -- -max_total_time=30 -max_len=8192 -timeout=5 -rss_limit_mb=2048
 done
 ```
@@ -353,3 +356,54 @@ These gates apply to the local uncommitted worktree based on `HEAD 34968e44869c5
 An initial workspace aggregate for this workstream exposed one stale test expectation: `privacy::tests::transport_mode_default_is_direct_without_an_anonymity_claim` still asserted the pre-change `Direct` default (56 passed, 1 failed in `p2p-network --lib`). It was corrected to assert `TorRequired` and renamed to `transport_mode_default_is_tor_required_and_direct_is_opt_in`; the targeted rerun and the final workspace aggregate above both passed. The earlier 394/0 workspace and 22/0 GUI results in section 8 remain historical and are not current evidence.
 
 No gate here establishes verified Tor operation, proxy identity or reachability, DNS/IPv6 leak freedom, traffic-analysis defense, anonymity, unlinkability guarantees, a fully compromised-endpoint defense, or production readiness. Random v4 route tags remove link-by-tag only; relays/proxies and network observers can still see timing, size, direction, volume, coarse length, and the transport peer. `TorRequired` is a fail-closed configuration policy requiring a user-supplied SOCKS5 proxy, not an observed anonymity property. M13 capabilities remain off/empty by default, relayed file transfer remains disabled, and `NetworkConfig::pq_transport` remains `None` unless explicitly configured.
+
+## 13. Current security-hardening local gates (2026-11-28, uncommitted worktree)
+
+These gates are authoritative for the current uncommitted work based on
+`HEAD 1b17ef7eaf1f696fae1860e1e0923b0002a6fd6c`. They cover the completed
+phases 0–9 in `SECURITY_IMPLEMENTATION_ROADMAP.md`: persistent contact trust,
+honest external-SOCKS5 routing, v4 wire hardening, bounded MLS refresh,
+storage symlink hardening, verified-contact PQ pins, offline queue expiry and
+receipt deletion, and expanded fuzz/SBOM coverage. Everything below was run
+locally from the repository root with the installed default toolchain and
+`--offline`/`--locked` where shown. No CI, release, commit, push, PR, review,
+merge, user/manual, two-machine, packet-capture, visual-GUI, external, or
+production-readiness claim follows from these results.
+
+| Gate | Command | Current local result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all`, `cargo fmt --manifest-path fuzz/Cargo.toml`, followed by both `-- --check` variants | Passed. |
+| Diff hygiene | `git diff --check` | Passed. |
+| Diagnostics | `python3 scripts/check_diagnostics.py` | Passed; **75 Rust source files** checked. |
+| Workspace check | `cargo check --offline --locked --workspace --all-targets` | Passed. |
+| Workspace clippy | `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` | Passed after fixing two advisory lints in the new/changed code. |
+| Workspace tests | `cargo test --offline --locked --workspace -- --test-threads=1` | Passed; **428 passed, 0 failed** across **28 non-empty suites**, one empty `p2p_desktop` main binary, and 11 empty doc-test targets. Breakdown: chat 100 (78 lib + 2 trust integration + 20 controller integration), core 4, crypto 9, desktop 21, files 21, groups 30, identity 70, messaging 29, network 80, security 11, storage 53. |
+| Identity library | `cargo test --offline --locked -p p2p-identity --lib -- --test-threads=1` | Passed; **67 passed, 0 failed**, including changed-pin, mutual SAS, redacted `Debug`, and strict public-record tests. |
+| Network library | `cargo test --offline --locked -p p2p-network --lib -- --test-threads=1` | Passed; **60 passed, 0 failed**, including external-SOCKS5 fail-closed behavior, legacy alias behavior, and `ManagedTor` rejection. |
+| Chat library | `cargo test --offline --locked -p p2p-chat --lib -- --test-threads=1` | Passed; **78 passed, 0 failed**, including v4 wrong-MAC/cross-conversation/ambiguous-route tests, key-refresh tests, offline expiry/legacy/receipt tests, and verified-contact pin tests. |
+| Trust integration | `cargo test --offline --locked -p p2p-chat --test contact_trust` | Passed; **2 passed, 0 failed**: wrong SAS blocks setup, correct mutual SAS promotes trust, and PQ pins fail closed without a verified contact store. |
+| Storage symlink hardening | `cargo test --offline --locked -p p2p-storage --test vault` (targeted vault-symlink cases) | Passed; **2 passed, 0 failed** for symlinked vault directory and symlinked ancestor rejection. |
+| Offline queue | Targeted offline-queue unit tests and `cargo test --offline --locked -p p2p-chat --test controller offline` | Passed; local-expiry, legacy-expiry, and verified-receipt deletion unit tests passed; offline integration **2 passed, 0 failed**. |
+| v4 messaging | Targeted `cargo test --offline --locked -p p2p-messaging` v4 malformed-header case | Passed; **1 passed, 0 failed**. |
+| Key refresh | `cargo test --offline --locked -p p2p-chat --lib key_refresh` | Passed; **2 passed, 0 failed** for bounded policy/explicit refresh and no forced pending or non-admin refresh. |
+| Desktop GUI feature | `cargo test --offline --locked -p p2p-desktop --features gui -- --test-threads=1` | Passed; **24 passed, 0 failed**; no visual GUI inspection is claimed. |
+| Desktop native feature | `cargo check`/`cargo clippy -- -D warnings`/`cargo build --offline --locked -p p2p-desktop --features native` | Passed; no installer run or visual inspection is claimed. |
+| Fuzz workspace | `cargo check --offline --locked --manifest-path fuzz/Cargo.toml --all-targets` and matching `cargo clippy ... -- -D warnings` | Passed for all ten targets, including `fuzz_v4_envelope`, `fuzz_trust_contact`, and `fuzz_vault_db`. `cargo fuzz --version` reports `no such command: fuzz`, so no fuzz build, corpus, or campaign result is claimed. |
+| Root advisories | `cargo audit --no-fetch --stale --file Cargo.lock` and `cargo deny --locked --offline --manifest-path Cargo.toml check` | Audit scanned **713** crate dependencies with **0 vulnerabilities** and **5 allowed unmaintained warnings** (`paste`, `proc-macro-error2`, `zbus_names`, `zvariant`, `zvariant_derive`); deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
+| Fuzz advisories | `cargo audit --no-fetch --stale --file fuzz/Cargo.lock` and `cargo deny --locked --offline --manifest-path fuzz/Cargo.toml check` | Audit scanned **489** crate dependencies with **0 vulnerabilities** and **2 allowed unmaintained warnings** (`paste`, `proc-macro-error2`); deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
+| SBOM determinism | Two `python3 scripts/generate_sbom.py` runs per graph, compared with `cmp` | Passed. Root: 489 packages/1643 relationships, lock SHA-256 `e3d1117924e2183740d309a6f3f6a49ecd31b1c8b61ab01432de1594e15b5a11`, SBOM SHA-256 `8180257847b5ddb600ab43cef3879b4943998e0fa08e6b5e77a79dc350707090`. Fuzz: 489 packages/1616 relationships, lock SHA-256 `8857a0034651772d93b2d745f9351ae50d59e5aa5fea0baa53c1221d3757588f`, SBOM SHA-256 `cd22084c2b0a9971d43262d82c10e53702cd5fa37c9ff881ab8d778b7e00c502`. Both generated files were retained and byte-compared on regeneration. |
+
+An earlier workspace clippy run exposed two advisory lints in the new/changed
+code (`u64::try_from` on an already-`u64` value in `KeyRefreshPolicy` and an
+unnecessary `to_string` in the GUI trust-row view). Both were fixed, formatting
+was rerun, and the final workspace check/clippy/test gates above passed on the
+resulting tree. An earlier diagnostic run flagged derived `Debug` output for
+verification nonces; those fields are now redacted by manual `Debug`
+implementations, and the final guard passed with 75 sources checked.
+
+No gate in this section establishes verified Tor operation, proxy identity or
+reachability, DNS/IPv6 leak freedom, traffic-analysis defense, anonymity,
+unlinkability, complete metadata confidentiality, automatic post-compromise
+recovery, full-vault rollback protection, long fuzz coverage, signed release
+identity, build provenance, reproducibility, CI success, or production
+readiness. The claim boundaries in `SECURITY_FINAL_REPORT.md` remain authoritative.

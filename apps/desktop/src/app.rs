@@ -17,8 +17,8 @@ use egui::{
     RichText, Stroke, TextEdit, TextStyle, Ui, Visuals, vec2,
 };
 use p2p_chat::{
-    ChannelGroupStatus, MessengerController, PeerId, QuarantineDeletionPolicy, ReleaseApproval,
-    TransferDirection, parse_address, parse_peer_id,
+    ChannelGroupStatus, ContactTrustPolicy, MessengerController, PeerId, QuarantineDeletionPolicy,
+    ReleaseApproval, TransferDirection, parse_address, parse_peer_id,
 };
 use p2p_core::AppInfo;
 use p2p_identity::Identity;
@@ -29,8 +29,9 @@ use rfd::FileDialog;
 use zeroize::Zeroize;
 
 use crate::model::{
-    NetworkInfo, NetworkOptions, Theme, UnlockedInfo, VaultOperation, VaultState, file_picker_hint,
-    file_send_summary, network_settings_details, next_theme, runtime_banner, security_rows,
+    NetworkInfo, NetworkOptions, Theme, UnlockedInfo, VaultOperation, VaultState,
+    contact_trust_rows, file_picker_hint, file_send_summary, network_settings_details, next_theme,
+    runtime_banner, security_rows,
 };
 
 /// A small Material-inspired token set. These are presentation colors only;
@@ -285,6 +286,13 @@ pub struct MessengerApp {
     chat_error: Option<String>,
     peer_address: String,
     contact_peer_id: String,
+    contact_uri_input: String,
+    generated_offer: String,
+    received_offer: String,
+    generated_response: String,
+    received_response: String,
+    displayed_sas: Option<String>,
+    entered_sas: String,
     member_peer_id: String,
     network_options: NetworkOptions,
     message_text: String,
@@ -317,6 +325,13 @@ impl MessengerApp {
             chat_error: None,
             peer_address: String::new(),
             contact_peer_id: String::new(),
+            contact_uri_input: String::new(),
+            generated_offer: String::new(),
+            received_offer: String::new(),
+            generated_response: String::new(),
+            received_response: String::new(),
+            displayed_sas: None,
+            entered_sas: String::new(),
             member_peer_id: String::new(),
             network_options: NetworkOptions::default(),
             message_text: String::new(),
@@ -371,15 +386,23 @@ impl MessengerApp {
         self.chat_error = None;
         self.peer_address.clear();
         self.contact_peer_id.clear();
+        self.contact_uri_input.clear();
+        self.generated_offer.clear();
+        self.received_offer.clear();
+        self.generated_response.clear();
+        self.received_response.clear();
+        self.displayed_sas = None;
+        self.entered_sas.clear();
         self.member_peer_id.clear();
         self.message_text.clear();
         self.channel_name.clear();
         let config = self.network_options.to_config()?;
         let storage = session.try_clone().map_err(|error| error.to_string())?;
-        self.chat = Some(
+        let mut controller =
             MessengerController::start_with_control_log(session.identity(), config, storage)
-                .map_err(|error| error.to_string())?,
-        );
+                .map_err(|error| error.to_string())?;
+        controller.set_trust_policy(ContactTrustPolicy::RequireVerified);
+        self.chat = Some(controller);
         Ok(())
     }
 
@@ -439,6 +462,159 @@ impl MessengerApp {
         };
         match chat.start_conversation(peer) {
             Ok(_) => self.chat_error = None,
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn import_contact(&mut self) {
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.import_contact_uri(&self.contact_uri_input) {
+            Ok(record) => {
+                self.contact_peer_id = record.peer().to_string();
+                self.contact_uri_input.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn contact_peer(&mut self) -> Option<p2p_chat::PeerId> {
+        match parse_peer_id(&self.contact_peer_id) {
+            Ok(peer) => {
+                self.chat_error = None;
+                Some(peer)
+            }
+            Err(error) => {
+                self.chat_error = Some(error.to_string());
+                None
+            }
+        }
+    }
+
+    fn begin_contact_verification(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.begin_contact_verification(peer) {
+            Ok(offer) => {
+                self.generated_offer = offer;
+                self.generated_response.clear();
+                self.received_response.clear();
+                self.displayed_sas = None;
+                self.entered_sas.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn respond_to_contact_verification(&mut self) {
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.respond_to_contact_verification(&self.received_offer) {
+            Ok(response) => {
+                self.generated_response = response;
+                self.displayed_sas = None;
+                self.entered_sas.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn show_contact_verification_sas(&mut self) {
+        let offer = if !self.generated_offer.is_empty() {
+            self.generated_offer.clone()
+        } else {
+            self.received_offer.clone()
+        };
+        let response = if !self.received_response.is_empty() {
+            self.received_response.clone()
+        } else {
+            self.generated_response.clone()
+        };
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.contact_verification_sas(&offer, &response) {
+            Ok(sas) => {
+                self.displayed_sas = Some(sas);
+                self.entered_sas.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn complete_contact_verification(&mut self) {
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.complete_contact_verification(&self.received_response, &self.entered_sas) {
+            Ok(_) => {
+                self.generated_offer.clear();
+                self.received_offer.clear();
+                self.generated_response.clear();
+                self.received_response.clear();
+                self.displayed_sas = None;
+                self.entered_sas.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn mark_contact_compromised(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.mark_contact_compromised(peer) {
+            Ok(()) => {
+                self.generated_offer.clear();
+                self.received_offer.clear();
+                self.generated_response.clear();
+                self.received_response.clear();
+                self.displayed_sas = None;
+                self.entered_sas.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn reset_contact_trust(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.reset_contact_trust(peer) {
+            Ok(()) => {
+                self.generated_offer.clear();
+                self.received_offer.clear();
+                self.generated_response.clear();
+                self.received_response.clear();
+                self.displayed_sas = None;
+                self.entered_sas.clear();
+                self.chat_error = None;
+            }
             Err(error) => self.chat_error = Some(error.to_string()),
         }
     }
@@ -765,6 +941,20 @@ impl MessengerApp {
         let banner = runtime_banner(&self.info, &state, network_info.as_ref());
         let active_conversation = self.chat.as_ref().and_then(|chat| chat.active_info());
         let security = security_rows(&state, network_info.as_ref(), active_conversation.as_ref());
+        let contact_policy = self
+            .chat
+            .as_ref()
+            .map(|chat| chat.trust_policy())
+            .unwrap_or_default();
+        let contact_records = match self.chat.as_ref().map(|chat| chat.trusted_contacts()) {
+            Some(Ok(records)) => records,
+            Some(Err(error)) => {
+                self.chat_error = Some(error.to_string());
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        let contact_security = contact_trust_rows(contact_policy, &contact_records);
 
         Panel::top("top_bar")
             .frame(
@@ -803,6 +993,13 @@ impl MessengerApp {
                 egui::ScrollArea::vertical().show(ui, |ui| card(ui, p, |ui| {
                     card_title(ui, p, "Observed status");
                     for row in &security {
+                        ui.label(RichText::new(row.label).small().color(p.muted));
+                        ui.label(RichText::new(&row.value).small());
+                        ui.add_space(5.0);
+                    }
+                    ui.add_space(8.0);
+                    card_title(ui, p, "Contact trust");
+                    for row in &contact_security {
                         ui.label(RichText::new(row.label).small().color(p.muted));
                         ui.label(RichText::new(&row.value).small());
                         ui.add_space(5.0);
@@ -998,7 +1195,7 @@ impl MessengerApp {
                         .hint_text("/ip4/127.0.0.1/tcp/4001/p2p/12D3…"),
                 );
             }
-            if self.network_options.transport_mode == TransportPrivacyMode::TorRequired {
+            if self.network_options.transport_mode == TransportPrivacyMode::ExternalSocks5 {
                 note(
                     ui,
                     p,
@@ -1059,7 +1256,10 @@ impl MessengerApp {
                             .show_ui(ui, |ui| {
                                 for (mode, label) in [
                                     (TransportPrivacyMode::Direct, "Direct TCP/QUIC"),
-                                    (TransportPrivacyMode::TorRequired, "SOCKS5/Tor required"),
+                                    (
+                                        TransportPrivacyMode::ExternalSocks5,
+                                        "External SOCKS5 (Tor not verified)",
+                                    ),
                                 ] {
                                     ui.selectable_value(
                                         &mut self.network_options.transport_mode,
@@ -1083,7 +1283,7 @@ impl MessengerApp {
                         "Ping (low frequency)",
                     );
                     ui.add_enabled(
-                        self.network_options.transport_mode != TransportPrivacyMode::TorRequired,
+                        self.network_options.transport_mode != TransportPrivacyMode::ExternalSocks5,
                         egui::Checkbox::new(
                             &mut self.network_options.enable_mdns,
                             "mDNS local discovery (advisory only)",
@@ -1094,7 +1294,7 @@ impl MessengerApp {
                         "Kademlia discovery (user-supplied bootstrap peers only)",
                     );
                     ui.add_enabled(
-                        self.network_options.transport_mode != TransportPrivacyMode::TorRequired,
+                        self.network_options.transport_mode != TransportPrivacyMode::ExternalSocks5,
                         egui::Checkbox::new(
                             &mut self.network_options.enable_autonat,
                             "AutoNAT best-effort status probe",
@@ -1103,7 +1303,7 @@ impl MessengerApp {
                     ui.add_enabled(
                         self.network_options.dial_policy != DialPolicy::RelayOnly
                             && self.network_options.transport_mode
-                                != TransportPrivacyMode::TorRequired,
+                                != TransportPrivacyMode::ExternalSocks5,
                         egui::Checkbox::new(
                             &mut self.network_options.enable_dcutr,
                             "DCUtR hole punching when a relayed path exists",
@@ -1155,6 +1355,69 @@ impl MessengerApp {
                     );
                     ui.add(TextEdit::multiline(&mut self.network_options.relay_servers));
                 });
+        });
+
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            card_title(ui, p, "Contact verification");
+            note(
+                ui,
+                p,
+                "Contact URIs import as unverified. Exchange the public offer and response out of band, compare the SAS by voice or another trusted channel, then type it below to confirm. No network event can promote trust.",
+            );
+            ui.label("Contact URI (v1, public-only)");
+            ui.add(TextEdit::multiline(&mut self.contact_uri_input));
+            if filled_button(ui, p, "Import unverified contact") {
+                self.import_contact();
+            }
+
+            ui.add_space(6.0);
+            ui.label("Contact Peer ID for verification or chat");
+            ui.add(
+                TextEdit::singleline(&mut self.contact_peer_id)
+                    .hint_text("12D3Koo… (set automatically on import)"),
+            );
+            if filled_button(ui, p, "Generate verification offer") {
+                self.begin_contact_verification();
+            }
+            ui.label("Offer received from the other person");
+            ui.add(TextEdit::multiline(&mut self.received_offer).hint_text("paste P2PMSGR offer"));
+            if filled_button(ui, p, "Answer received offer") {
+                self.respond_to_contact_verification();
+            }
+
+            ui.add_space(6.0);
+            ui.label("Public offer to send (copy verbatim)");
+            ui.add(TextEdit::multiline(&mut self.generated_offer));
+            ui.label("Public response to send (copy verbatim)");
+            ui.add(TextEdit::multiline(&mut self.generated_response));
+            ui.label("Response received by the initiator");
+            ui.add(
+                TextEdit::multiline(&mut self.received_response)
+                    .hint_text("paste P2PMSGR response"),
+            );
+            if filled_button(ui, p, "Calculate SAS for comparison") {
+                self.show_contact_verification_sas();
+            }
+            if let Some(sas) = &self.displayed_sas {
+                ui.label(RichText::new(format!("SAS: {sas}")).strong());
+                note(
+                    ui,
+                    p,
+                    "Compare these characters with the other person. Do not continue unless they match by an independent channel.",
+                );
+                ui.label("Enter the SAS you compared");
+                ui.add(TextEdit::singleline(&mut self.entered_sas).hint_text("XXXXX-XXXXX"));
+                if filled_button(ui, p, "Confirm SAS and mark verified") {
+                    self.complete_contact_verification();
+                }
+            }
+            if filled_button(ui, p, "Mark contact compromised") {
+                self.mark_contact_compromised();
+            }
+            if filled_button(ui, p, "Reset trust to unverified") {
+                self.reset_contact_trust();
+            }
         });
 
         ui.add_space(8.0);
@@ -1672,6 +1935,13 @@ impl MessengerApp {
         self.chat_error = None;
         self.peer_address.clear();
         self.contact_peer_id.clear();
+        self.contact_uri_input.clear();
+        self.generated_offer.clear();
+        self.received_offer.clear();
+        self.generated_response.clear();
+        self.received_response.clear();
+        self.displayed_sas = None;
+        self.entered_sas.clear();
         self.member_peer_id.clear();
         self.message_text.clear();
         self.state = if self.vault.exists() {
@@ -1724,6 +1994,13 @@ mod tests {
             chat_error: None,
             peer_address: String::new(),
             contact_peer_id: String::new(),
+            contact_uri_input: String::new(),
+            generated_offer: String::new(),
+            received_offer: String::new(),
+            generated_response: String::new(),
+            received_response: String::new(),
+            displayed_sas: None,
+            entered_sas: String::new(),
             member_peer_id: String::new(),
             network_options: NetworkOptions::default(),
             message_text: String::new(),
@@ -1784,6 +2061,13 @@ mod tests {
             chat_error: None,
             peer_address: String::new(),
             contact_peer_id: String::new(),
+            contact_uri_input: String::new(),
+            generated_offer: String::new(),
+            received_offer: String::new(),
+            generated_response: String::new(),
+            received_response: String::new(),
+            displayed_sas: None,
+            entered_sas: String::new(),
             member_peer_id: String::new(),
             network_options: NetworkOptions::default(),
             message_text: String::new(),

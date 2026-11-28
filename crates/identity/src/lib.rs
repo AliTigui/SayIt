@@ -18,6 +18,7 @@ mod pq;
 mod proof;
 mod roles;
 mod rotation;
+mod trust;
 
 pub use bundle::{MAX_IDENTITY_BUNDLE_BYTES, RootKey};
 pub use certificate::{
@@ -39,6 +40,14 @@ pub(crate) use pq::{PqIdentityProof, PqSeeds, random_seed, sign_seed};
 pub use proof::{IDENTITY_PROOF_HEADER_BYTES, IdentityProof, MAX_IDENTITY_PROOF_BYTES};
 pub use roles::IdentityRole;
 pub use rotation::{ROTATION_BYTES, ROTATION_VERSION, RotationRecord};
+pub use trust::{
+    ContactTrustState, MAX_TRUSTED_CONTACT_RECORD_BYTES, MAX_VERIFICATION_MESSAGE_BYTES,
+    TrustChangeReason, TrustedContactRecord, VERIFICATION_SAS_LEN, VerificationOffer,
+    VerificationResponse, VerificationSummary, accept_verification_offer,
+    decode_verification_offer, decode_verification_response, encode_verification_offer,
+    encode_verification_response, evaluate_contact_proof, new_verification_offer, sas_matches,
+    verify_verification_response,
+};
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -86,6 +95,12 @@ pub enum IdentityError {
     RevokedIdentity,
     #[error("root rotation record is invalid: {0}")]
     InvalidRotation(String),
+    #[error("trusted contact record is invalid: {0}")]
+    InvalidTrustedContact(String),
+    #[error("contact verification payload is invalid: {0}")]
+    InvalidVerification(String),
+    #[error("contact verification failed: {0}")]
+    VerificationRejected(&'static str),
     #[error("signature does not match the certified role key")]
     InvalidSignature,
     #[error("cryptographic operation failed: {0}")]

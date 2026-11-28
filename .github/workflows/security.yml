@@ -72,8 +72,9 @@ jobs:
         working-directory: fuzz
         run: |
           for target in \
-            fuzz_envelope fuzz_v3_envelope fuzz_setup fuzz_file \
-            fuzz_channel fuzz_identity_export fuzz_contact_uri
+            fuzz_envelope fuzz_v3_envelope fuzz_v4_envelope fuzz_setup \
+            fuzz_file fuzz_channel fuzz_identity_export fuzz_contact_uri \
+            fuzz_trust_contact fuzz_vault_db
           do
             cargo fuzz run "$target" -- \
               -max_total_time=30 -max_len=8192 -timeout=5 -rss_limit_mb=2048
