@@ -2,7 +2,7 @@
 
 - Status: Accepted for the current uncommitted worktree
 - Date: 2026-11-29
-- Worktree: `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`
+- Worktree: `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`
 - Supersedes: ADR-0015's managed-Tor deferral and rejection statements
 - Related: ADR-0001, ADR-0012, ADR-0015, `docs/TOR_INTEGRATION.md`
 
@@ -80,15 +80,17 @@ workspace MSRV is 1.95 and the local toolchain is 1.97.1, above Arti's declared
 
 ## Verification
 
-Local source-level gates are recorded in `SECURITY_TESTS.md` section 14 and
-`docs/TOR_INTEGRATION.md`: formatting, workspace check, focused network and
-desktop tests, full workspace tests, and deterministic root SBOM generation.
-The ignored opt-in real-network test was not run in the normal suite.
+Local source-level gates are recorded in `SECURITY_TESTS.md` section 17 and
+`docs/TOR_INTEGRATION.md`: formatting, workspace check/clippy, diagnostics,
+focused network/desktop/identity/storage/chat tests, GUI/native checks, full
+workspace tests, and deterministic root/fuzz SBOM generation. The opt-in
+real-network test passed separately and is ignored by the normal suite.
 
 ## Non-guarantees
 
-No real-network Tor bootstrap, onion descriptor publication, two-instance onion
-connection, DNS/IPv6 leak test, packet capture, traffic-correlation test,
+Opt-in local Tor bootstrap, onion descriptor publication, and two-instance onion
+connection were observed, with syscall-level but not packet-level observation.
+No real-Internet DNS/IPv6 leak test, packet capture, traffic-correlation test,
 external privacy audit, production readiness, or anonymity claim is made. The
 ISP/local network can observe Tor use, entry guards can observe the source IP,
 stable onion identities are correlatable, Tor is not end-to-end encryption, and

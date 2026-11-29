@@ -213,8 +213,11 @@ previously trusted address.
 
 - `Persistent` (implemented): identity survives restart. It supports contact
   reachability and continuity but is linkable across sessions by design.
-- `Rotating` (not implemented, fails closed): would require scheduled rotation,
-  contact migration, proof/announcement semantics, and explicit recovery.
+- `Rotating` (not implemented, fails closed): a separate opt-in controller and
+  encrypted vault layer now records signed routing migrations, but this
+  lifecycle variant still does not schedule anything or change Arti publication.
+  Operational rotation would additionally require a provisioned Arti keystore,
+  a service-nickname/config change, bounded overlap, and reachability tests.
 - `Ephemeral` (not implemented, fails closed): saved contacts would become
   unreachable every process lifetime.
 
@@ -226,9 +229,12 @@ migrate contacts, rotate identity, or change trust state.
 
 Changing `data_dir`, `service_nickname`, or deleting Arti state can generate a
 new onion identity. Without a pin, this is silent at the application layer.
-With a pin, startup fails closed. Rotation would reduce long-term linkability
-only if contact migration and verification are designed; it is deliberately not
-implemented here.
+With a pin, startup fails closed. The opt-in routing-state layer records signed
+contact migration without changing trust, but it cannot change what Arti
+publishes. Any real reduction in long-term address linkability would require an
+operator-provisioned successor keystore, a deliberate config change and restart,
+bounded overlap, and separate reachability evidence; none of that is enabled
+here.
 
 ## 9. SOCKS5 semantics
 
@@ -324,6 +330,6 @@ compromise and timing/volume analysis remain in scope. External SOCKS5 is not
 Tor and is not anonymous by assumption. Direct mode exposes the user's IP by
 design. Real Arti bootstrap and onion publication were observed locally in the
 opt-in test; the two-instance probe result and its observation boundary are
-recorded in `SECURITY_TESTS.md` section 16. No production privacy validation,
+recorded in `SECURITY_TESTS.md` section 17. No production privacy validation,
 real-Internet pcap leak proof, traffic-correlation test, or anonymity claim is
 made.

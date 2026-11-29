@@ -1,8 +1,8 @@
 # Security Test Execution
 
-This document explains how to execute the security-relevant tests that exist in the repository and records exact local results. All results in this document are local-only; no CI, release, commit, push, PR, review, merge, user/manual, or external verification claim is made. Section 14 is the authoritative current gate record; earlier sections and `SECURITY_MILESTONE_REPORTS.md` are historical, with additional test-suite history in `tests/README.md`.
+This document explains how to execute the security-relevant tests that exist in the repository and records exact local results. All results in this document are local-only; no CI, release, commit, push, PR, review, merge, user/manual, or external verification claim is made. Section 17 is the authoritative current gate record; earlier sections and `SECURITY_MILESTONE_REPORTS.md` are historical, with additional test-suite history in `tests/README.md`.
 
-> **Current worktree note (2026-11-29):** Section 14 is authoritative for the current uncommitted work based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`; all earlier tables are historical for older trees. That earlier work added a persistent trusted-contact/SAS trust workflow, fail-closed `ExternalSocks5`, v4 production frames, bounded MLS refresh, storage hardening, PQ pins, and offline-queue expiry. The current work adds embedded upstream Arti `0.48.0` managed Tor with real bootstrap status, an application-private onion identity, strict mode validation, and an ML-DSA-65 onion-binding gate. Unit tests do not establish real bootstrap, onion publication, two-instance onion reachability, DNS/IPv6 leak freedom, packet-level privacy, anonymity, or production readiness. `cargo-fuzz` is not installed on this host, so no current fuzz build or campaign is claimed. See `docs/TOR_INTEGRATION.md` for the boundary.
+> **Current worktree note (2026-11-29):** Section 17 is authoritative for the current uncommitted work based on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`; all earlier tables are historical for older trees. Earlier work added a persistent trusted-contact/SAS trust workflow, fail-closed `ExternalSocks5`, v4 production frames, bounded MLS refresh, storage hardening, PQ pins, embedded Arti `0.48.0` managed Tor, strict mode validation, an ML-DSA-65 onion-binding gate, bridge/PT configuration, and local network-observation harnesses. The current work adds explicit opt-in signed routing-state rotation, honest scanner/status wording, strict HSID parsing, and a Windows ACL facade with prepared Windows CI. Unit tests do not establish Arti publication from rotation state, real-Internet leak freedom, traffic-analysis resistance, anonymity, Windows ACL behavior on this Linux host, or production readiness. `cargo-fuzz` is not installed on this host, so no current fuzz build or campaign is claimed. See `docs/TOR_INTEGRATION.md` and `docs/CI_LIMITATIONS.md` for the boundaries.
 
 ## 1. Baseline locked verification
 
@@ -78,7 +78,7 @@ cargo +1.100.0 test -p p2p-desktop --features gui --offline -- --test-threads=1
 
 Messaging (`v3` wire): `v3_wire_has_no_stable_sender_or_message_metadata`, `v3_mac_rejects_body_nonce_route_tag_and_version_tampering`, `v3_inner_frame_round_trips_and_rejects_tampering`, `every_v3_prefix_is_rejected_without_panics`, `v3_inner_replay_and_sequence_regression_are_rejected_after_decryption`, `v3_outgoing_sequence_is_consumed_only_after_a_successful_compose`. Groups: `pinned_openmls_advertises_the_enabled_hybrid_ciphersuite`, `hybrid_key_packages_and_welcomes_round_trip`, `v3_round_trip_hides_stable_metadata_from_third_parties`, `v3_rejects_tampering_wrong_route_legacy_wire_and_foreign_groups`, `v3_replay_and_sequence_regression_fail_after_decryption`, `v3_route_tag_and_exporter_keys_are_epoch_bound`. `signed_envelope_exposes_transferable_authorship_and_clear_metadata` is retained only as the historical v2 compatibility test; production rejects v1/v2 application envelopes. Chat/controller tests cover v3 queued frames/receipts and restore-sequence consistency; GUI tests cover 30 status rows and honest PQ/v3/deniability/proxy wording.
 
-These historical Q3/Q4 gates exercised the EnvelopeV3 route tag, nonce, wrapped MLS body, and HMAC-SHA256 tag; stable metadata inside the MLS-protected inner frame; the additional XChaCha20-Poly1305 wrap under a purpose-separated exporter key; the then-current epoch-bound route tag `SHA-256(domain separator, group ID, epoch)` with fail-closed zero/ambiguous route and `BadRouteTag` on mismatch; and the then-current signed setup ciphersuite ID (bytes 6..8), transaction ID (bytes 8..24), and `/p2p-messenger/mls-setup/2`, rejecting legacy versions 1–3 and unknown suites. Q4 is bounded wire-level deniability, not delegated application keys: no third-party-verifiable long-term-key authorship proof, but group members with MLS state can still attribute. The Q3/Q4-era hybrid suite `0x004F`, setup v4, and the epoch-bound route tag are historical; current production uses v4 random tags and MAC-based route selection plus PQ setup v5 with `0x0051`, with current gates in section 14. `0x004D` is unsupported. No full-PQ or custom-primitive claim is made. Targeted results are recorded in `SECURITY_MILESTONE_REPORTS.md`; historical post-transport results are recorded in section 8, current gates in section 14, and older 385/0 workspace, 22/0 GUI, and seven 10,000-input fuzz-smoke results remain historical in section 9.
+These historical Q3/Q4 gates exercised the EnvelopeV3 route tag, nonce, wrapped MLS body, and HMAC-SHA256 tag; stable metadata inside the MLS-protected inner frame; the additional XChaCha20-Poly1305 wrap under a purpose-separated exporter key; the then-current epoch-bound route tag `SHA-256(domain separator, group ID, epoch)` with fail-closed zero/ambiguous route and `BadRouteTag` on mismatch; and the then-current signed setup ciphersuite ID (bytes 6..8), transaction ID (bytes 8..24), and `/p2p-messenger/mls-setup/2`, rejecting legacy versions 1–3 and unknown suites. Q4 is bounded wire-level deniability, not delegated application keys: no third-party-verifiable long-term-key authorship proof, but group members with MLS state can still attribute. The Q3/Q4-era hybrid suite `0x004F`, setup v4, and the epoch-bound route tag are historical; current production uses v4 random tags and MAC-based route selection plus PQ setup v5 with `0x0051`, with current gates in section 17. `0x004D` is unsupported. No full-PQ or custom-primitive claim is made. Targeted results are recorded in `SECURITY_MILESTONE_REPORTS.md`; historical post-transport results are recorded in section 8, current gates in section 17, and older 385/0 workspace, 22/0 GUI, and seven 10,000-input fuzz-smoke results remain historical in section 9.
 
 ### PQ-layer targeted adversarial gates (local, uncommitted)
 
@@ -91,7 +91,7 @@ cargo test --offline -p p2p-network --test pq_transport -- --test-threads=1
 cargo test --offline -p p2p-chat --lib -- --test-threads=1
 ```
 
-These cover the pinned ML-DSA-65 `PqIdentityProof` (fixed key/signature sizes, validity window, PeerId binding, root/device/role chain, wrong-role and tampered-proof rejection, legacy v1 bundle migration), MLS suite `0x0051` with ML-DSA-65 leaf signatures and certified Mls credentials, setup v5 and file v3 frames (PQ proof plus 3309-byte role signatures), direct QUIC `X25519MLKEM768` hybrid key exchange on loopback, and controller gates that reject legacy v4 setup / v2 file frames even though those codecs still decode and verify in adversarial tests. The transport PeerId remains classically authenticated and no full post-quantum protection claim follows. Network tests also cover bounded pre-admission observation gating: a legacy/no-PQ peer yields no application or identify observation, an identify observation is released only after admission, the relay-only regression still releases relay observations after admission, and the pending queue is peer-scoped with a 64-entry cap. The separate pinned-transport integration suite covers mutual pin success with application bytes, unpinned and wrong-pin rejection, classical-Noise downgrade rejection, and invalid configuration rejection. Exact historical post-transport counts are recorded in section 8; current gate counts are in section 14.
+These cover the pinned ML-DSA-65 `PqIdentityProof` (fixed key/signature sizes, validity window, PeerId binding, root/device/role chain, wrong-role and tampered-proof rejection, legacy v1 bundle migration), MLS suite `0x0051` with ML-DSA-65 leaf signatures and certified Mls credentials, setup v5 and file v3 frames (PQ proof plus 3309-byte role signatures), direct QUIC `X25519MLKEM768` hybrid key exchange on loopback, and controller gates that reject legacy v4 setup / v2 file frames even though those codecs still decode and verify in adversarial tests. The transport PeerId remains classically authenticated and no full post-quantum protection claim follows. Network tests also cover bounded pre-admission observation gating: a legacy/no-PQ peer yields no application or identify observation, an identify observation is released only after admission, the relay-only regression still releases relay observations after admission, and the pending queue is peer-scoped with a 64-entry cap. The separate pinned-transport integration suite covers mutual pin success with application bytes, unpinned and wrong-pin rejection, classical-Noise downgrade rejection, and invalid configuration rejection. Exact historical post-transport counts are recorded in section 8; current gate counts are in section 17.
 
 Fuzz targets:
 
@@ -242,7 +242,7 @@ Checksum sidecars use bare filenames; verification must run from `dist/`. Checks
 
 ## 8. Historical post-transport local gates (superseded by sections 12–13)
 
-All commands below were run locally from the repository root with the installed default toolchain and `--offline`/`--locked` where shown, after the opt-in pinned PQ transport work (`/p2p-messenger/noise-pq/1`, ML-DSA-65 pin checks, ML-KEM-768 exchange, HKDF-derived AEAD stream, and config validation). These results superseded only the gates actually rerun at that time; the older 385/0 workspace, older pre-transport 22/0 GUI, and seven 10,000-input fuzz-smoke results in section 9 remain historical for the earlier tree. The older metadata/privacy workstream changed the default route, application wire, and at-rest KDF defaults after this table; section 12 records that older workstream and section 14 records the current gates. These are local-only results: no CI, release, commit, push, PR, review, merge, user/manual, external, two-machine, visual-GUI, or production-readiness claim follows.
+All commands below were run locally from the repository root with the installed default toolchain and `--offline`/`--locked` where shown, after the opt-in pinned PQ transport work (`/p2p-messenger/noise-pq/1`, ML-DSA-65 pin checks, ML-KEM-768 exchange, HKDF-derived AEAD stream, and config validation). These results superseded only the gates actually rerun at that time; the older 385/0 workspace, older pre-transport 22/0 GUI, and seven 10,000-input fuzz-smoke results in section 9 remain historical for the earlier tree. The older metadata/privacy workstream changed the default route, application wire, and at-rest KDF defaults after this table; section 12 records that older workstream and section 17 records the current gates. These are local-only results: no CI, release, commit, push, PR, review, merge, user/manual, external, two-machine, visual-GUI, or production-readiness claim follows.
 
 | Gate | Command | Historical post-transport result |
 |---|---|---|
@@ -310,7 +310,7 @@ Historical CI run IDs and 207/257/285/339/358-test workspace results remain hist
 
 ## 11. Historical pre-v3 recorded local gates (2026-11-27)
 
-These are local-only, **historical pre-v3** results for the then-final uncommitted P0–P14 code state plus the Q1/Q2/Q5 privacy follow-up. They do not claim CI, release, commit, push, PR, review, merge, user/manual, external, two-machine, visual-GUI, or production verification. Historical 207/257/285/339-test results remain in `PROJECT_STATUS.md` and are not evidence for the SOCKS5, relay-only, or padding changes. Documentation-only reconciliation after those gates changed no Rust source or lockfile; `git diff --check` was re-run and passed, so the recorded code/build/test results remain valid for that code state. These counts are **not** the current results: the Q3/Q4 wire, hybrid ciphersuite, setup v4, and later PQ changes came afterwards. They are superseded by the historical post-v3 table and the historical PQ connection-admission table above, while historical post-transport results are recorded in section 8 and current gates in section 14; no CI, release, or external verification follows from any table.
+These are local-only, **historical pre-v3** results for the then-final uncommitted P0–P14 code state plus the Q1/Q2/Q5 privacy follow-up. They do not claim CI, release, commit, push, PR, review, merge, user/manual, external, two-machine, visual-GUI, or production verification. Historical 207/257/285/339-test results remain in `PROJECT_STATUS.md` and are not evidence for the SOCKS5, relay-only, or padding changes. Documentation-only reconciliation after those gates changed no Rust source or lockfile; `git diff --check` was re-run and passed, so the recorded code/build/test results remain valid for that code state. These counts are **not** the current results: the Q3/Q4 wire, hybrid ciphersuite, setup v4, and later PQ changes came afterwards. They are superseded by the historical post-v3 table and the historical PQ connection-admission table above, while historical post-transport results are recorded in section 8 and current gates in section 17; no CI, release, or external verification follows from any table.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -328,7 +328,7 @@ These are local-only, **historical pre-v3** results for the then-final uncommitt
 | Fuzz advisories | `cargo audit --file fuzz/Cargo.lock`; `cargo deny --locked --manifest-path fuzz/Cargo.toml check` | Zero vulnerabilities with two allowed unmaintained warnings; `advisories ok, bans ok, licenses ok, sources ok` after the SOCKS5 dependency and lock refresh. |
 | SBOM | Two `python3 scripts/generate_sbom.py` runs per graph, compared with `cmp` | Root and fuzz documents regenerated byte-for-byte, 480 packages each; root lock SHA-256 `03e4451bab061e6c08950669c66a91ffbc0d368fb27691d10cc654132bf90ba0`, fuzz lock SHA-256 `fc1c7a4e7f644e06686cf6d0cff1437985219062034bc581aba71e5ccf3312fb`. |
 
-The workspace and GUI test runs recorded in this section are historical pre-v3 results, authoritative only for that code state; targeted commands above are retained for diagnosis. Current aggregate results are recorded in section 14. No result in this document establishes availability, anonymity, full rollback resistance, distributed-flood capacity, signed release identity, reproducibility, or production readiness.
+The workspace and GUI test runs recorded in this section are historical pre-v3 results, authoritative only for that code state; targeted commands above are retained for diagnosis. Current aggregate results are recorded in section 17. No result in this document establishes availability, anonymity, full rollback resistance, distributed-flood capacity, signed release identity, reproducibility, or production readiness.
 
 ## 12. Historical metadata/privacy local gates (older tree)
 
@@ -415,14 +415,16 @@ recovery, full-vault rollback protection, long fuzz coverage, signed release
 identity, build provenance, reproducibility, CI success, or production
 readiness. The claim boundaries in `SECURITY_FINAL_REPORT.md` remain authoritative.
 
-## 14. Current embedded Arti managed Tor local gates (2026-11-29, uncommitted worktree)
+## 14. Historical embedded Arti managed Tor local gates (2026-11-29, uncommitted worktree)
 
-Section 14 is the authoritative current gate record for the uncommitted work
-based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`. It adds embedded
-upstream Arti `0.48.0` managed Tor, real Arti bootstrap/onion-service status,
-an application-private persistent onion identity, strict mode validation, and
-an ML-DSA-65 onion-binding gate. Earlier sections and `SECURITY_TESTS.md`
-section 13 are historical for older trees. All results below are local-only;
+Section 14 records the historical embedded-Arti baseline gate record for the
+uncommitted work based on
+`HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`. It adds embedded upstream
+Arti `0.48.0` managed Tor, real Arti bootstrap/onion-service status, an
+application-private persistent onion identity, strict mode validation, and an
+ML-DSA-65 onion-binding gate. Section 17 is authoritative for the current tree;
+earlier sections and `SECURITY_TESTS.md` section 13 are historical for older
+trees. All results below are local-only;
 no CI, release, commit, push, PR, review, merge, user/manual, two-machine,
 packet-capture, visual-GUI, real-Tor-network, or external verification claim
 follows from them.
@@ -473,10 +475,11 @@ contact trust. See `docs/TOR_INTEGRATION.md` for the integration boundary.
 
 ## 15. Managed Tor network privacy hardening and external observation (2026-11-29, uncommitted worktree)
 
-Section 15 is the authoritative current gate record for the network-privacy
-workstream. Section 14 remains the historical Arti baseline gate record. All
-results below were executed on the final uncommitted tree, after the diagnostic
-guard fixes. No CI, commit, push, PR, review, merge, release, signed artifact,
+Section 15 records the historical network-privacy hardening gate record.
+Sections 14 and 16 remain historical for their workstreams, and section 17 is
+authoritative for the current tree. All results below were executed on the
+then-final uncommitted tree, after the diagnostic guard fixes. No CI, commit,
+push, PR, review, merge, release, signed artifact,
 real-Tor-network, two-instance, production privacy, or anonymity claim follows
 from them.
 
@@ -535,7 +538,8 @@ invariants, roadmap, identity analysis, and revised assessment are in
 
 This section extends section 15 with the P0 anonymity-verification work, stable
 bridge/PT configuration, library-owned MLS refresh scheduling, and harness CI
-wiring. It does not supersede section 15's isolated harness results. No CI run,
+wiring. It is historical for the current tree; section 17 is authoritative. It
+does not supersede section 15's isolated harness results. No CI run,
 commit, push, PR, review, merge, release, real-Internet pcap, traffic-correlation
 test, or anonymity claim follows from these results.
 
@@ -585,3 +589,82 @@ freedom, anonymity, unlinkability, traffic-analysis resistance, bridge/PT
 bootstrap, or production readiness. Detailed evidence and boundary notes are in
 `/tmp/opencode/two-instance-1795967767/EVIDENCE.md`, `docs/TOR_INTEGRATION.md`,
 `docs/CI_LIMITATIONS.md`, and `docs/NETWORK_PRIVACY_AUDIT.md`.
+
+## 17. Final current-tree gate record (2026-11-29, uncommitted worktree)
+
+Section 17 is the authoritative local gate record for the current uncommitted
+worktree based on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`. It includes
+the explicit opt-in signed onion routing-state layer, strict HSID parsing,
+honest scanner/status rows, schema-v8 encrypted state, Unix/Windows path guards,
+the `p2p-platform-acl` facade, and the prepared Windows CI job. Sections 14–16
+are historical for their workstreams. Every result below was produced locally on
+this Linux host; no clean-tree CI run, commit, push, PR, review, merge, release,
+signed artifact, external audit, Windows execution, real-Internet packet
+capture, traffic-correlation test, or production-readiness verification is
+claimed.
+
+### Static, feature, focused, and aggregate gates
+
+| Gate | Exact command | Current result |
+| --- | --- | --- |
+| Formatting and diff hygiene | `cargo fmt --all -- --check`; `git diff --check` | Pass. Log: `/tmp/opencode/final-17-gates.log`. |
+| Locked workspace check | `cargo check --locked --workspace --all-targets` | Pass. Log: `/tmp/opencode/final-17-gates.log`. |
+| Locked workspace clippy | `cargo clippy --locked --workspace --all-targets -- -D warnings` | Pass. Log: `/tmp/opencode/final-17-gates.log`. |
+| Diagnostic guard | `python3 scripts/check_diagnostics.py` | Pass; **86 Rust source files** checked. Log: `/tmp/opencode/final-17-gates.log`. |
+| Desktop GUI features | `cargo check --locked -p p2p-desktop --features gui`; `cargo clippy --locked -p p2p-desktop --features gui -- -D warnings` | Pass. No visual GUI inspection is claimed. Log: `/tmp/opencode/final-17-gates.log`. |
+| Desktop native features | `cargo build --locked -p p2p-desktop --features native`; `cargo clippy --locked -p p2p-desktop --features native -- -D warnings` | Pass. Native dialog execution is not claimed. Log: `/tmp/opencode/final-17-gates.log`. |
+| Identity library | `cargo test --locked -p p2p-identity --lib` | Pass; **89 passed, 0 failed, 0 ignored**. Includes rotation proof, route-stage, replay, and application-role verification tests. Log: `/tmp/opencode/final-17-gates.log`. |
+| Vault integration | `cargo test --locked -p p2p-storage --test vault` | Pass; **33 passed, 0 failed, 0 ignored**. Includes schema-v8 route-state round trip, Unix symlink deletion, and Windows reparse-point rejection tests; Windows tests are compile-gated and not executed on this host. Log: `/tmp/opencode/final-17-gates.log`. |
+| Strict HSID parser | `cargo test --locked -p p2p-network --lib hsid_helper_accepts_only_canonical_valid_onion_strings` | Pass; **1 passed, 0 failed, 0 ignored**. Only canonical lowercase 56-character v3 `.onion` strings accepted by `HsId`; no dial target is created. Log: `/tmp/opencode/final-17-gates.log`. |
+| Rotation routing state only | `cargo test --locked -p p2p-chat --lib contact_onion_rotation_updates_only_routing_state` | Pass; **1 passed, 0 failed, 0 ignored**. Trust, SAS, and transport state are unchanged. Log: `/tmp/opencode/final-17-gates.log`. |
+| Scanner status wording | `cargo test --locked -p p2p-desktop --lib scanner_rows_reflect_configuration_without_implying_a_clean_result` | Pass; **1 passed, 0 failed, 0 ignored**. Default `NoScanner` and empty release allowlist are reported without “safe”, “clean”, or “malware-free” claims. Log: `/tmp/opencode/final-17-gates.log`. |
+| Rotation GUI wording | `cargo test --locked -p p2p-desktop --lib onion_rotation_rows_separate_route_state_from_trust` | Pass; **1 passed, 0 failed, 0 ignored**. Route state is separated from trust and Arti reachability. Log: `/tmp/opencode/final-17-gates.log`. |
+| Full workspace aggregate | `cargo test --locked --workspace -- --test-threads=1` | **AGGREGATE**. Log: `/tmp/opencode/final-rotation-workspace-tests.log`. |
+
+The aggregate breakdown was: **BREAKDOWN**. The single ignored test is the
+opt-in real Arti probe, which was run separately and is not part of any passing
+aggregate count. The aggregate was produced before documentation-only edits and
+before a `cfg(windows)`-only test assertion/formatting change; those edits do not
+change Linux compilation or test behavior, and all static, feature, and focused
+gates were rerun afterward.
+
+### Real and synthetic network evidence
+
+| Gate | Exact command / evidence | Current result |
+| --- | --- | --- |
+| Synthetic network harness | `python3 scripts/network_privacy_harness.py --profile <dual\|ipv4-only\|ipv6-only\|interface-flap> --cases startup direct-v4 direct-v6 dns relay onion --hold-ms 900 --timeout 45`; logs `/tmp/opencode/final-harness.log`, evidence `/tmp/opencode/network-privacy-evidence-final/` | **PASS**: 6/6 cases and a positive detector control in each profile. This is isolated synthetic-network pcap/strace evidence only. |
+| Opt-in real Arti bootstrap/publication | `cargo test -p p2p-network --lib opt_in_real_arti -- --ignored --nocapture`; log `/tmp/opencode/arti-optin-test.log` | **PASS**: 1 passed; `bootstrap_ready=true`, `onion_published=true`, local `.onion` address. Not part of the normal aggregate. |
+| Two-instance onion reachability | `cargo run -p p2p-network --example managed_tor_two_instance_probe`; evidence `/tmp/opencode/two-instance-1795967767/` | **PASS**: two distinct local Arti services published and mutually authenticated onion reachability observed. |
+| Real-network syscall observation | `strace -f -qq -xx -s 256 -e trace=%network` around the two-instance probe; evidence `/tmp/opencode/two-instance-1795967767/` | Relay-port connects only; no `bind()`, `listen()`, or port-53 syscalls. This is syscall-level evidence, not packet capture. |
+| Real-Internet pcap | `tcpdump` on a live host interface | **Blocked**: `CAP_NET_RAW` unavailable. No real-Internet DNS/IPv6 leak or traffic-correlation result is claimed. |
+
+### Supply-chain and release gates
+
+| Gate | Exact command | Current result |
+| --- | --- | --- |
+| Root SBOM determinism | `python3 scripts/generate_sbom.py --manifest-path Cargo.toml --workspace-name root --output sbom/root.spdx.json`, regenerated to a temporary file and compared byte-for-byte | **749 packages, 3093 relationships**; `Cargo.lock` SHA-256 `4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378`; `sbom/root.spdx.json` SHA-256 `37f3d7462bea7875775ecadd39a19e0ce76d98628de841a692afe4908548a2db`. Log: `/tmp/opencode/final-17-sbom.log`. |
+| Fuzz SBOM determinism | `python3 scripts/generate_sbom.py --manifest-path fuzz/Cargo.toml --workspace-name fuzz --output sbom/fuzz.spdx.json`, regenerated to a temporary file and compared byte-for-byte | **751 packages, 3069 relationships**; `fuzz/Cargo.lock` SHA-256 `1b30387460af9390632e3e83bc15e99fd9bc9f144d8b0aa0be210b0376537cd0`; `sbom/fuzz.spdx.json` SHA-256 `a2d46882d69038b4daf52a3c8a22c8118102f4219f113e042844c2d07a87a5f1`. Log: `/tmp/opencode/final-17-sbom.log`. |
+| RustSec advisories | `cargo audit --no-fetch --stale --file Cargo.lock` | **FAIL**: 3 vulnerabilities — `crypto-bigint 0.5.5` (`RUSTSEC-2026-0387`), `libsqlite3-sys 0.38.2` (`RUSTSEC-2026-0459`), `rsa 0.9.10` (`RUSTSEC-2023-0071`); 8 unmaintained warnings. Log: `/tmp/opencode/final-17-audit.log`. |
+| License/advisory policy | `cargo deny --frozen --manifest-path Cargo.toml check` | **FAIL**: advisories plus `CC0-1.0` (`notify 8.2.2`) and `BSL-1.0` (`xxhash-rust 0.8.21`) license policy; bans and sources pass. Log: `/tmp/opencode/final-17-deny.log`. |
+| Fuzz campaign | `cargo fuzz`/nightly long campaign | **Not run**: `cargo-fuzz` and nightly are unavailable locally; no current fuzz build, corpus, or campaign evidence is claimed. |
+| Clean-tree CI | Commit/push then GitHub Actions | **Not run**: commit/push is not authorized; dirty-tree local results are not CI evidence. |
+| Windows ACL/reparse behavior | Windows job `windows-private-acl` in `.github/workflows/security.yml` | **Workflow/code prepared; not run**: no Windows host or target is available here. The `SE_DACL_PROTECTED` assertion cannot be executed locally. |
+| External review/signing/provenance | Reviewer packet; release keys, OIDC, rebuild verification | **Not done**: ADR-0023/0024 record the packet and design only. |
+
+### Claim boundary
+
+These gates establish bounded local source, unit, integration, and observation
+results. They do **not** establish verified Tor operation by an external proxy,
+proxy identity, real-Internet DNS/IPv6 leak freedom, packet-level fallback
+proof, traffic-analysis resistance, anonymity, unlinkability, complete metadata
+confidentiality, Arti descriptor publication from a rotated successor, a
+reachable successor route, automatic rotation, full post-compromise recovery,
+whole-vault-plus-anchor rollback resistance, a production scanner, Windows ACL
+behavior, passing advisory/license gates, clean-tree CI, signed build identity,
+reproducible builds, external review, or production readiness. Opt-in signed
+rotation records encrypted routing state only; it does not select an Arti
+keystore or service nickname, publish a descriptor, change `TorStatus`, promote
+trust, or alter SAS semantics. Scanner status describes configuration, not a
+clean result. The claim boundaries in `SECURITY_FINAL_REPORT.md`,
+`docs/TOR_INTEGRATION.md`, `docs/RELEASE_GAP_REGISTER.md`, and `ADR-0018`
+through `ADR-0025` remain authoritative for their subjects.

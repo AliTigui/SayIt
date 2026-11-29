@@ -1,18 +1,28 @@
-# ADR-0018: Rotating onion identities and contact migration (design only)
+# ADR-0018: Rotating onion identities and contact migration
 
-Status: **proposed design; not implemented and not enabled**. Date: 2026-11-29.
+Status: **explicit opt-in cryptographic/state layer implemented; operational
+Arti publication path not implemented; automatic rotation not enabled**. Date:
+2026-11-29.
 
 ## Decision
 
 Do not ship automatic onion-identity rotation. A stable onion address remains
 correlatable by design, but rotating it without a migration and verification
-protocol would break reachability and could silently weaken contact trust. This
-ADR records the required design before any rotation code is enabled.
+protocol would break reachability and could silently weaken contact trust.
 
-Current code implements only `OnionIdentityLifecycle::Persistent` and an
-optional `expected_onion_address` continuity pin. Unsupported lifecycle variants
-fail closed. No rotation scheduler, migration handshake, or contact-address
-update path exists.
+The current uncommitted tree implements the signed proposal and monotonic
+contact/local state layer only. `OnionIdentityLifecycle` remains `Persistent`
+only, with an optional `expected_onion_address` continuity pin; unsupported
+lifecycle variants still fail closed. There is no timer, no background rotation,
+no trust promotion, and no SAS re-verification. Routing state is stored in
+separate encrypted vault tables and is not part of a trusted-contact record.
+
+The operational Arti path is deliberately **not** wired: activating local state
+does not change `service_nickname`, create or select a keystore, publish a new
+descriptor, or alter `TorStatus`. An operator must separately provision a
+successor service and restart with a configuration that selects it. Until that
+path exists and is tested, activated state must not be described as a reachable
+or published route.
 
 ## Threat model and goal
 
@@ -53,11 +63,14 @@ Stable(P) -> Proposed(N) -> Active(N) -> Retired(P)
   sign `Rotate(PeerId, N, g+1, validity_window, nonce)` with the long-term key.
   Announce the proposal over the already-authenticated existing channel and, for
   verified contacts, out of band or through a channel bound to the verified key.
-- `Active(N)`: contacts accept and record `N` for generation `g+1`; only then does
-  the local service publish and use `N`. `P` remains reachable only for an
-  explicit, bounded migration window; there is no silent fallback after it.
-- `Retired(P)`: stop publishing `P`, delete local descriptor state for `P`, and
-  mark generation `g+1` final. A later offer of `g` or lower is rejected.
+- `Active(N)`: contacts accept and record `N` for generation `g+1`. This is the
+  required operational design; the current code records local activation state
+  but does not yet publish or use `N` through Arti. `P` may remain reachable
+  only for an explicit, bounded migration window; there is no silent fallback.
+- `Retired(P)`: the required design is to stop publishing `P`, delete local
+  descriptor state for `P`, and mark generation `g+1` final. Current code
+  records retirement in routing state only. A later offer of `g` or lower is
+  rejected by the state machine.
 
 Overlap during migration remains linkable: both addresses are reachable from the
 same endpoint and can be correlated by an observer. Rotation must therefore be
@@ -94,19 +107,18 @@ an explicit user action with a visible warning, never a background timer.
 - Contact trust rows must never mention Tor, SOCKS5, onion, route, anonymity,
   or IP-hiding state.
 
-## Implementation gate before enabling rotation
+## Implementation gate status
 
-1. Persistent per-contact binding store with monotonic generation and crash-safe
-   staging; whole-vault rollback remains a separate ADR-0020 problem.
-2. Signed rotation proposal/accept/reject protocol with replay and downgrade
-   tests, including changed-key and stale-window cases.
-3. Reachability tests with two independent Arti instances across migration,
-   fail-closed tests after retirement, and no direct fallback.
-4. GUI tests for the verification wording and separation of trust from route
-   status.
-5. Threat-model review that records the unavoidable overlap linkability and the
-   stable-identity linkability.
+| Gate | Status in this tree |
+| --- | --- |
+| Persistent per-contact routing store with monotonic generation and bounded staging | Implemented with separate encrypted `contact_onion_routes` records. Whole-vault rollback remains an ADR-0020 problem. |
+| Signed proposal, activation, rejection and retirement with replay/downgrade/changed-key/stale-window tests | Implemented in `OnionRotationProof`, `ContactOnionRoute` and `LocalOnionRotation`. A routing update never changes `TrustedContactRecord` or `verified_at`. |
+| Operational Arti publication across a two-instance migration, bounded overlap, retirement, and no direct fallback | **Not implemented.** The existing two-instance probe validates a single published service only. Activated state does not alter Arti configuration or `TorStatus`. |
+| GUI claim-boundary tests separating route status from trust | Implemented in `apps/desktop/src/model.rs`; trust rows still exclude route/anonymity terms. |
+| Explicit threat-model note on overlap and stable-identity linkability | Documented above and in the GUI warning. |
 
-Until these are complete, `OnionIdentityLifecycle` remains `Persistent`-only and
-the continuity pin stays optional and explicit. No rotation is shipped by this
-change.
+`OnionIdentityLifecycle` remains `Persistent`-only and the continuity pin stays
+optional and explicit. No schedule, automatic trigger, trust promotion, SAS
+change, or operational publication path is enabled by this change. The local
+activation control is safe only as a signed, encrypted routing-state record until
+the Arti publication gate is implemented and separately reviewed.

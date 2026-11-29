@@ -31,14 +31,16 @@ fresh output and with a second regeneration.
 Package counts, relationship counts, and `Cargo.lock` SHA-256 digests quoted in
 older milestone/security records are historical results where presented as
 final. The current uncommitted root graph was regenerated on 2026-11-29 with
-**747 packages, 3065 relationships**, `Cargo.lock` SHA-256
-`832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8`, and
+**749 packages, 3093 relationships**, `Cargo.lock` SHA-256
+`4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378`, and
 `sbom/root.spdx.json` SHA-256
-`db019455c65682957125c4f8f98ff3d74b74211398982a275f24333bd90af18a`; a second
-generation was byte-identical. Exact current gates are recorded in
-`SECURITY_TESTS.md` section 14; older trees are separated there and in earlier
-sections. The fuzz SBOM was not regenerated for the Arti workstream, and no
-current CI baseline comparison is claimed.
+`37f3d7462bea7875775ecadd39a19e0ce76d98628de841a692afe4908548a2db`. The fuzz
+graph has **751 packages, 3069 relationships**, `fuzz/Cargo.lock` SHA-256
+`1b30387460af9390632e3e83bc15e99fd9bc9f144d8b0aa0be210b0376537cd0`, and
+`sbom/fuzz.spdx.json` SHA-256
+`a2d46882d69038b4daf52a3c8a22c8118102f4219f113e042844c2d07a87a5f1`. A second
+generation of each was byte-identical. Exact current gates are recorded in
+`SECURITY_TESTS.md` section 17; no current CI baseline comparison is claimed.
 
 ## What is recorded
 

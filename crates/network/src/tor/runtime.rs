@@ -104,6 +104,8 @@ pub struct ManagedTorConfig {
     /// Publish a v3 onion service for inbound libp2p streams. Default: true.
     pub onion_service_enabled: bool,
     /// Short Arti service nickname used as the persistent keystore directory.
+    /// Changing it selects a different Arti keystore after restart, but no
+    /// application code currently provisions or publishes a successor service.
     pub service_nickname: String,
     /// Virtual onion-service port used by the libp2p listener.
     pub service_port: u16,

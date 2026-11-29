@@ -9,6 +9,7 @@ pub(crate) mod address;
 pub(crate) mod runtime;
 pub(crate) mod transport;
 
+pub use address::hsid_from_onion_address;
 pub use runtime::{ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle, TorBridgeMode};
 
 /// User-visible Tor status. Every value is derived from an Arti status API.

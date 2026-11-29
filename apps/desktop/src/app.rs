@@ -31,7 +31,8 @@ use zeroize::Zeroize;
 use crate::model::{
     NetworkInfo, NetworkOptions, Theme, UnlockedInfo, VaultOperation, VaultState,
     contact_trust_rows, contact_verification_scope_notice, file_picker_hint, file_send_summary,
-    network_settings_details, next_theme, route_status_label, runtime_banner, security_rows,
+    network_settings_details, next_theme, route_status_label, runtime_banner,
+    security_rows_with_scanner,
 };
 
 /// A small Material-inspired token set. These are presentation colors only;
@@ -293,6 +294,11 @@ pub struct MessengerApp {
     received_response: String,
     displayed_sas: Option<String>,
     entered_sas: String,
+    local_onion_input: String,
+    local_rotation_proof: String,
+    contact_binding_input: String,
+    contact_rotation_input: String,
+    rotation_status: Option<String>,
     member_peer_id: String,
     network_options: NetworkOptions,
     message_text: String,
@@ -332,6 +338,11 @@ impl MessengerApp {
             received_response: String::new(),
             displayed_sas: None,
             entered_sas: String::new(),
+            local_onion_input: String::new(),
+            local_rotation_proof: String::new(),
+            contact_binding_input: String::new(),
+            contact_rotation_input: String::new(),
+            rotation_status: None,
             member_peer_id: String::new(),
             network_options: NetworkOptions::default(),
             message_text: String::new(),
@@ -404,6 +415,11 @@ impl MessengerApp {
         self.received_response.clear();
         self.displayed_sas = None;
         self.entered_sas.clear();
+        self.local_onion_input.clear();
+        self.local_rotation_proof.clear();
+        self.contact_binding_input.clear();
+        self.contact_rotation_input.clear();
+        self.rotation_status = None;
         self.member_peer_id.clear();
         self.message_text.clear();
         self.channel_name.clear();
@@ -624,6 +640,165 @@ impl MessengerApp {
                 self.received_response.clear();
                 self.displayed_sas = None;
                 self.entered_sas.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn begin_local_onion_rotation(&mut self) {
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.begin_local_onion_rotation(&self.local_onion_input) {
+            Ok(proof) => {
+                self.local_rotation_proof = proof;
+                self.rotation_status = Some(
+                    "Rotation signed and staged; the onion service is unchanged until activation"
+                        .to_owned(),
+                );
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn activate_local_onion_rotation(&mut self) {
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.activate_local_onion_rotation() {
+            Ok(rotation) => {
+                self.rotation_status = Some(format!(
+                    "Successor generation {} recorded in routing state only; Arti still publishes its configured service until an operator provisions a new keystore/name and restarts",
+                    rotation.generation()
+                ));
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn cancel_local_onion_rotation(&mut self) {
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.cancel_local_onion_rotation() {
+            Ok(_) => {
+                self.local_rotation_proof.clear();
+                self.rotation_status =
+                    Some("Staged rotation cancelled; no route changed".to_owned());
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn retire_local_onion_rotation(&mut self) {
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.retire_local_onion_rotation() {
+            Ok(_) => {
+                self.rotation_status =
+                    Some("Previous onion identity retired; no automatic fallback".to_owned());
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn record_contact_onion_binding(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.record_contact_onion_binding(peer, &self.contact_binding_input) {
+            Ok(_) => {
+                self.rotation_status =
+                    Some("Contact routing address recorded; trust and SAS unchanged".to_owned());
+                self.contact_binding_input.clear();
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn propose_contact_onion_rotation(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.propose_contact_onion_rotation(peer, &self.contact_rotation_input) {
+            Ok(_) => {
+                self.rotation_status =
+                    Some("Contact successor staged; routing address is not active yet".to_owned());
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn activate_contact_onion_rotation(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.activate_contact_onion_rotation(peer) {
+            Ok(_) => {
+                self.rotation_status = Some(
+                    "Contact routing address updated for the same key; SAS was not re-verified"
+                        .to_owned(),
+                );
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn reject_contact_onion_rotation(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.reject_contact_onion_rotation(peer) {
+            Ok(_) => {
+                self.rotation_status =
+                    Some("Contact successor rejected; no route changed".to_owned());
+                self.chat_error = None;
+            }
+            Err(error) => self.chat_error = Some(error.to_string()),
+        }
+    }
+
+    fn retire_contact_onion_route(&mut self) {
+        let Some(peer) = self.contact_peer() else {
+            return;
+        };
+        let Some(chat) = self.chat.as_ref() else {
+            self.chat_error = Some("Network is not running".to_owned());
+            return;
+        };
+        match chat.retire_contact_onion_route(peer) {
+            Ok(_) => {
+                self.rotation_status =
+                    Some("Contact route retired; no fallback retained".to_owned());
                 self.chat_error = None;
             }
             Err(error) => self.chat_error = Some(error.to_string()),
@@ -951,7 +1126,12 @@ impl MessengerApp {
         let unlocked = matches!(&state, VaultState::Unlocked(_));
         let banner = runtime_banner(&self.info, &state, network_info.as_ref());
         let active_conversation = self.chat.as_ref().and_then(|chat| chat.active_info());
-        let security = security_rows(&state, network_info.as_ref(), active_conversation.as_ref());
+        let security = security_rows_with_scanner(
+            &state,
+            network_info.as_ref(),
+            active_conversation.as_ref(),
+            self.chat.as_ref().map(|chat| chat.security_config()),
+        );
         let contact_policy = self
             .chat
             .as_ref()
@@ -966,6 +1146,17 @@ impl MessengerApp {
             None => Vec::new(),
         };
         let contact_security = contact_trust_rows(contact_policy, &contact_records);
+        let local_rotation = self
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.local_onion_rotation().ok().flatten());
+        let contact_routes = self
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.contact_onion_routes().ok())
+            .unwrap_or_default();
+        let route_security =
+            crate::model::onion_rotation_rows(local_rotation.as_ref(), &contact_routes);
 
         Panel::top("top_bar")
             .frame(
@@ -1011,6 +1202,13 @@ impl MessengerApp {
                     ui.add_space(8.0);
                     card_title(ui, p, "Contact trust");
                     for row in &contact_security {
+                        ui.label(RichText::new(row.label).small().color(p.muted));
+                        ui.label(RichText::new(&row.value).small());
+                        ui.add_space(5.0);
+                    }
+                    ui.add_space(8.0);
+                    card_title(ui, p, "Onion routing state");
+                    for row in &route_security {
                         ui.label(RichText::new(row.label).small().color(p.muted));
                         ui.label(RichText::new(&row.value).small());
                         ui.add_space(5.0);
@@ -1514,6 +1712,69 @@ impl MessengerApp {
             }
             if filled_button(ui, p, "Reset trust to unverified") {
                 self.reset_contact_trust();
+            }
+        });
+
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            card_title(ui, p, "Onion rotation (explicit opt-in)");
+            note(
+                ui,
+                p,
+                "Rotation is never automatic. A signed successor is only routing data: it does not rotate the long-term key, re-run SAS, verify Tor, or prove anonymity. Overlapping addresses remain linkable. Activation records encrypted routing state only; Arti keeps publishing its configured service until an operator provisions a different keystore/service nickname and restarts. No in-app path changes Arti publication.",
+            );
+            ui.label("Next local onion address (56-character v3 .onion)");
+            ui.add(
+                TextEdit::singleline(&mut self.local_onion_input)
+                    .hint_text("abcdefghijklmnopqrstuvwxyz234567...onion"),
+            );
+            if filled_button(ui, p, "Sign and stage rotation proposal") {
+                self.begin_local_onion_rotation();
+            }
+            ui.label("Signed proposal to send to contacts (public routing data)");
+            ui.add(TextEdit::multiline(&mut self.local_rotation_proof));
+            if filled_button(ui, p, "Activate staged local successor") {
+                self.activate_local_onion_rotation();
+            }
+            if filled_button(ui, p, "Cancel staged local successor") {
+                self.cancel_local_onion_rotation();
+            }
+            if filled_button(ui, p, "Retire previous local onion identity") {
+                self.retire_local_onion_rotation();
+            }
+            ui.separator();
+            ui.label("Contact Peer ID for route migration");
+            ui.add(
+                TextEdit::singleline(&mut self.contact_peer_id)
+                    .hint_text("12D3Koo… (same ID used for verification)"),
+            );
+            ui.label("Contact's signed onion binding proof");
+            ui.add(
+                TextEdit::multiline(&mut self.contact_binding_input)
+                    .hint_text("paste ONB1 proof from this contact"),
+            );
+            if filled_button(ui, p, "Record contact routing address") {
+                self.record_contact_onion_binding();
+            }
+            ui.label("Contact's signed rotation proof");
+            ui.add(
+                TextEdit::multiline(&mut self.contact_rotation_input)
+                    .hint_text("paste RTA1 proof from this contact"),
+            );
+            if filled_button(ui, p, "Stage contact successor") {
+                self.propose_contact_onion_rotation();
+            }
+            if filled_button(ui, p, "Activate contact successor") {
+                self.activate_contact_onion_rotation();
+            }
+            if filled_button(ui, p, "Reject contact successor") {
+                self.reject_contact_onion_rotation();
+            }
+            if filled_button(ui, p, "Retire contact route") {
+                self.retire_contact_onion_route();
+            }
+            if let Some(status) = &self.rotation_status {
+                ui.label(RichText::new(status).small().color(p.muted));
             }
         });
 
@@ -2098,6 +2359,11 @@ mod tests {
             received_response: String::new(),
             displayed_sas: None,
             entered_sas: String::new(),
+            local_onion_input: String::new(),
+            local_rotation_proof: String::new(),
+            contact_binding_input: String::new(),
+            contact_rotation_input: String::new(),
+            rotation_status: None,
             member_peer_id: String::new(),
             network_options: NetworkOptions::default(),
             message_text: String::new(),
@@ -2165,6 +2431,11 @@ mod tests {
             received_response: String::new(),
             displayed_sas: None,
             entered_sas: String::new(),
+            local_onion_input: String::new(),
+            local_rotation_proof: String::new(),
+            contact_binding_input: String::new(),
+            contact_rotation_input: String::new(),
+            rotation_status: None,
             member_peer_id: String::new(),
             network_options: NetworkOptions::default(),
             message_text: String::new(),

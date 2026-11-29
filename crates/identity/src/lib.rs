@@ -19,6 +19,7 @@ mod pq;
 mod proof;
 mod roles;
 mod rotation;
+mod route;
 mod trust;
 
 pub use bundle::{MAX_IDENTITY_BUNDLE_BYTES, RootKey};
@@ -32,7 +33,11 @@ pub use envelope::{
     KDF_ARGON2ID_V1,
 };
 pub use fingerprint::{FINGERPRINT_PREFIX, Fingerprint};
-pub use onion::{MAX_ONION_BINDING_BYTES, OnionBindingProof};
+pub use onion::{
+    MAX_ONION_BINDING_BYTES, MAX_ONION_ROTATION_BYTES, OnionBindingProof, OnionRotationProof,
+    decode_onion_binding_proof, decode_onion_rotation_proof, encode_onion_binding_proof,
+    encode_onion_rotation_proof,
+};
 pub use pq::{
     MAX_PQ_IDENTITY_PROOF_BYTES, PQ_PROOF_VERSION, PQ_PROOF_VERSION as PQ_SIGNATURE_VERSION,
     PQ_PUBLIC_KEY_BYTES, PQ_SCHEME_ID, PQ_SEED_BYTES, PQ_SIGNATURE_BYTES,
@@ -42,6 +47,10 @@ pub(crate) use pq::{PqIdentityProof, PqSeeds, random_seed, sign_seed};
 pub use proof::{IDENTITY_PROOF_HEADER_BYTES, IdentityProof, MAX_IDENTITY_PROOF_BYTES};
 pub use roles::IdentityRole;
 pub use rotation::{ROTATION_BYTES, ROTATION_VERSION, RotationRecord};
+pub use route::{
+    ContactOnionRoute, LocalOnionRotation, LocalOnionRotationState, MAX_CONTACT_ONION_ROUTE_BYTES,
+    MAX_LOCAL_ONION_ROTATION_BYTES, OnionRouteState,
+};
 pub use trust::{
     ContactTrustState, MAX_TRUSTED_CONTACT_RECORD_BYTES, MAX_VERIFICATION_MESSAGE_BYTES,
     TrustChangeReason, TrustedContactRecord, VERIFICATION_SAS_LEN, VerificationOffer,
@@ -237,6 +246,32 @@ impl Identity {
         now: u64,
     ) -> Result<OnionBindingProof, IdentityError> {
         OnionBindingProof::sign(self, hsid, now)
+    }
+
+    /// Sign an explicit onion routing migration with a caller-supplied nonce.
+    /// This never changes the `PeerId`, contact trust state, or SAS transcript.
+    pub fn sign_onion_rotation(
+        &self,
+        previous_hsid: [u8; 32],
+        next_hsid: [u8; 32],
+        generation: u64,
+        nonce: [u8; onion::NONCE_BYTES],
+        now: u64,
+    ) -> Result<OnionRotationProof, IdentityError> {
+        OnionRotationProof::sign(self, previous_hsid, next_hsid, generation, nonce, now)
+    }
+
+    /// Create a fresh, opt-in onion rotation proposal with a random nonce.
+    pub fn plan_onion_rotation(
+        &self,
+        previous_hsid: [u8; 32],
+        next_hsid: [u8; 32],
+        generation: u64,
+        now: u64,
+    ) -> Result<OnionRotationProof, IdentityError> {
+        let mut nonce = [0u8; onion::NONCE_BYTES];
+        getrandom::fill(&mut nonce).map_err(|_| IdentityError::Randomness)?;
+        self.sign_onion_rotation(previous_hsid, next_hsid, generation, nonce, now)
     }
 
     /// Signed public certificate for one role.

@@ -18,17 +18,18 @@ use p2p_groups::{
     MlsConversation, MlsKeyPackage, channel_group_id,
 };
 use p2p_identity::{
-    ContactPayload, ContactTrustState, Identity, TrustChangeReason, TrustedContactRecord,
-    VerificationOffer, VerificationSummary, decode_verification_offer,
-    decode_verification_response, encode_verification_offer, encode_verification_response,
-    evaluate_contact_proof, new_verification_offer, sas_matches, unix_time_seconds,
-    verify_verification_response,
+    ContactOnionRoute, ContactPayload, ContactTrustState, Identity, LocalOnionRotation,
+    TrustChangeReason, TrustedContactRecord, VerificationOffer, VerificationSummary,
+    decode_onion_binding_proof, decode_onion_rotation_proof, decode_verification_offer,
+    decode_verification_response, encode_onion_binding_proof, encode_onion_rotation_proof,
+    encode_verification_offer, encode_verification_response, evaluate_contact_proof,
+    new_verification_offer, sas_matches, unix_time_seconds, verify_verification_response,
 };
 use p2p_messaging::{DeliveryState, EnvelopeV4, MessageKind, ReceiptStatus, random_id};
 use p2p_network::{
     ConnectionState, FileEvent, FileRequestId, FileResponseId, MessageEvent, MessageRequestId,
     Network, NetworkConfig, NetworkPrivacyStatus, PqTransportConfig, SetupEvent, SetupResponseId,
-    TorEvent, TorStatus,
+    TorEvent, TorStatus, hsid_from_onion_address,
 };
 use p2p_security::{ScanRequest, ScanStatus, SecurityConfig};
 use p2p_storage::{ControlRecordOutcome, GLOBAL_PROVIDER_GROUP, Session};
@@ -2380,6 +2381,241 @@ impl MessengerController {
         storage.store_trusted_contact(&record)?;
         self.verification_offers.remove(&peer);
         Ok(())
+    }
+
+    /// Snapshot of one contact's encrypted routing state. This is separate
+    /// from trust state and never changes SAS verification history.
+    pub fn contact_onion_route(
+        &self,
+        peer: PeerId,
+    ) -> Result<Option<ContactOnionRoute>, ChatError> {
+        match &self.storage {
+            Some(storage) => Ok(storage.contact_onion_route(&peer)?),
+            None => Ok(None),
+        }
+    }
+
+    /// Snapshot of all encrypted contact routing states.
+    pub fn contact_onion_routes(&self) -> Result<Vec<ContactOnionRoute>, ChatError> {
+        match &self.storage {
+            Some(storage) => Ok(storage.contact_onion_routes()?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Record the first signed onion binding for an already imported contact.
+    /// A second binding is rejected: later changes must use explicit rotation.
+    pub fn record_contact_onion_binding(
+        &self,
+        peer: PeerId,
+        proof_text: &str,
+    ) -> Result<ContactOnionRoute, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let record = storage
+            .trusted_contact(&peer)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        if storage.contact_onion_route(&peer)?.is_some() {
+            return Err(ChatError::TrustedContact(
+                "contact already has routing state; use explicit rotation".to_owned(),
+            ));
+        }
+        let binding = decode_onion_binding_proof(proof_text)?;
+        let route = ContactOnionRoute::from_binding(
+            &binding,
+            record.pq_proof(),
+            &peer,
+            unix_time_seconds(),
+        )?;
+        storage.store_contact_onion_route(&route)?;
+        Ok(route)
+    }
+
+    /// Stage a signed successor route for one contact. Trust state and local
+    /// SAS verification time are untouched.
+    pub fn propose_contact_onion_rotation(
+        &self,
+        peer: PeerId,
+        proof_text: &str,
+    ) -> Result<ContactOnionRoute, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let record = storage
+            .trusted_contact(&peer)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        let mut route = storage
+            .contact_onion_route(&peer)?
+            .ok_or_else(|| ChatError::TrustedContact("contact has no routing state".to_owned()))?;
+        let proof = decode_onion_rotation_proof(proof_text)?;
+        route.propose_rotation(&proof, record.pq_proof(), unix_time_seconds())?;
+        storage.store_contact_onion_route(&route)?;
+        Ok(route)
+    }
+
+    /// Activate a staged successor route after revalidating its signed proof.
+    pub fn activate_contact_onion_rotation(
+        &self,
+        peer: PeerId,
+    ) -> Result<ContactOnionRoute, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let record = storage
+            .trusted_contact(&peer)?
+            .ok_or(ChatError::ContactNotVerified)?;
+        let mut route = storage
+            .contact_onion_route(&peer)?
+            .ok_or_else(|| ChatError::TrustedContact("contact has no routing state".to_owned()))?;
+        route.activate_proposed(record.pq_proof(), unix_time_seconds())?;
+        storage.store_contact_onion_route(&route)?;
+        Ok(route)
+    }
+
+    /// Cancel a staged contact route change without downgrading the accepted
+    /// route.
+    pub fn reject_contact_onion_rotation(
+        &self,
+        peer: PeerId,
+    ) -> Result<ContactOnionRoute, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut route = storage
+            .contact_onion_route(&peer)?
+            .ok_or_else(|| ChatError::TrustedContact("contact has no routing state".to_owned()))?;
+        route.reject_proposal()?;
+        storage.store_contact_onion_route(&route)?;
+        Ok(route)
+    }
+
+    /// Explicitly retire a contact route. No silent fallback is permitted.
+    pub fn retire_contact_onion_route(&self, peer: PeerId) -> Result<ContactOnionRoute, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut route = storage
+            .contact_onion_route(&peer)?
+            .ok_or_else(|| ChatError::TrustedContact("contact has no routing state".to_owned()))?;
+        route.retire_active()?;
+        storage.store_contact_onion_route(&route)?;
+        Ok(route)
+    }
+
+    fn local_onion_rotation_or_initial(&self, now: u64) -> Result<LocalOnionRotation, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        if let Some(rotation) = storage.local_onion_rotation()? {
+            return Ok(rotation);
+        }
+        let hsid = self.network.tor_status().local_hsid.ok_or_else(|| {
+            ChatError::TrustedContact(
+                "managed Tor has not reported a local onion identity; no route is assumed"
+                    .to_owned(),
+            )
+        })?;
+        LocalOnionRotation::new(hsid, now).map_err(ChatError::Identity)
+    }
+
+    /// Snapshot of explicit local rotation state, if one has been recorded.
+    pub fn local_onion_rotation(&self) -> Result<Option<LocalOnionRotation>, ChatError> {
+        match &self.storage {
+            Some(storage) => Ok(storage.local_onion_rotation()?),
+            None => Ok(None),
+        }
+    }
+
+    /// Sign an opt-in proposal to move from the recorded local onion identity
+    /// to the supplied validated `.onion` address. This does not reconfigure
+    /// Arti, change `service_nickname`, create a keystore, or publish anything.
+    pub fn begin_local_onion_rotation(
+        &self,
+        next_onion_address: &str,
+    ) -> Result<String, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let next_hsid = hsid_from_onion_address(next_onion_address.trim())
+            .map_err(|_| ChatError::TrustedContact("invalid next onion address".to_owned()))?;
+        let now = unix_time_seconds();
+        let mut rotation = self.local_onion_rotation_or_initial(now)?;
+        let proof = rotation.propose(&self.identity, next_hsid, now)?;
+        storage.store_local_onion_rotation(&rotation)?;
+        encode_onion_rotation_proof(&proof).map_err(ChatError::Identity)
+    }
+
+    /// Activate a staged local successor in encrypted routing state only.
+    ///
+    /// This does **not** reconfigure the running Arti service, change
+    /// `ManagedTorConfig::service_nickname`, create or select a different
+    /// keystore, or publish a descriptor. The observed `TorStatus` remains the
+    /// authority for what Arti actually publishes. An operator must separately
+    /// provision the successor and restart with a configuration that selects it
+    /// before this state can describe a reachable route.
+    pub fn activate_local_onion_rotation(&self) -> Result<LocalOnionRotation, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut rotation = self.local_onion_rotation_or_initial(unix_time_seconds())?;
+        rotation.activate(
+            &self.identity.peer_id(),
+            &self.identity.pq_proof_bytes(),
+            unix_time_seconds(),
+        )?;
+        storage.store_local_onion_rotation(&rotation)?;
+        Ok(rotation)
+    }
+
+    /// Cancel a staged local successor; the published route is unchanged.
+    pub fn cancel_local_onion_rotation(&self) -> Result<LocalOnionRotation, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut rotation = self.local_onion_rotation_or_initial(unix_time_seconds())?;
+        rotation.reject_proposal(unix_time_seconds())?;
+        storage.store_local_onion_rotation(&rotation)?;
+        Ok(rotation)
+    }
+
+    /// Explicitly retire the previous local onion identity. No automatic
+    /// fallback is retained.
+    pub fn retire_local_onion_rotation(&self) -> Result<LocalOnionRotation, ChatError> {
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        let mut rotation = self.local_onion_rotation_or_initial(unix_time_seconds())?;
+        rotation.retire(unix_time_seconds())?;
+        storage.store_local_onion_rotation(&rotation)?;
+        Ok(rotation)
+    }
+
+    /// Create a fresh signed onion binding proof for the onion identity Arti
+    /// actually reports. This ignores staged or activated routing state, so a
+    /// state-only activation can never invent a published address. The proof is
+    /// routing data only and never changes trust.
+    pub fn local_onion_binding_proof(&self) -> Result<String, ChatError> {
+        let hsid = self.network.tor_status().local_hsid.ok_or_else(|| {
+            ChatError::TrustedContact(
+                "managed Tor has not reported a local onion identity; no route is assumed"
+                    .to_owned(),
+            )
+        })?;
+        let binding = self
+            .identity
+            .sign_onion_binding(hsid, unix_time_seconds())?;
+        encode_onion_binding_proof(&binding).map_err(ChatError::Identity)
     }
 
     /// Create a fresh signed offer for an already imported contact. The text is
@@ -10378,6 +10614,89 @@ mod tests {
         assert!(
             matches!(error, ChatError::MlsRestore(_)),
             "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn contact_onion_rotation_updates_only_routing_state() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let local = Identity::generate().expect("local identity");
+        let vault = Vault::open(directory.path()).expect("vault");
+        let session = vault
+            .create("rotation", "rotation-password", &local)
+            .expect("vault session");
+        let mut controller =
+            MessengerController::start_with_control_log(&local, NetworkConfig::direct(), session)
+                .expect("controller");
+        let contact = Identity::generate().expect("contact identity");
+        let uri = p2p_identity::ContactPayload::new(
+            contact.peer_id(),
+            contact.public_key().clone(),
+            None,
+        )
+        .expect("contact payload")
+        .encode();
+        controller.import_contact_uri(&uri).expect("import contact");
+
+        let now = unix_time_seconds();
+        let offer = controller
+            .begin_contact_verification(contact.peer_id())
+            .expect("verification offer");
+        let parsed_offer = p2p_identity::decode_verification_offer(&offer).expect("decode offer");
+        let response = p2p_identity::accept_verification_offer(&contact, &parsed_offer, now)
+            .expect("contact response");
+        let response_text =
+            p2p_identity::encode_verification_response(&response).expect("encode response");
+        let sas = controller
+            .contact_verification_sas(&offer, &response_text)
+            .expect("SAS");
+        controller
+            .complete_contact_verification(&response_text, &sas)
+            .expect("complete verification");
+        let trusted_before = controller
+            .trusted_contact(contact.peer_id())
+            .expect("trusted contact")
+            .expect("record exists");
+
+        let binding = contact
+            .sign_onion_binding([7u8; 32], now)
+            .expect("binding proof");
+        let binding_text =
+            p2p_identity::encode_onion_binding_proof(&binding).expect("encode binding");
+        let route = controller
+            .record_contact_onion_binding(contact.peer_id(), &binding_text)
+            .expect("record route");
+        assert_eq!(route.dial_hsid(), Some([7u8; 32]));
+
+        let proof = contact
+            .plan_onion_rotation([7u8; 32], [9u8; 32], 2, now)
+            .expect("rotation proof");
+        let proof_text =
+            p2p_identity::encode_onion_rotation_proof(&proof).expect("encode rotation");
+        let proposed = controller
+            .propose_contact_onion_rotation(contact.peer_id(), &proof_text)
+            .expect("propose rotation");
+        assert_eq!(proposed.state(), p2p_identity::OnionRouteState::Proposed);
+        assert_eq!(proposed.dial_hsid(), None);
+
+        let activated = controller
+            .activate_contact_onion_rotation(contact.peer_id())
+            .expect("activate rotation");
+        assert_eq!(activated.dial_hsid(), Some([9u8; 32]));
+        assert_eq!(activated.generation(), 2);
+        let retired = controller
+            .retire_contact_onion_route(contact.peer_id())
+            .expect("retire route");
+        assert_eq!(retired.dial_hsid(), None);
+
+        let trusted_after = controller
+            .trusted_contact(contact.peer_id())
+            .expect("trusted contact after route changes")
+            .expect("record still exists");
+        assert_eq!(trusted_after, trusted_before);
+        assert_eq!(
+            trusted_after.state(),
+            p2p_identity::ContactTrustState::Verified
         );
     }
 }

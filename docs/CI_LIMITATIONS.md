@@ -7,6 +7,12 @@ the current worktree; the workflow has not been executed from this checkout.
 ## Gates defined in the workflow
 
 - Diagnostic redaction: runs `scripts/check_diagnostics.py`.
+- Windows private ACL and reparse behavior: on `windows-2022`, lints the
+  `p2p-platform-acl` facade, verifies that private files and directories have a
+  protected DACL with exactly one current-user entry, and runs the storage tests
+  that reject Windows reparse points for vault directories and attachment
+  blobs. This is a workflow definition only; no Windows CI run is claimed for
+  the current worktree.
 - SBOM baselines: regenerates the committed root and fuzz SPDX documents from
   locked Cargo metadata, compares them with `sbom/root.spdx.json` and
   `sbom/fuzz.spdx.json`, and checks a second regeneration byte-for-byte.
@@ -42,6 +48,8 @@ trust/contact, or at-rest boundary target is missing or duplicated.
   real Tor behavior. GitHub-hosted runner kernel/user-namespace availability can
   make this job environment-sensitive; it is evidence, not a security property.
 - No visual GUI inspection, user/manual trial, or platform installer execution.
+  Windows ACL behavior is compiled and exercised only by the Windows job; the
+  Linux host cannot validate Windows DACLs or reparse points.
 - No long coverage-guided fuzz campaign, corpus minimization, crash triage, or
   coverage measurement. The workflow runs only short smoke campaigns.
 - No compiled-binary SBOM, vendored-source analysis, runtime dependency

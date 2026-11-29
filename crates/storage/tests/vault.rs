@@ -653,6 +653,58 @@ fn attachment_deletion_refuses_a_symlink_before_removing_the_record() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn vault_open_refuses_a_windows_reparse_directory() {
+    use std::os::windows::fs::symlink_dir;
+
+    let directory = tempfile::tempdir().expect("temp dir");
+    let target = directory.path().join("target");
+    fs::create_dir(&target).expect("target directory");
+    let link = directory.path().join("vault-link");
+    symlink_dir(&target, &link).expect("vault junction");
+
+    assert!(matches!(Vault::open(&link), Err(StorageError::UnsafePath)));
+    assert!(!target.join("profile.db").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn attachment_deletion_refuses_a_windows_reparse_blob() {
+    use std::os::windows::fs::symlink_file;
+
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let identity = Identity::generate().expect("identity");
+    let session = vault.create(USERNAME, PASSWORD, &identity).expect("create");
+    let id = session
+        .store_attachment(
+            ATTACHMENT_NAME,
+            ATTACHMENT_PAYLOAD,
+            attachment_hash(),
+            Some(ATTACHMENT_FORMAT),
+        )
+        .expect("store attachment");
+    let blob = vault
+        .directory()
+        .join("attachments")
+        .join(format!("{}.ct", hex(&id)));
+    fs::remove_file(&blob).expect("remove blob");
+    symlink_file(directory.path().join("elsewhere"), &blob).expect("blob symlink");
+
+    assert!(matches!(
+        session.delete_attachment(&id),
+        Err(StorageError::InvalidAttachment(_))
+    ));
+    assert_eq!(session.attachment_infos().expect("infos").len(), 1);
+    assert!(
+        fs::symlink_metadata(&blob)
+            .expect("blob metadata")
+            .file_type()
+            .is_symlink()
+    );
+}
+
 #[test]
 fn control_log_is_durable_and_idempotent_only_for_requests() {
     let directory = tempfile::tempdir().expect("temp dir");
@@ -1528,6 +1580,82 @@ fn trusted_contact_records_are_encrypted_bound_and_survive_restart() {
     );
     drop(session);
     drop(reopened);
+}
+
+#[test]
+fn onion_route_state_round_trips_through_the_encrypted_vault() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let local = Identity::generate().expect("local identity");
+    let contact = Identity::generate().expect("contact identity");
+    let now = p2p_identity::unix_time_seconds();
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let binding = contact
+        .sign_onion_binding([7u8; 32], now)
+        .expect("onion binding");
+    let mut route = p2p_identity::ContactOnionRoute::from_binding(
+        &binding,
+        &contact.pq_proof_bytes(),
+        &contact.peer_id(),
+        now,
+    )
+    .expect("contact route");
+    let rotation = contact
+        .plan_onion_rotation([7u8; 32], [9u8; 32], 2, now)
+        .expect("rotation proof");
+    route
+        .propose_rotation(&rotation, &contact.pq_proof_bytes(), now)
+        .expect("propose");
+    route
+        .activate_proposed(&contact.pq_proof_bytes(), now)
+        .expect("activate");
+
+    let mut local_rotation =
+        p2p_identity::LocalOnionRotation::new([7u8; 32], now).expect("local rotation");
+    local_rotation
+        .propose(&local, [9u8; 32], now)
+        .expect("local proposal");
+    local_rotation
+        .activate(&local.peer_id(), &local.pq_proof_bytes(), now)
+        .expect("local activation");
+    local_rotation.retire(now).expect("local retirement");
+
+    {
+        let session = vault
+            .create("route_user", "route_password", &local)
+            .expect("create vault");
+        session
+            .store_contact_onion_route(&route)
+            .expect("store route");
+        session
+            .store_local_onion_rotation(&local_rotation)
+            .expect("store local rotation");
+    }
+    let session = vault.unlock("route_password").expect("unlock");
+    let restored_route = session
+        .contact_onion_route(&contact.peer_id())
+        .expect("read route")
+        .expect("route exists");
+    assert_eq!(restored_route, route);
+    assert_eq!(restored_route.dial_hsid(), Some([9u8; 32]));
+    assert_eq!(restored_route.generation(), 2);
+    let restored_local = session
+        .local_onion_rotation()
+        .expect("read local rotation")
+        .expect("local rotation exists");
+    assert_eq!(restored_local, local_rotation);
+    assert_eq!(restored_local.dial_hsid(), None);
+    assert_eq!(
+        restored_local.state(),
+        p2p_identity::LocalOnionRotationState::Retired
+    );
+    assert_eq!(
+        session.contact_onion_routes().expect("read routes").len(),
+        1
+    );
+
+    let database = fs::read(directory.path().join("profile.db")).expect("database bytes");
+    assert!(!contains(&database, b"route_user"));
+    assert!(!contains(&database, b"route_password"));
 }
 
 #[test]

@@ -11,6 +11,7 @@ members = [
     "crates/security",
     "crates/network",
     "crates/storage",
+    "crates/platform-acl",
     "apps/desktop",
 ]
 
@@ -34,6 +35,7 @@ p2p-files = { path = "crates/files" }
 p2p-security = { path = "crates/security" }
 p2p-network = { path = "crates/network" }
 p2p-storage = { path = "crates/storage" }
+p2p-platform-acl = { path = "crates/platform-acl" }
 
 # Verified in docs/DEPENDENCIES.md. Feature gates are explicit so no browser,
 # image, or webview backend is pulled in by the identity layer.

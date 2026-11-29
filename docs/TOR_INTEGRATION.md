@@ -1,7 +1,7 @@
 # Embedded Arti managed Tor integration
 
 - Date: 2026-11-29
-- Worktree: uncommitted on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`.
+- Worktree: uncommitted on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`.
 - Authority: current source and locally executed gates. Earlier documents that
   call `ManagedTor` reserved, rejected, or unavailable describe historical trees
   and are superseded by this document.
@@ -86,8 +86,9 @@ monotonic and may move backwards; the GUI does not turn it into a trust claim.
   lowercase ASCII letters, digits, or `-`; it is the persistent keystore name.
 - `service_port: u16` — default `443`, non-zero.
 - `identity_lifecycle: OnionIdentityLifecycle` — default `Persistent`;
-  `Rotating` and `Ephemeral` fail closed because contact migration and
-  verification semantics are not implemented.
+  `Rotating` and `Ephemeral` still fail closed. Explicit, opt-in signed rotation
+  state exists in the controller/vault layer, but no scheduler, trust change, or
+  Arti publication path is enabled.
 - `expected_onion_address: Option<String>` — optional continuity pin. A
   malformed pin fails validation, and Arti's reported address must match before
   startup succeeds. The pin detects a replaced keystore; it does not rotate or
@@ -207,35 +208,27 @@ redacted formatting; private keystore material is never displayed or logged.
 
 ## Local and external evidence
 
-Executed on the final uncommitted tree:
+Current-tree evidence is recorded command-by-command in `SECURITY_TESTS.md`
+section 17. Earlier workstream results remain in sections 14–16. The current
+record includes:
 
-- `cargo fmt --all -- --check` and `git diff --check`: passed.
-- `cargo check --workspace --all-targets`: passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: passed.
-- `python3 scripts/check_diagnostics.py`: passed; 82 Rust source files checked.
-- `cargo test -p p2p-network --lib`: **88 passed, 0 failed, 1 ignored**.
-- `cargo test -p p2p-desktop --lib`: **24 passed, 0 failed**.
-- `cargo build -p p2p-network --example managed_tor_privacy_probe`: passed.
-- `python3 scripts/network_privacy_harness.py`: **6/6 cases PASS** in each of the
-  `dual`, `ipv4-only`, `ipv6-only`, and `interface-flap` profiles; the positive
-  detector self-test passed in every run. Evidence is under
-  `/tmp/opencode/network-privacy-evidence/`.
-- `cargo test --workspace`: **475 passed, 0 failed, 1 ignored** across 28
-  non-empty suite binaries, one empty `p2p_desktop` main binary, and 11 empty
-  doc-test targets. The single ignored test is the opt-in real-network case
-  named below. Full breakdown and claim boundary are in
-  `SECURITY_TESTS.md` section 15.
+- locked formatting, diff, workspace check/clippy, diagnostics, and GUI/native
+  feature gates;
+- focused network, desktop, identity, storage, and chat tests, including strict
+  HSID parsing, route-only rotation status, and scanner configuration status;
+- the isolated synthetic-network pcap/strace harness, with 6/6 cases and a
+  positive detector control in each profile;
+- an opt-in real Arti bootstrap/onion-publication test and a two-instance onion
+  reachability probe with syscall-level observation;
+- a final serialized `cargo test --locked --workspace -- --test-threads=1`;
+- deterministic regeneration of both root and fuzz SBOM baselines.
 
-The earlier SBOM baseline for this integration recorded 747 packages, 3065
-relationships, `Cargo.lock` SHA-256
-`832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8`, and a
-byte-identical second generation. It was not regenerated for this network
-privacy workstream.
-
-The ignored test
-`tor::runtime::tests::opt_in_real_arti_bootstrap_and_onion_publication` requires
-a real network and was **not run**. Normal `cargo test` skips it; it is not
-evidence in any passing count above.
+The opt-in real-network test
+`tor::runtime::tests::opt_in_real_arti_bootstrap_and_onion_publication` was run
+separately and passed, but remains ignored by the normal suite and is not part
+of any passing aggregate count. Real-Internet packet capture is still blocked
+by missing `CAP_NET_RAW`; synthetic-network pcap and syscall traces are not
+real-Internet evidence.
 
 ## Limits and non-claims
 
@@ -249,10 +242,11 @@ The external harness observes real worker behavior from outside the application
 with packet capture and syscall tracing. It proves that, in an isolated
 namespace with synthetic peer/DNS endpoints, the tested Managed Tor cases do not
 contact prohibited direct peer endpoints and that the detector can catch an
-intentional leak. It does **not** establish real Arti bootstrap, onion
-descriptor publication, two-instance onion reachability, real Internet
-DNS/IPv6 leak freedom, traffic-correlation resistance, or anonymity. Arti relay
-sockets are expected in the trace and are not direct peer connections.
+intentional leak. Separate opt-in local tests establish bootstrap, onion
+descriptor publication, and two-instance onion reachability. Neither result
+establishes real Internet DNS/IPv6 leak freedom, traffic-correlation resistance,
+or anonymity. Arti relay sockets are expected in the trace and are not direct
+peer connections.
 
 Real Tor has important limits that remain in scope for any deployment:
 
@@ -269,7 +263,7 @@ Real Tor has important limits that remain in scope for any deployment:
 
 The opt-in real Arti bootstrap/onion-publication test was executed locally and
 passed (`cargo test -p p2p-network --lib opt_in_real_arti -- --ignored`); see
-`SECURITY_TESTS.md` section 16. The two-instance onion reachability probe and
+`SECURITY_TESTS.md` section 17. The two-instance onion reachability probe and
 its syscall-level observation are recorded there as well. Real-network
 packet capture could not be performed locally because `tcpdump` requires
 `CAP_NET_RAW`, which is unavailable in this sandbox even inside a user
@@ -291,8 +285,14 @@ address, a route, IP hiding, traffic-analysis resistance, or real-world
 identity. Trust status rows and Tor-status rows have regression tests that
 reject route or anonymity claims.
 
-Future work remains design-only until separately authorized and reviewed:
-rotation and contact migration (`ADR-0018`), batching/jitter/padding/cover
-traffic (`ADR-0019`), and whole-vault rollback protection with an external
-anchor (`ADR-0020`). No rotation or traffic shaping is enabled by the current
-work.
+Opt-in signed routing-state rotation is implemented as described in
+`ADR-0018`, but it does not reconfigure Arti. Activating a successor records
+encrypted state only; Arti continues publishing the service selected by its
+configured `service_nickname` and keystore until an operator provisions a new
+service and restarts with a configuration that selects it. The GUI does not
+offer an Arti keystore/name change path. No automatic rotation, trust promotion,
+SAS re-verification, or anonymity claim is enabled.
+
+Batching/jitter/padding/cover traffic (`ADR-0019`) and whole-vault rollback
+protection with an external anchor (`ADR-0020`) remain design-only. No traffic
+shaping is enabled by the current work.

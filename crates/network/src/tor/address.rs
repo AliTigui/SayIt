@@ -117,10 +117,27 @@ pub(crate) fn local_onion_listen_address(
 }
 
 /// Raw 32-byte hidden-service identity from Arti's user-facing onion string.
-pub(crate) fn hsid_from_onion_address(onion_address: &str) -> Result<[u8; 32], NetworkError> {
+///
+/// This accepts only the canonical lowercase 56-character v3 form validated by
+/// Arti's `HsId` parser, including its checksum. It never resolves a name or
+/// creates a dial target; callers use the raw identity only in signed routing
+/// proofs.
+pub fn hsid_from_onion_address(onion_address: &str) -> Result<[u8; 32], NetworkError> {
     let base32 = onion_address
         .strip_suffix(".onion")
         .ok_or_else(|| NetworkError::InvalidConfig("invalid local onion address".to_owned()))?;
+    if base32.len() != 56
+        || !base32
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte))
+    {
+        return Err(NetworkError::InvalidConfig(
+            "invalid local onion address form".to_owned(),
+        ));
+    }
+    HsId::from_str(onion_address).map_err(|error| {
+        NetworkError::InvalidConfig(format!("invalid local onion address: {error}"))
+    })?;
     let decoded = BASE32_NOPAD
         .decode(base32.to_ascii_uppercase().as_bytes())
         .map_err(|error| {
@@ -182,5 +199,20 @@ mod tests {
         bad.replace_range(53..54, "X");
         let text = format!("/onion3/{bad}:443/p2p/{peer}");
         assert!(parse_onion_peer_address(&text).is_err());
+    }
+
+    #[test]
+    fn hsid_helper_accepts_only_canonical_valid_onion_strings() {
+        let (onion, _) = onion_peer();
+        let hsid = hsid_from_onion_address(&onion).expect("valid onion identity");
+        assert_eq!(hsid.len(), 32);
+        assert!(hsid.iter().any(|byte| *byte != 0));
+
+        let mut bad_checksum = onion.clone();
+        bad_checksum.replace_range(53..54, "X");
+        assert!(hsid_from_onion_address(&bad_checksum).is_err());
+        assert!(hsid_from_onion_address(&onion.to_ascii_uppercase()).is_err());
+        assert!(hsid_from_onion_address("example.onion").is_err());
+        assert!(hsid_from_onion_address(&format!("{onion}.extra")).is_err());
     }
 }

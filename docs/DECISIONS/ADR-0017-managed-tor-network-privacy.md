@@ -63,7 +63,7 @@ diagnostics could expose raw values.
   two-instance reachability, DNS/IPv6 leak freedom on the real Internet,
   traffic-correlation resistance, or anonymity.
 - The opt-in real Arti bootstrap/onion-publication test passed locally. The
-  two-instance reachability probe is recorded in `SECURITY_TESTS.md` section 16;
+  two-instance reachability probe is recorded in `SECURITY_TESTS.md` section 17;
   local observation is syscall-level because real packet capture needs
   `CAP_NET_RAW`, which this sandbox does not grant on host-owned interfaces.
 - Arti relay sockets remain expected and are outside the direct-peer detector.

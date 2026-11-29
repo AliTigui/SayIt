@@ -25,7 +25,8 @@ use p2p_crypto::{
     derive_kek, encrypt_bytes, fresh_salt, unwrap_key, wrap_key,
 };
 use p2p_identity::{
-    Identity, IdentityError, MAX_TRUSTED_CONTACT_RECORD_BYTES, TrustedContactRecord,
+    ContactOnionRoute, Identity, IdentityError, LocalOnionRotation, MAX_CONTACT_ONION_ROUTE_BYTES,
+    MAX_LOCAL_ONION_ROTATION_BYTES, MAX_TRUSTED_CONTACT_RECORD_BYTES, TrustedContactRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -52,6 +53,9 @@ const MESSAGE_ID_INDEX: &[u8] = b"p2p-messenger/message-id/v1";
 const CONVERSATION_INDEX: &[u8] = b"p2p-messenger/conversation-id/v1";
 const TRUSTED_CONTACT_INDEX: &[u8] = b"p2p-messenger/trusted-contact-id/v1";
 const TRUSTED_CONTACT_AAD: &[u8] = b"p2p-messenger/trusted-contact/v1";
+const ONION_ROUTE_INDEX: &[u8] = b"p2p-messenger/onion-route-id/v1";
+const ONION_ROUTE_AAD: &[u8] = b"p2p-messenger/onion-route/v1";
+const LOCAL_ONION_ROTATION_AAD: &[u8] = b"p2p-messenger/local-onion-rotation/v1";
 /// Bounded number of locally stored contact records. This prevents a hostile
 /// import loop from filling the vault with encrypted public proofs.
 pub const MAX_TRUSTED_CONTACTS: usize = 256;
@@ -572,6 +576,210 @@ impl Session {
         Ok(records)
     }
 
+    fn contact_route_blind_index(&self, peer: &PeerId) -> Vec<u8> {
+        let mut input = ONION_ROUTE_INDEX.to_vec();
+        input.extend_from_slice(&peer.to_bytes());
+        self.subkeys.blind_index(&input).to_vec()
+    }
+
+    fn contact_route_aad(&self) -> Vec<u8> {
+        tagged_aad(ONION_ROUTE_AAD, &self.profile_id)
+    }
+
+    /// Persist encrypted routing state for one contact. This method never
+    /// reads, writes, or changes a trusted-contact record.
+    pub fn store_contact_onion_route(&self, route: &ContactOnionRoute) -> Result<(), StorageError> {
+        let bytes = route
+            .to_bytes()
+            .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
+        if bytes.len() > MAX_CONTACT_ONION_ROUTE_BYTES {
+            return Err(StorageError::TrustedContactIntegrity(
+                "contact route exceeds storage bound".to_owned(),
+            ));
+        }
+        let blind_index = self.contact_route_blind_index(&route.peer());
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contact_onion_routes WHERE blind_index = ?1)",
+            params![blind_index],
+            |row| row.get::<_, i64>(0).map(|value| value != 0),
+        )?;
+        if !exists {
+            let count: i64 =
+                self.conn
+                    .query_row("SELECT COUNT(*) FROM contact_onion_routes", [], |row| {
+                        row.get(0)
+                    })?;
+            if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_TRUSTED_CONTACTS {
+                return Err(StorageError::TrustedContactFull);
+            }
+        }
+        let ciphertext = encrypt_bytes(
+            &self.subkeys.derive(Purpose::Db),
+            &bytes,
+            &self.contact_route_aad(),
+        )?;
+        self.conn.execute(
+            "INSERT INTO contact_onion_routes
+                (blind_index, ciphertext, state, generation, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(blind_index) DO UPDATE SET
+                ciphertext = excluded.ciphertext,
+                state = excluded.state,
+                generation = excluded.generation,
+                updated_at = excluded.updated_at",
+            params![
+                blind_index,
+                ciphertext,
+                route.state() as u8,
+                route.generation().min(i64::MAX as u64) as i64,
+                now_seconds()?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Read encrypted routing state for one contact. Damaged or relocated
+    /// records fail closed; no route is inferred from connection events.
+    pub fn contact_onion_route(
+        &self,
+        peer: &PeerId,
+    ) -> Result<Option<ContactOnionRoute>, StorageError> {
+        let blind_index = self.contact_route_blind_index(peer);
+        let row: Option<(Vec<u8>, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT ciphertext, state, generation FROM contact_onion_routes
+                 WHERE blind_index = ?1",
+                params![blind_index],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((ciphertext, state, generation)) = row else {
+            return Ok(None);
+        };
+        let plaintext = decrypt_bytes(
+            &self.subkeys.derive(Purpose::Db),
+            &ciphertext,
+            &self.contact_route_aad(),
+        )?;
+        let route = ContactOnionRoute::from_bytes(&plaintext)
+            .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
+        if route.peer() != *peer
+            || i64::from(route.state() as u8) != state
+            || route.generation().min(i64::MAX as u64) as i64 != generation
+        {
+            return Err(StorageError::TrustedContactIntegrity(
+                "contact route is bound to another peer, state, or generation".to_owned(),
+            ));
+        }
+        Ok(Some(route))
+    }
+
+    /// Read all encrypted contact routes, in last-update order.
+    pub fn contact_onion_routes(&self) -> Result<Vec<ContactOnionRoute>, StorageError> {
+        let mut statement = self.conn.prepare(
+            "SELECT blind_index, ciphertext, state, generation FROM contact_onion_routes
+             ORDER BY updated_at, blind_index",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut routes = Vec::new();
+        for row in rows {
+            let (blind_index, ciphertext, state, generation) = row?;
+            let plaintext = decrypt_bytes(
+                &self.subkeys.derive(Purpose::Db),
+                &ciphertext,
+                &self.contact_route_aad(),
+            )?;
+            let route = ContactOnionRoute::from_bytes(&plaintext)
+                .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
+            let expected_index = self.contact_route_blind_index(&route.peer());
+            if blind_index != expected_index
+                || i64::from(route.state() as u8) != state
+                || route.generation().min(i64::MAX as u64) as i64 != generation
+            {
+                return Err(StorageError::TrustedContactIntegrity(
+                    "contact route is bound to another blind index, state, or generation"
+                        .to_owned(),
+                ));
+            }
+            routes.push(route);
+        }
+        Ok(routes)
+    }
+
+    /// Persist the single explicit local rotation state.
+    pub fn store_local_onion_rotation(
+        &self,
+        rotation: &LocalOnionRotation,
+    ) -> Result<(), StorageError> {
+        let bytes = rotation
+            .to_bytes()
+            .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
+        if bytes.len() > MAX_LOCAL_ONION_ROTATION_BYTES {
+            return Err(StorageError::TrustedContactIntegrity(
+                "local onion rotation exceeds storage bound".to_owned(),
+            ));
+        }
+        let ciphertext = encrypt_bytes(
+            &self.subkeys.derive(Purpose::Db),
+            &bytes,
+            &tagged_aad(LOCAL_ONION_ROTATION_AAD, &self.profile_id),
+        )?;
+        self.conn.execute(
+            "INSERT INTO local_onion_rotation (id, ciphertext, state, generation, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                ciphertext = excluded.ciphertext,
+                state = excluded.state,
+                generation = excluded.generation,
+                updated_at = excluded.updated_at",
+            params![
+                ciphertext,
+                rotation.state() as u8,
+                rotation.generation().min(i64::MAX as u64) as i64,
+                now_seconds()?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Read the single explicit local rotation state, if one was recorded.
+    pub fn local_onion_rotation(&self) -> Result<Option<LocalOnionRotation>, StorageError> {
+        let row: Option<(Vec<u8>, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT ciphertext, state, generation FROM local_onion_rotation WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((ciphertext, state, generation)) = row else {
+            return Ok(None);
+        };
+        let plaintext = decrypt_bytes(
+            &self.subkeys.derive(Purpose::Db),
+            &ciphertext,
+            &tagged_aad(LOCAL_ONION_ROTATION_AAD, &self.profile_id),
+        )?;
+        let rotation = LocalOnionRotation::from_bytes(&plaintext)
+            .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
+        if i64::from(rotation.state() as u8) != state
+            || rotation.generation().min(i64::MAX as u64) as i64 != generation
+        {
+            return Err(StorageError::TrustedContactIntegrity(
+                "local onion rotation is bound to another state or generation".to_owned(),
+            ));
+        }
+        Ok(Some(rotation))
+    }
+
     /// Persist one opaque message envelope. The caller supplies only bytes it
     /// has already authenticated at the application layer; this method stores
     /// them as XChaCha20-Poly1305 ciphertext with blind indexes for lookup.
@@ -955,8 +1163,30 @@ CREATE TABLE trusted_contacts (
 );
 ";
 
+/// Encrypted per-contact onion routing state. It is deliberately separate
+/// from trusted-contact records: a route update must never touch trust state
+/// or SAS verification time. The state and generation columns are local
+/// indexes only; authoritative values live in the authenticated ciphertext.
+const SCHEMA_V8: &str = "
+CREATE TABLE contact_onion_routes (
+    blind_index BLOB PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    state INTEGER NOT NULL CHECK (state BETWEEN 0 AND 2),
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE local_onion_rotation (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    ciphertext BLOB NOT NULL,
+    state INTEGER NOT NULL CHECK (state BETWEEN 0 AND 3),
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    updated_at INTEGER NOT NULL
+);
+";
+
 const MIGRATIONS: &[&str] = &[
-    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+    SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
 ];
 
 fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
@@ -1045,16 +1275,8 @@ fn reject_database_symlinks(path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn restrict_directory(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn restrict_directory(_path: &Path) -> io::Result<()> {
-    // Windows ACL hardening is tracked for the cross-platform security pass.
-    Ok(())
+    p2p_platform_acl::restrict_private_directory(path)
 }
 
 /// Restrict the database and any SQLite WAL/SHM sidecars created by an open.
@@ -1097,15 +1319,8 @@ fn create_sidecar(path: &Path) -> io::Result<()> {
         .map(|_| ())
 }
 
-#[cfg(unix)]
 fn restrict_file(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn restrict_file(_path: &Path) -> io::Result<()> {
-    Ok(())
+    p2p_platform_acl::restrict_private_file(path)
 }
 
 #[cfg(test)]

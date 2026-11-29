@@ -1,7 +1,7 @@
 {
   "SPDXID": "SPDXRef-DOCUMENT",
   "creationInfo": {
-    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: da4f07caad187ec5d777e07e61bbf605236b19098572608e781d219bc52edf2d. Creation time is fixed for reproducibility.",
+    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: 4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378. Creation time is fixed for reproducibility.",
     "created": "1970-01-01T00:00:00Z",
     "creators": [
       "Organization: p2p-messenger",
@@ -19,10 +19,11 @@
     "SPDXRef-Package-p2p-identity-0.1.0-bb72b24dcd",
     "SPDXRef-Package-p2p-messaging-0.1.0-686376bc45",
     "SPDXRef-Package-p2p-network-0.1.0-43ad6cab15",
+    "SPDXRef-Package-p2p-platform-acl-0.1.0-57ba8b6713",
     "SPDXRef-Package-p2p-security-0.1.0-3a027c8667",
     "SPDXRef-Package-p2p-storage-0.1.0-cb0858d911"
   ],
-  "documentNamespace": "urn:spdx:p2p-messenger:root:da4f07caad187ec5d777e07e61bbf605236b19098572608e781d219bc52edf2d",
+  "documentNamespace": "urn:spdx:p2p-messenger:root:4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378",
   "name": "root",
   "packages": [
     {
@@ -10426,6 +10427,31 @@
       "versionInfo": "0.1.0"
     },
     {
+      "SPDXID": "SPDXRef-Package-p2p-platform-acl-0.1.0-57ba8b6713",
+      "comment": "path:crates/platform-acl/Cargo.toml#p2p-platform-acl@0.1.0",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:cargo/p2p-platform-acl@0.1.0?manifest_path=crates/platform-acl/Cargo.toml",
+          "referenceType": "purl"
+        },
+        {
+          "referenceCategory": "OTHER",
+          "referenceLocator": "crates/platform-acl/Cargo.toml",
+          "referenceType": "cargo-manifest"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "name": "p2p-platform-acl",
+      "sourceInfo": "Cargo metadata and Cargo.lock; source files were not analyzed",
+      "supplier": "NOASSERTION",
+      "versionInfo": "0.1.0"
+    },
+    {
       "SPDXID": "SPDXRef-Package-p2p-security-0.1.0-3a027c8667",
       "comment": "path:crates/security/Cargo.toml#p2p-security@0.1.0",
       "copyrightText": "NOASSERTION",
@@ -18773,6 +18799,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT"
     },
     {
+      "relatedSpdxElement": "SPDXRef-Package-p2p-platform-acl-0.1.0-57ba8b6713",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    },
+    {
       "relatedSpdxElement": "SPDXRef-Package-p2p-security-0.1.0-3a027c8667",
       "relationshipType": "DESCRIBES",
       "spdxElementId": "SPDXRef-DOCUMENT"
@@ -26493,6 +26524,16 @@
       "spdxElementId": "SPDXRef-Package-p2p-network-0.1.0-43ad6cab15"
     },
     {
+      "relatedSpdxElement": "SPDXRef-Package-tempfile-3.27.0-4ab3be4023",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-p2p-platform-acl-0.1.0-57ba8b6713"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-windows-sys-0.61.2-53d65ab0df",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-p2p-platform-acl-0.1.0-57ba8b6713"
+    },
+    {
       "relatedSpdxElement": "SPDXRef-Package-thiserror-2.0.21-eea24b16e9",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-p2p-security-0.1.0-3a027c8667"
@@ -26539,6 +26580,11 @@
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-p2p-identity-0.1.0-bb72b24dcd",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-p2p-storage-0.1.0-cb0858d911"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-p2p-platform-acl-0.1.0-57ba8b6713",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-p2p-storage-0.1.0-cb0858d911"
     },

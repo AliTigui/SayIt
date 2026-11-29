@@ -163,8 +163,13 @@ impl Session {
         let meta = decode_meta(&meta_bytes)?;
 
         let blob_path = self.attachment_blob_path(id);
-        reject_symlink(&blob_path)?;
         let blob_meta = fs::symlink_metadata(&blob_path)?;
+        if blob_meta.file_type().is_symlink() {
+            return Err(StorageError::InvalidAttachment(
+                "attachment blob is not a regular file".to_owned(),
+            ));
+        }
+        reject_symlink(&blob_path)?;
         if !blob_meta.is_file() {
             return Err(StorageError::InvalidAttachment(
                 "attachment blob is not a regular file".to_owned(),
@@ -198,6 +203,16 @@ impl Session {
         // Check the blob before deleting the record so an unsafe path fails
         // closed without orphaning a live database entry. Filesystem deletion
         // is not secure erasure on SSD/CoW storage.
+        match fs::symlink_metadata(&blob_path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(StorageError::InvalidAttachment(
+                    "attachment blob is a symlink".to_owned(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         reject_symlink(&blob_path)?;
         let deleted = self.conn.execute(
             "DELETE FROM attachments WHERE attachment_bi = ?1",
@@ -389,6 +404,11 @@ fn write_new_restricted(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    // Windows has no `OpenOptionsExt::mode`. The parent vault directory carries
+    // an inheritable current-user-only ACE, and this immediate re-ACL closes
+    // the window before ciphertext is written.
+    #[cfg(windows)]
+    super::restrict_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())

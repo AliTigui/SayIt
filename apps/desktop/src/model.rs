@@ -5,9 +5,11 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 
 use p2p_chat::{
-    ChannelGroupStatus, ContactTrustPolicy, ConversationInfo, TrustedContactRecord, parse_address,
+    ChannelGroupStatus, ContactTrustPolicy, ConversationInfo, SecurityConfig, TrustedContactRecord,
+    parse_address,
 };
 use p2p_core::AppInfo;
+use p2p_identity::{ContactOnionRoute, LocalOnionRotation};
 use p2p_network::{
     DialPolicy, NetworkConfig, NetworkPrivacyStatus, RelayMode, TorStatus, TransportPrivacyMode,
 };
@@ -328,12 +330,26 @@ fn channel_group_access(status: ChannelGroupStatus) -> String {
 }
 
 /// Statuses are observations, not aspirations. Vault state, connection state,
-/// and file integrity come from real workers and verified frames; independent
-/// malware scanning remains unavailable.
+/// and file integrity come from real workers and verified frames. With no
+/// controller attached this keeps the fail-closed default: no scanner and an
+/// empty release allowlist.
 pub fn security_rows(
     state: &VaultState,
     network: Option<&NetworkInfo>,
     group: Option<&ConversationInfo>,
+) -> Vec<StatusRow> {
+    security_rows_with_scanner(state, network, group, None)
+}
+
+/// Same status view with the controller's actual scanner configuration. A
+/// configured adapter is never described as clean or safe; only a per-transfer
+/// result from `SecurityConfig::scan` can change that, and release still needs
+/// a non-empty explicit allowlist.
+pub fn security_rows_with_scanner(
+    state: &VaultState,
+    network: Option<&NetworkInfo>,
+    group: Option<&ConversationInfo>,
+    security: Option<&SecurityConfig>,
 ) -> Vec<StatusRow> {
     let (vault, identity, fingerprint, key_protection) = match state {
         VaultState::Missing => (
@@ -494,6 +510,20 @@ pub fn security_rows(
         ),
     };
 
+    let scanner_status = match security.and_then(SecurityConfig::scanner) {
+        None => "No scanner configured".to_owned(),
+        Some(_) => {
+            "Scanner adapter configured; status is per transfer and no result is assumed".to_owned()
+        }
+    };
+    let release_status = match security.map(SecurityConfig::release_policy) {
+        Some(policy) if !policy.allowed_extensions.is_empty() => format!(
+            "{} explicitly allowed extension(s); each release still requires an explicit no-threat independent scanner result and structural validation",
+            policy.allowed_extensions.len()
+        ),
+        _ => "Release allowlist empty (all releases denied)".to_owned(),
+    };
+
     let tor_status = network.and_then(|info| info.tor.as_ref());
     let anonymity = if privacy.transport_mode.is_managed_tor() {
         match tor_status {
@@ -579,7 +609,11 @@ pub fn security_rows(
         },
         StatusRow {
             label: "File scanner",
-            value: "No scanner configured".to_owned(),
+            value: scanner_status,
+        },
+        StatusRow {
+            label: "Release allowlist",
+            value: release_status,
         },
         StatusRow {
             label: "File format validation",
@@ -728,6 +762,59 @@ pub fn contact_trust_rows(
     rows
 }
 
+/// Route-only status rows. These never appear in the contact trust panel and
+/// deliberately say that the configured route is not an anonymity proof.
+pub fn onion_rotation_rows(
+    local: Option<&LocalOnionRotation>,
+    routes: &[ContactOnionRoute],
+) -> Vec<StatusRow> {
+    let mut rows = vec![StatusRow {
+        label: "Local onion rotation",
+        value: match local {
+            Some(rotation) => format!(
+                "{} · generation {} · updated at {} · configured route; anonymity not verified",
+                rotation.state().description(),
+                rotation.generation(),
+                rotation.updated_at()
+            ),
+            None => "No explicit rotation recorded; persistent identity may be linkable".to_owned(),
+        },
+    }];
+    if let Some(rotation) = local
+        && let Some(generation) = rotation.proposed_generation()
+    {
+        rows.push(StatusRow {
+            label: "Local successor",
+            value: format!(
+                "generation {generation} signed but not published; no automatic activation"
+            ),
+        });
+    }
+    if routes.is_empty() {
+        rows.push(StatusRow {
+            label: "Contact route",
+            value: "No signed contact route recorded".to_owned(),
+        });
+        return rows;
+    }
+    for route in routes {
+        let suffix = match route.proposed_generation() {
+            Some(generation) => format!(" · successor generation {generation} staged"),
+            None => String::new(),
+        };
+        rows.push(StatusRow {
+            label: "Contact route",
+            value: format!(
+                "{} · {} · generation {}{suffix} · configured route; anonymity not verified",
+                truncate(&route.peer().to_string(), 14),
+                route.state().description(),
+                route.generation()
+            ),
+        });
+    }
+    rows
+}
+
 fn truncate(value: &str, max_chars: usize) -> &str {
     match value.char_indices().nth(max_chars) {
         Some((byte_index, _)) => &value[..byte_index],
@@ -793,7 +880,7 @@ mod tests {
         let network = network_info(1);
         let rows = security_rows(&VaultState::Unlocked(info.clone()), Some(&network), None);
 
-        assert_eq!(rows.len(), 30);
+        assert_eq!(rows.len(), 31);
         assert!(
             rows.iter()
                 .any(|row| row.label == "Fingerprint" && row.value == info.fingerprint)
@@ -852,6 +939,7 @@ mod tests {
                     | "Channel policy"
                     | "Channel access"
                     | "File scanner"
+                    | "Release allowlist"
                     | "File format validation"
                     | "Attachment storage"
                     | "Quarantine deletion"
@@ -870,6 +958,67 @@ mod tests {
             assert!(!value.contains("verified"));
             assert!(!value.contains("clean"));
         }
+    }
+
+    #[derive(Debug)]
+    struct StubScanner;
+
+    impl p2p_chat::FileScanner for StubScanner {
+        fn scan(&self, _request: &p2p_chat::ScanRequest<'_>) -> p2p_chat::ScanResult {
+            p2p_chat::ScanResult::Unavailable
+        }
+    }
+
+    #[test]
+    fn scanner_rows_reflect_configuration_without_implying_a_clean_result() {
+        let default_rows = security_rows_with_scanner(
+            &VaultState::Unlocked(unlocked_info()),
+            None,
+            None,
+            Some(&SecurityConfig::default()),
+        );
+        let scanner = default_rows
+            .iter()
+            .find(|row| row.label == "File scanner")
+            .expect("scanner row");
+        assert_eq!(scanner.value, "No scanner configured");
+        let allowlist = default_rows
+            .iter()
+            .find(|row| row.label == "Release allowlist")
+            .expect("allowlist row");
+        assert_eq!(
+            allowlist.value,
+            "Release allowlist empty (all releases denied)"
+        );
+
+        let configured = SecurityConfig::new(
+            Some(std::sync::Arc::new(StubScanner)),
+            p2p_chat::ReleasePolicy::new(1024, vec!["txt".to_owned()]),
+        );
+        let rows = security_rows_with_scanner(
+            &VaultState::Unlocked(unlocked_info()),
+            None,
+            None,
+            Some(&configured),
+        );
+        let scanner = rows
+            .iter()
+            .find(|row| row.label == "File scanner")
+            .expect("scanner row");
+        assert!(scanner.value.contains("adapter configured"));
+        assert!(scanner.value.contains("no result is assumed"));
+        let allowlist = rows
+            .iter()
+            .find(|row| row.label == "Release allowlist")
+            .expect("allowlist row");
+        assert!(allowlist.value.contains("1 explicitly allowed extension"));
+        let joined = rows
+            .iter()
+            .map(|row| row.value.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!joined.contains("malware-free"));
+        assert!(!joined.contains("safe"));
     }
 
     #[test]
@@ -895,7 +1044,7 @@ mod tests {
             active_channel: Some([9u8; 16]),
         };
         let rows = security_rows(&VaultState::Unlocked(unlocked_info()), None, Some(&group));
-        assert_eq!(rows.len(), 30);
+        assert_eq!(rows.len(), 31);
         let control = rows
             .iter()
             .find(|row| row.label == "Group control")
@@ -1444,7 +1593,7 @@ mod tests {
             ..NetworkPrivacyStatus::default()
         };
         let rows = security_rows(&VaultState::Unlocked(unlocked_info()), Some(&network), None);
-        assert_eq!(rows.len(), 30);
+        assert_eq!(rows.len(), 31);
         let value = |label: &'static str| {
             rows.iter()
                 .find(|row| row.label == label)
@@ -1501,7 +1650,7 @@ mod tests {
             local_hsid: None,
         });
         let rows = security_rows(&VaultState::Unlocked(unlocked_info()), Some(&network), None);
-        assert_eq!(rows.len(), 33);
+        assert_eq!(rows.len(), 34);
         let value = |label: &'static str| {
             rows.iter()
                 .find(|row| row.label == label)
@@ -1643,5 +1792,34 @@ mod tests {
             details.contains("Wire bytes carry no transferable long-term-key authorship proof")
         );
         assert!(details.contains("configured SOCKS5 proxy is policy only"));
+    }
+
+    #[test]
+    fn onion_rotation_rows_separate_route_state_from_trust() {
+        let contact = Identity::generate().expect("contact identity");
+        let now = p2p_identity::unix_time_seconds();
+        let local = p2p_identity::LocalOnionRotation::new([7u8; 32], now).expect("local rotation");
+        let binding = contact
+            .sign_onion_binding([7u8; 32], now)
+            .expect("binding proof");
+        let route = p2p_identity::ContactOnionRoute::from_binding(
+            &binding,
+            &contact.pq_proof_bytes(),
+            &contact.peer_id(),
+            now,
+        )
+        .expect("contact route");
+        let rows = onion_rotation_rows(Some(&local), &[route]);
+        let values = rows
+            .iter()
+            .map(|row| row.value.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(values.contains("configured route; anonymity not verified"));
+        assert!(values.contains("generation 1"));
+        assert!(!values.contains("SAS"));
+        assert!(!values.contains("verified contact"));
+        assert!(!values.contains("Tor verified"));
+        assert!(!values.contains("malware"));
     }
 }

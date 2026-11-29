@@ -68,7 +68,7 @@ use pq_transport::PqNoiseConfig;
 pub use pq_transport::PqTransportConfig;
 pub use tor::{
     ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle, TorBridgeMode, TorEvent,
-    TorStatus,
+    TorStatus, hsid_from_onion_address,
 };
 
 pub use privacy::{

@@ -1,6 +1,6 @@
 # Dependency Validation Record
 
-> **Current worktree note (2026-11-29):** The current uncommitted work is based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0` and adds a pinned upstream Arti `0.48.0` dependency set for embedded managed Tor; see the Arti section below. Library `NetworkConfig::default()` remains fail-closed `ExternalSocks5`, fresh GUI installs select `ManagedTor`, production frames use v4 (`P2P4`), and at-rest KDF defaults are 96 MiB/t=4/p=1. No custom cryptographic primitive or onion-routing protocol was added. Historical package counts and lockfile hashes below are not current evidence; the current root SBOM has 747 packages and 3065 relationships.
+> **Current worktree note (2026-11-29):** The current uncommitted work is based on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31` and adds a pinned upstream Arti `0.48.0` dependency set for embedded managed Tor; see the Arti section below. Library `NetworkConfig::default()` remains fail-closed `ExternalSocks5`, fresh GUI installs select `ManagedTor`, production frames use v4 (`P2P4`), and at-rest KDF defaults are 96 MiB/t=4/p=1. No custom cryptographic primitive or onion-routing protocol was added. A private-path ACL facade crate was added for Unix mode bits and Windows DACL hardening; its Windows behavior is not verified locally. Historical package counts and lockfile hashes below are not current evidence; the current root SBOM has 749 packages and 3093 relationships.
 
 ## Pinned Arti managed Tor dependency decision (2026-11-29)
 
@@ -17,13 +17,16 @@ Managed Tor uses official upstream APIs only. The workspace pins:
 
 Arti 0.48.0 declares MSRV 1.92; the workspace declares `rust-version = "1.95"`
 and was built locally with Cargo/rustc 1.97.1. Source-first API findings are
-recorded in `docs/TOR_INTEGRATION.md`. The dependency addition changes the root
-SBOM: 747 packages, 3065 relationships, `Cargo.lock` SHA-256
-`832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8`, and
+recorded in `docs/TOR_INTEGRATION.md`. The current locked graph, including the later private-path ACL facade, has a
+root SBOM of 749 packages and 3093 relationships, `Cargo.lock` SHA-256
+`4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378`, and
 `sbom/root.spdx.json` SHA-256
-`db019455c65682957125c4f8f98ff3d74b74211398982a275f24333bd90af18a`; a second
-generation was byte-identical. The fuzz baseline was not regenerated for this
-workstream, and no current advisory/deny run is claimed here.
+`37f3d7462bea7875775ecadd39a19e0ce76d98628de841a692afe4908548a2db`. The fuzz
+graph has 751 packages and 3069 relationships, `fuzz/Cargo.lock` SHA-256
+`1b30387460af9390632e3e83bc15e99fd9bc9f144d8b0aa0be210b0376537cd0`, and
+`sbom/fuzz.spdx.json` SHA-256
+`a2d46882d69038b4daf52a3c8a22c8118102f4219f113e042844c2d07a87a5f1`. Second
+generations were byte-identical. No current advisory/deny run is claimed here.
 
 The baseline was checked on **2026-11-25** using `cargo info`, `cargo search`, `cargo` resolution output, and published `Cargo.toml` feature tables in this workspace. Toolchain for that baseline: Rust 1.97.1, Cargo 1.97.1. Later Q3/Q4 dependency additions are recorded separately below and are local/uncommitted; no current package count, lockfile hash, or external verification result is asserted here. There is no Node.js/npm dependency in the application.
 
@@ -56,7 +59,8 @@ The baseline was checked on **2026-11-25** using `cargo info`, `cargo search`, `
 | `hkdf` / `sha2` | 0.13.0 / 0.11.2 | 1.85 / 1.88 | HKDF-SHA256 subkeys. |
 | `hmac` | 0.13.0 | 1.85 | HMAC-SHA256 blind indexes; re-exports the digest `KeyInit`/`Mac` traits. Q3 adds `hmac` + `sha2` in `p2p-messaging` for v3 route-tag/MAC work and `p2p-crypto` in `p2p-groups` for exporter keys. |
 | `dirs` | 7.0.0 | not declared | OS local-data directory for the vault; MIT/Apache-2.0. |
-| `tempfile` | 3.27.0 | 1.63 | Dev-only isolated vault directories in storage, messaging, and chat offline-queue tests. |
+| `tempfile` | 3.27.0 | 1.63 | Dev-only isolated vault directories in storage, messaging, and chat offline-queue tests, plus Windows DACL assertions in `p2p-platform-acl`. |
+| `windows-sys` | `=0.61.2` (pinned, Windows target only) | — | MIT/Apache-2.0 Win32 bindings used only by `p2p-platform-acl` for protected current-user DACLs. Limited features: foundation, security, security authorization, file-system constants, and threading. No unsafe code is exposed through the facade API. Windows behavior is verified only by the prepared Windows CI job. |
 | `zeroize` | 1.9.2 | 1.85 | Secret hygiene. |
 | `serde` | current stable | — | Serialization for config/persistence. |
 | `thiserror` | 2.0.21 | 1.77 | Typed errors. |
@@ -127,9 +131,9 @@ The compile-time libp2p features are available to the binary, but the correspond
 
 ### Post-v3 wire and PQ-suite dependency decision (Q3/Q4)
 
-Historical Q3/Q4 work is complete locally and adds `hmac` + `sha2` to `p2p-messaging`, `p2p-crypto` to `p2p-groups`, pinned `ml-dsa =0.1.2` (`alloc`) for PQ identity/setup/file signatures, and PQ transitive crates in the lockfiles through the pinned OpenMLS draft feature on `openmls_rust_crypto`/`openmls_traits` plus libp2p's `quic` feature (lockfile `libp2p-tls 0.7.0`/rustls `prefer-post-quantum`, X25519MLKEM768). That OpenMLS feature enables `MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65` (`0x0051`) with ML-DSA-65 leaf signatures and certified ML-DSA-65 `Mls` role keys; `0x004F` was the previous hybrid-Ed25519 suite and is historical, and `0x004D` is declared but unsupported by the pinned provider. Signed PQ setup v5 uses `/p2p-messenger/mls-setup/2` with a self-contained PqIdentityProof, a 3309-byte ML-DSA-65 signature, `ciphersuite_id` at bytes 6..8 and transaction ID at bytes 8..24; only `0x0051` is accepted, and v1–v3 plus legacy v4 setup frames and unknown suites are rejected. File frames are PQ v3 on `/p2p-messenger/file/1`; legacy setup v4 and file v2 are adversarial-test only. TLS/libp2p PeerId authentication and TCP Noise remain classical, so full post-quantum protection/quantum resistance is not claimed and no custom primitive is made. Production application envelopes are v4 `EnvelopeV4` with fresh random route tags and MAC-based group selection; legacy v2/v3 signed-envelope tests stay only as compatibility/adversarial evidence. Historical post-PQ connection-admission and post-transport results are separated from current gates in `SECURITY_TESTS.md` section 14 and `PROJECT_STATUS.md`.
+Historical Q3/Q4 work is complete locally and adds `hmac` + `sha2` to `p2p-messaging`, `p2p-crypto` to `p2p-groups`, pinned `ml-dsa =0.1.2` (`alloc`) for PQ identity/setup/file signatures, and PQ transitive crates in the lockfiles through the pinned OpenMLS draft feature on `openmls_rust_crypto`/`openmls_traits` plus libp2p's `quic` feature (lockfile `libp2p-tls 0.7.0`/rustls `prefer-post-quantum`, X25519MLKEM768). That OpenMLS feature enables `MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65` (`0x0051`) with ML-DSA-65 leaf signatures and certified ML-DSA-65 `Mls` role keys; `0x004F` was the previous hybrid-Ed25519 suite and is historical, and `0x004D` is declared but unsupported by the pinned provider. Signed PQ setup v5 uses `/p2p-messenger/mls-setup/2` with a self-contained PqIdentityProof, a 3309-byte ML-DSA-65 signature, `ciphersuite_id` at bytes 6..8 and transaction ID at bytes 8..24; only `0x0051` is accepted, and v1–v3 plus legacy v4 setup frames and unknown suites are rejected. File frames are PQ v3 on `/p2p-messenger/file/1`; legacy setup v4 and file v2 are adversarial-test only. TLS/libp2p PeerId authentication and TCP Noise remain classical, so full post-quantum protection/quantum resistance is not claimed and no custom primitive is made. Production application envelopes are v4 `EnvelopeV4` with fresh random route tags and MAC-based group selection; legacy v2/v3 signed-envelope tests stay only as compatibility/adversarial evidence. Historical post-PQ connection-admission and post-transport results are separated from current gates in `SECURITY_TESTS.md` section 17 and `PROJECT_STATUS.md`.
 
-The opt-in pinned PQ transport adds direct `ml-kem =0.3.4` (`getrandom`, `zeroize`) plus `hkdf`, `sha2`, `zeroize`, and the internal `p2p-crypto` XChaCha20-Poly1305 framing to `p2p-network`; `Cargo.toml` and both lockfiles were refreshed offline. It reuses the existing pinned `ml-dsa =0.1.2` for exact PeerId-to-key transport pins and transcript signatures, and pins `IdentityRole::Application`. No libp2p fork, vendored Noise/TLS implementation, certificate hook, or new application-defined primitive is introduced. QUIC and relay transports are not constructed in pinned mode, while configured SOCKS5 Noise streams remain supported. Current gate results are separated from historical workspace/GUI/fuzz results in `SECURITY_TESTS.md` section 14.
+The opt-in pinned PQ transport adds direct `ml-kem =0.3.4` (`getrandom`, `zeroize`) plus `hkdf`, `sha2`, `zeroize`, and the internal `p2p-crypto` XChaCha20-Poly1305 framing to `p2p-network`; `Cargo.toml` and both lockfiles were refreshed offline. It reuses the existing pinned `ml-dsa =0.1.2` for exact PeerId-to-key transport pins and transcript signatures, and pins `IdentityRole::Application`. No libp2p fork, vendored Noise/TLS implementation, certificate hook, or new application-defined primitive is introduced. QUIC and relay transports are not constructed in pinned mode, while configured SOCKS5 Noise streams remain supported. Current gate results are separated from historical workspace/GUI/fuzz results in `SECURITY_TESTS.md` section 17.
 
 ## Network dependency decision (Milestone 4)
 

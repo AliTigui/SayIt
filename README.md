@@ -7,10 +7,12 @@ local vault, and an explicit trusted-contact workflow.
 
 **Status:** locally hardened prototype, not an audited or production-ready
 messenger. Current source and locally executed gates are authoritative. This
-worktree is uncommitted on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`; no
-CI run, commit, push, PR, review, merge, release, signed artifact, real-network
-bootstrap, two-machine onion test, packet capture, or external verification is
-claimed here.
+worktree is uncommitted on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`; no
+clean-tree CI run, commit, push, PR, review, merge, release, signed artifact,
+real-Internet packet capture, traffic-correlation test, Windows ACL execution,
+or external verification is claimed here. Opt-in local Arti bootstrap, onion
+publication, two-instance reachability, and isolated synthetic-network
+observation passed; they do not establish anonymity.
 
 ## Start here
 

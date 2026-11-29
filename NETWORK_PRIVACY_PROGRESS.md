@@ -85,7 +85,8 @@ traffic-correlation test, or anonymity claim is made.
 ## Current status
 
 Final gates after the newest changes are recorded in `SECURITY_TESTS.md`
-sections 15 and 16. Baseline results from the earlier final pass:
+section 17. Earlier network-privacy baseline results remain in sections 15 and
+16:
 
 - Static gates: `cargo fmt --all -- --check`, `git diff --check`,
   `cargo check --workspace --all-targets`,
@@ -95,7 +96,7 @@ sections 15 and 16. Baseline results from the earlier final pass:
 - Tests: network lib 88 pass / 0 fail / 1 ignored before the two bridge tests
   were added; targeted bridge and scheduler tests passed. Full workspace 475
   pass / 0 fail / 1 ignored before the newest additions; the final aggregate
-  rerun is recorded in `SECURITY_TESTS.md` section 16.
+  rerun is recorded in `SECURITY_TESTS.md` section 17.
 - External harness: dual, ipv4-only, ipv6-only, interface-flap each 6/6 PASS
   with a positive detector control; evidence under
   `/tmp/opencode/network-privacy-evidence/`.

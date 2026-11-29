@@ -6116,6 +6116,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2p-platform-acl"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "p2p-security"
 version = "0.1.0"
 dependencies = [
@@ -6135,6 +6143,7 @@ dependencies = [
  "p2p-core",
  "p2p-crypto",
  "p2p-identity",
+ "p2p-platform-acl",
  "rusqlite",
  "serde",
  "serde_json",

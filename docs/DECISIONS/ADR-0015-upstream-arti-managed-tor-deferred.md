@@ -9,7 +9,7 @@
 
 > **Current note:** The decision below accurately records an earlier tree where
 > `ManagedTor` was reserved and rejected. The current uncommitted worktree is
-> based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0` and implements real
+> based on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31` and implements real
 > embedded Arti managed Tor. ADR-0016 and `docs/TOR_INTEGRATION.md` supersede
 > the deferred/inavailable statements below.
 
@@ -88,7 +88,7 @@ upstream API was investigated:
 ## Verification
 
 Local gates actually run after this change (historical ADR record; current
-counts are in `SECURITY_TESTS.md` section 14):
+counts are in `SECURITY_TESTS.md` section 17):
 
 - `cargo test -p p2p-network --lib`: **62 passed, 0 failed** on the final tree. Relevant tests
   include `transport_mode_default_is_external_socks5_and_direct_is_opt_in`,
