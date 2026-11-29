@@ -128,7 +128,7 @@ The legacy `P2P1` signature (retained only in the compatibility test) binds conv
 | Data | Generated | Stored | Observable by | Lifetime | Deletion |
 |---|---|---|---|---|---|
 | Vault password | User input | Never; only Argon2id-derived wrapping material in memory | Local device only | Session | Vault lock |
-| Identity private keys | Local generation | Complete encrypted bundle in the vault; explicit encrypted export | Local device | Until explicit rotation/revocation | Cryptographic erasure via vault destruction/rekey |
+| Identity private keys | Local generation | Complete encrypted bundle in the vault; explicit encrypted export | Local device | Until explicit rotation/revocation | Explicit deletion or vault destruction; filesystem deletion is not secure erasure on SSD/CoW storage, and rekeying does not erase earlier copies |
 | PeerId / public key | Local identity | Contact records where explicitly saved | Transport peers, relays | Until contact deletion | Explicit contact deletion |
 | IP address | OS/network stack | Only transient connection state | Direct peers, relays, network observers | Connection lifetime | Connection close |
 | Message ciphertext | Compose | Encrypted vault envelope storage when persisted; in-memory queue otherwise | Intended MLS members; relay sees opaque transport bytes and coarse length | Until explicit deletion or process exit | Explicit deletion / restart |

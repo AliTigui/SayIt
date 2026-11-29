@@ -97,10 +97,16 @@ impl ContactTrustPolicy {
     }
 }
 
-/// Local maximum age before an administrator is allowed to refresh an MLS leaf
-/// key. This is a scheduling policy, not a post-compromise-security guarantee:
-/// it never refreshes while an operation is pending or a member is offline, and
-/// it does not remove or re-add members.
+/// Minimum interval between automatic refresh *checks*. This is independent of
+/// the key-age policy: it bounds how often a burst of transport events may
+/// start a commit, without speeding up or delaying the age threshold itself.
+const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Local maximum age before a key refresh is due. The throttled automatic check
+/// in `MessengerController::poll()` and explicit administrative refresh APIs use
+/// the same bound. This is a scheduling policy, not a post-compromise-security
+/// guarantee: it never refreshes while an operation is pending or a member is
+/// offline, and it does not remove or re-add members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyRefreshPolicy {
     max_key_age: Duration,
@@ -1456,6 +1462,9 @@ pub struct MessengerController {
     verification_offers: HashMap<PeerId, VerificationOffer>,
     trust_policy: ContactTrustPolicy,
     key_refresh_policy: KeyRefreshPolicy,
+    /// Monotonic throttle for due-key checks. Not persisted: key age itself is
+    /// persisted in each encrypted conversation record.
+    next_refresh_check: Option<Instant>,
     last_error: Option<String>,
 }
 
@@ -2152,6 +2161,7 @@ impl MessengerController {
             verification_offers: HashMap::new(),
             trust_policy: ContactTrustPolicy::default(),
             key_refresh_policy: KeyRefreshPolicy::default(),
+            next_refresh_check: None,
             last_error: None,
         })
     }
@@ -2199,8 +2209,9 @@ impl MessengerController {
         self.trust_policy = policy;
     }
 
-    /// Local MLS leaf-key age bound. No refresh is automatic; this only controls
-    /// which conversations [`Self::refresh_due_conversations`] reports as due.
+    /// Local MLS leaf-key age bound. This controls which conversations
+    /// [`Self::refresh_due_conversations`] reports as due to the throttled
+    /// automatic check in [`Self::poll`]; it never changes a key itself.
     pub fn key_refresh_policy(&self) -> KeyRefreshPolicy {
         self.key_refresh_policy
     }
@@ -2663,6 +2674,10 @@ impl MessengerController {
             }
         }
         self.update_redial();
+        // Library-owned, bounded refresh scheduling. Runs after event drains so
+        // connectivity and ack state are current, and never from inside an
+        // inbound handler. Peer frames cannot supply timing or start a commit.
+        self.maybe_refresh_due_key();
     }
 
     pub fn last_error(&self) -> Option<&str> {
@@ -3298,14 +3313,40 @@ impl MessengerController {
         Ok(due)
     }
 
-    /// Refresh at most one due conversation. This is the bounded entry point
-    /// for the GUI poll loop; it never forces an offline or pending group.
+    /// Refresh at most one due conversation. Callers that poll should normally
+    /// use [`Self::maybe_refresh_due_key`] so a burst of transport events cannot
+    /// start a burst of commits; it never forces an offline or pending group.
     pub fn refresh_one_due_key(&mut self) -> Result<Option<[u8; 16]>, ChatError> {
         let Some(conversation_id) = self.refresh_due_conversations().into_iter().next() else {
             return Ok(None);
         };
         self.update_member_key(conversation_id)?;
         Ok(Some(conversation_id))
+    }
+
+    /// Throttled automatic refresh check, called once from [`Self::poll`].
+    ///
+    /// The age, admin, membership, pending-operation, and connectivity guards
+    /// remain in [`Self::refresh_due_conversations`]. This helper only bounds
+    /// scheduling: at most one refresh starts per check interval, and a failed
+    /// check does not retry on every subsequent event. Errors are surfaced via
+    /// [`Self::last_error`] rather than aborting event processing.
+    fn maybe_refresh_due_key(&mut self) {
+        let now = Instant::now();
+        if self
+            .next_refresh_check
+            .is_some_and(|deadline| now < deadline)
+        {
+            return;
+        }
+        // Advance the throttle before doing work so a synchronous failure or a
+        // burst of events cannot turn this into a per-event retry loop.
+        self.next_refresh_check = Some(now + REFRESH_CHECK_INTERVAL);
+        if let Err(error) = self.refresh_one_due_key()
+            && self.last_error.is_none()
+        {
+            self.last_error = Some(format!("Automatic MLS key refresh skipped: {error}"));
+        }
     }
 
     /// Select a conversation for the GUI. This changes only local view state;
@@ -7615,6 +7656,64 @@ mod tests {
         let refreshed = controller.refresh_one_due_key().expect("one refresh");
         assert_eq!(refreshed, Some(ids[0]));
         assert_eq!(controller.refresh_due_conversations(), vec![ids[1]]);
+    }
+
+    #[test]
+    fn poll_throttles_automatic_refresh_and_never_starts_two_commits_per_tick() {
+        let (local, mut controller) = test_controller();
+        let policy = KeyRefreshPolicy::new(KeyRefreshPolicy::MIN).expect("minimum policy");
+        controller.set_key_refresh_policy(policy);
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let conversation = MlsConversation::new(&local).expect("joined group");
+            let id = conversation.id();
+            let mut state = ConversationState::new(
+                conversation,
+                local.peer_id(),
+                BTreeSet::from([local.peer_id()]),
+            );
+            state.last_key_refresh = unix_time_seconds().saturating_sub(policy.max_key_age_secs());
+            controller.conversations.insert(id, state);
+            ids.push(id);
+        }
+        ids.sort();
+
+        // First controller tick starts exactly one signed Update commit.
+        controller.poll();
+        assert!(
+            controller.conversations[&ids[0]]
+                .pending_operation
+                .is_some(),
+            "the oldest due group must be refreshed by a controller tick"
+        );
+        assert!(
+            controller.conversations[&ids[1]]
+                .pending_operation
+                .is_none(),
+            "a single tick must never start two commits"
+        );
+        assert_eq!(controller.refresh_due_conversations(), vec![ids[1]]);
+
+        // Event bursts inside the throttle interval cannot start another one.
+        for _ in 0..8 {
+            controller.poll();
+        }
+        assert!(
+            controller.conversations[&ids[1]]
+                .pending_operation
+                .is_none(),
+            "automatic refresh is bounded by the monotonic throttle"
+        );
+
+        // An elapsed throttle interval permits exactly one more commit.
+        controller.next_refresh_check = Some(Instant::now() - Duration::from_secs(1));
+        controller.poll();
+        assert!(
+            controller.conversations[&ids[1]]
+                .pending_operation
+                .is_some()
+        );
+        assert!(controller.refresh_due_conversations().is_empty());
     }
 
     fn test_controller() -> (Identity, MessengerController) {

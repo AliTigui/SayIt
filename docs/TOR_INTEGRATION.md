@@ -25,7 +25,7 @@ service, manual circuit, or environment-variable override in managed Tor mode.
 
 | Dependency | Pin / feature set | Reason |
 | --- | --- | --- |
-| `arti-client` | `=0.48.0`, `default-features = false`, features `tokio`, `native-tls`, `onion-service-client`, `onion-service-service` | Stable upstream client and onion-service APIs. No `experimental-api`, `restricted-discovery`, or `__is_experimental` feature is enabled. |
+| `arti-client` | `=0.48.0`, `default-features = false`, features `tokio`, `native-tls`, `onion-service-client`, `onion-service-service`, `pt-client` | Stable upstream client, onion-service, and bridge/pluggable-transport APIs. `pt-client` is stable and implies `bridge-client`; it does not enable `experimental-api`, `restricted-discovery`, or `__is_experimental`. `tor-ptmgr 0.48.0` is added to the lockfile by that feature. |
 | `tor-hsservice`, `tor-hscrypto`, `tor-cell`, `tor-config` | `=0.48.0` | Onion-service state, v3 identity parsing, cells, and configuration types from the same Arti release. |
 | `tor-rtcompat` | `=0.48.0`, `default-features = false`, features `tokio`, `native-tls` | Runtime compatibility matching the network worker. |
 | `fs-mistrust` | `=0.16.1` | Application-private directory permission checks. |
@@ -80,16 +80,52 @@ monotonic and may move backwards; the GUI does not turn it into a trust claim.
   `<local-data-dir>/p2p-messenger/tor`, never Arti's shared default directory;
   if the OS exposes no application-local directory, validation fails closed
   instead of falling back to a relative working-directory path.
-- `onion_service_enabled: bool` — default `true`.
+- `onion_service_enabled: bool` — default `true`; Managed Tor rejects `false`
+  because an outbound-only mode is not implemented.
 - `service_nickname: String` — default `p2p-messenger`, constrained to 1–32
   lowercase ASCII letters, digits, or `-`; it is the persistent keystore name.
 - `service_port: u16` — default `443`, non-zero.
+- `identity_lifecycle: OnionIdentityLifecycle` — default `Persistent`;
+  `Rotating` and `Ephemeral` fail closed because contact migration and
+  verification semantics are not implemented.
+- `expected_onion_address: Option<String>` — optional continuity pin. A
+  malformed pin fails validation, and Arti's reported address must match before
+  startup succeeds. The pin detects a replaced keystore; it does not rotate or
+  migrate identities.
+- `bridge_mode: TorBridgeMode` — default `Disabled`. See the bridge section
+  below.
 
 `fs_mistrust::Mistrust` uses `trust_no_group_id()` and `ignore_environment()`.
 The data, `state/`, and `cache/` directories are created through its verifier.
 `TorClientConfigBuilder::from_directories(state_dir, cache_dir)` sets the same
 permission policy and enables the keystore explicitly. An optional explicit
 `data_dir` exists only for isolated tests and integration callers.
+
+## Bridges and pluggable transports (configuration-level only)
+
+Managed Tor can be configured to bootstrap through explicit bridges using the
+stable Arti `pt-client` feature (which implies `bridge-client`; no experimental
+API or restricted-discovery flag is enabled). The policy is fail-closed:
+
+- `TorBridgeMode::Disabled` is the default and explicitly disables inherited
+  bridges. It does not weaken the Managed Tor route.
+- `TorBridgeMode::Bridges { lines, transports }` requires 1–16 single-line
+  bridge definitions and 1–8 `ManagedPtTransport` definitions. Every bridge line
+  must declare an explicit pluggable transport (direct bridge lines are
+  rejected), and every required PT protocol must have a configured binary.
+- PT binaries are **operator-installed only**. Paths must be absolute, literal
+  and executable; no binary is downloaded, installed, or shell-expanded by this
+  application. Arguments are bounded and passed verbatim.
+- Bridge mode clears compiled-in direct fallback caches and has no
+  bridge-less retry path. If the configured bridges or PT binaries fail,
+  bootstrap fails; the client never retries through direct guards.
+
+This is **configuration-level support only**. No `obfs4proxy`,
+`snowflake-client`, or working bridge line was available locally, so real PT
+bootstrap through a censorship circumvention transport was **not** verified.
+Only Arti client-config construction and fail-closed validation were tested.
+Bridge use can still be detected by an observer; it is not a guarantee against
+blocking or fingerprinting.
 
 ## Onion transport and binding
 
@@ -146,11 +182,15 @@ An onion address is an endpoint identifier only: it never promotes
 - mDNS, Kademlia, Kademlia bootstrap peers, AutoNAT, DCUtR, relay client or
   server mode, configured relay servers, or `DialPolicy::RelayOnly`;
 - invalid service nickname or zero service port;
+- a disabled onion service, an unimplemented identity lifecycle, or a malformed
+  continuity pin;
 - no available application-local data directory when no explicit path is set;
 - any Arti directory/permission or onion-service configuration error.
 
 Arti initialization failure is returned through `Startup::Error` before the
-swarm is built. There is no fallback transport in managed Tor mode.
+swarm is built. Worker readiness is separate from Tor readiness: Managed Tor
+withholds dials and closes established peer connections until Arti reports
+`ready_for_traffic()`. There is no fallback transport in managed Tor mode.
 
 ## GUI behavior
 
@@ -165,26 +205,32 @@ external SOCKS5 routes instead of inviting settings that validation rejects.
 Local onion addresses are user-facing public identities. Logs use Arti's
 redacted formatting; private keystore material is never displayed or logged.
 
-## Local evidence
+## Local and external evidence
 
-Executed after the final code fixes:
+Executed on the final uncommitted tree:
 
-- `cargo fmt --all`: passed.
+- `cargo fmt --all -- --check` and `git diff --check`: passed.
 - `cargo check --workspace --all-targets`: passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: passed after fixing two
-  advisory lints in the new Arti code.
-- `cargo test -p p2p-network --lib`: **80 passed, 0 failed, 1 ignored**.
-- `cargo test -p p2p-desktop --lib`: **23 passed, 0 failed**.
-- `python3 scripts/generate_sbom.py --manifest-path Cargo.toml
-  --workspace-name root --output sbom/root.spdx.json`: **747 packages,
-  3065 relationships**, `Cargo.lock` SHA-256
-  `832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8`; a
-  second generation was byte-identical.
-- `cargo test --workspace`: **466 passed, 0 failed, 1 ignored** across 28
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- `python3 scripts/check_diagnostics.py`: passed; 82 Rust source files checked.
+- `cargo test -p p2p-network --lib`: **88 passed, 0 failed, 1 ignored**.
+- `cargo test -p p2p-desktop --lib`: **24 passed, 0 failed**.
+- `cargo build -p p2p-network --example managed_tor_privacy_probe`: passed.
+- `python3 scripts/network_privacy_harness.py`: **6/6 cases PASS** in each of the
+  `dual`, `ipv4-only`, `ipv6-only`, and `interface-flap` profiles; the positive
+  detector self-test passed in every run. Evidence is under
+  `/tmp/opencode/network-privacy-evidence/`.
+- `cargo test --workspace`: **475 passed, 0 failed, 1 ignored** across 28
   non-empty suite binaries, one empty `p2p_desktop` main binary, and 11 empty
   doc-test targets. The single ignored test is the opt-in real-network case
   named below. Full breakdown and claim boundary are in
-  `SECURITY_TESTS.md` section 14.
+  `SECURITY_TESTS.md` section 15.
+
+The earlier SBOM baseline for this integration recorded 747 packages, 3065
+relationships, `Cargo.lock` SHA-256
+`832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8`, and a
+byte-identical second generation. It was not regenerated for this network
+privacy workstream.
 
 The ignored test
 `tor::runtime::tests::opt_in_real_arti_bootstrap_and_onion_publication` requires
@@ -194,12 +240,19 @@ evidence in any passing count above.
 ## Limits and non-claims
 
 Unit tests prove parsing, state-machine, binding-verification, validation,
-inbound-admission, and status-label behavior only. The onion inbound-admission
-test verifies that a source-IP-less inbound event is admitted under a bounded
-pre-auth bucket; it is not a real Arti stream or a reachability test. These
-tests do **not** establish Tor bootstrap, onion publication, two-instance onion
-reachability, DNS/IPv6 leak freedom, packet-level no-leak behavior, or
-anonymity.
+inbound-admission, status-label, dial-guard, readiness-gate, and configuration
+behavior only. The onion inbound-admission test verifies that a source-IP-less
+inbound event is admitted under a bounded pre-auth bucket; it is not a real Arti
+stream or a reachability test.
+
+The external harness observes real worker behavior from outside the application
+with packet capture and syscall tracing. It proves that, in an isolated
+namespace with synthetic peer/DNS endpoints, the tested Managed Tor cases do not
+contact prohibited direct peer endpoints and that the detector can catch an
+intentional leak. It does **not** establish real Arti bootstrap, onion
+descriptor publication, two-instance onion reachability, real Internet
+DNS/IPv6 leak freedom, traffic-correlation resistance, or anonymity. Arti relay
+sockets are expected in the trace and are not direct peer connections.
 
 Real Tor has important limits that remain in scope for any deployment:
 
@@ -214,6 +267,32 @@ Real Tor has important limits that remain in scope for any deployment:
 - Arti onion services are maturity-limited, so this is not a production-grade
   anonymity claim.
 
-No CI run, commit, push, PR, review, merge, release, signed artifact, external
-verification, packet capture, real-network bootstrap, or two-machine test is
-claimed for this work.
+The opt-in real Arti bootstrap/onion-publication test was executed locally and
+passed (`cargo test -p p2p-network --lib opt_in_real_arti -- --ignored`); see
+`SECURITY_TESTS.md` section 16. The two-instance onion reachability probe and
+its syscall-level observation are recorded there as well. Real-network
+packet capture could not be performed locally because `tcpdump` requires
+`CAP_NET_RAW`, which is unavailable in this sandbox even inside a user
+namespace; no packet-level real-Internet leak result is claimed. The CI harness
+job captures packets only in an isolated synthetic network namespace.
+
+No CI run, commit, push, PR, review, merge, release, signed artifact,
+production privacy validation, traffic-correlation test, or anonymity claim is
+made for this work.
+
+## Honest onboarding and route wording
+
+The GUI shows the observed running route separately from the selected route and
+labels Arti bootstrap/onion status as configuration observations. Both the
+managed Tor and SOCKS5 route labels say anonymity is **not** verified; direct
+routes say the IP is exposed. SAS verification is labelled as comparing key
+material from the public transcript only, never as verifying Tor, an onion
+address, a route, IP hiding, traffic-analysis resistance, or real-world
+identity. Trust status rows and Tor-status rows have regression tests that
+reject route or anonymity claims.
+
+Future work remains design-only until separately authorized and reviewed:
+rotation and contact migration (`ADR-0018`), batching/jitter/padding/cover
+traffic (`ADR-0019`), and whole-vault rollback protection with an external
+anchor (`ADR-0020`). No rotation or traffic shaping is enabled by the current
+work.

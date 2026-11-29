@@ -996,17 +996,34 @@ fn reject_symlink(path: &Path) -> Result<(), StorageError> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn reject_symlink(path: &Path) -> Result<(), StorageError> {
+    use std::os::windows::fs::MetadataExt;
+
+    // Windows junctions and other reparse points can redirect a vault path
+    // just as a Unix symlink can. Check the no-follow metadata for the
+    // reparse-point bit rather than resolving the target.
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+            Err(StorageError::UnsafePath)
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn reject_symlink(_path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Reject symlinks in the vault directory's ancestor chain, not only at the
-/// final component. A symlinked parent can redirect vault creation outside the
-/// directory the user selected. The check is repeated after creation to close
-/// the ordinary create-time race; a concurrent local attacker remains out of
-/// scope because the OS is already trusted.
-#[cfg(unix)]
+/// Reject symlinks or Windows reparse points in the vault directory's ancestor
+/// chain, not only at the final component. A redirected parent can move vault
+/// creation outside the directory the user selected. The check is repeated
+/// after creation to close the ordinary create-time race; a concurrent local
+/// attacker remains out of scope because the OS is already trusted.
 fn reject_vault_path_symlinks(path: &Path) -> Result<(), StorageError> {
     reject_symlink(path)?;
     for ancestor in path.ancestors().skip(1) {
@@ -1015,13 +1032,6 @@ fn reject_vault_path_symlinks(path: &Path) -> Result<(), StorageError> {
         }
         reject_symlink(ancestor)?;
     }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn reject_vault_path_symlinks(_path: &Path) -> Result<(), StorageError> {
-    // Windows ACL and reparse-point hardening remains a separate cross-platform
-    // pass; this helper is Unix-only and never weakens the Unix check.
     Ok(())
 }
 
@@ -1096,4 +1106,46 @@ fn restrict_file(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn restrict_file(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod path_hardening_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_ancestor_symlinks_are_rejected_before_vault_creation() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let real = root.path().join("real");
+        fs::create_dir(&real).expect("real directory");
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+
+        assert!(matches!(
+            reject_vault_path_symlinks(&link.join("vault")),
+            Err(StorageError::UnsafePath)
+        ));
+        assert!(reject_vault_path_symlinks(&real.join("vault")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_sidecar_symlinks_are_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let database = root.path().join("vault.sqlite3");
+        fs::write(&database, b"ciphertext").expect("database");
+        assert!(reject_database_symlinks(&database).is_ok());
+
+        let sidecar = root.path().join("vault.sqlite3-wal");
+        std::os::unix::fs::symlink(&database, &sidecar).expect("sidecar symlink");
+        assert!(matches!(
+            reject_database_symlinks(&database),
+            Err(StorageError::UnsafePath)
+        ));
+    }
+
+    // Windows reparse-point behavior (junctions, symlinks, mount points) is
+    // intentionally not emulated on Linux. Add a Windows CI job that creates a
+    // junction ancestor and asserts UnsafePath before relying on this helper on
+    // Windows.
 }

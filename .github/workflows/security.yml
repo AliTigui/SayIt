@@ -15,9 +15,11 @@ env:
   CARGO_FUZZ_VERSION: 0.13.2
 
 # These gates verify source, locked dependency metadata, bounded fuzz smoke,
-# and diagnostic redaction only. They do not verify Tor/anonymity behavior,
-# timing or metadata resistance, two-machine networking, GUI behavior, release
-# signing, build provenance, reproducibility, or production readiness.
+# diagnostic redaction, and absence of prohibited direct-peer endpoints in an
+# isolated synthetic network namespace. They do not verify real Tor bootstrap,
+# onion reachability, anonymity, timing or metadata resistance, two-machine
+# networking, GUI behavior, release signing, build provenance, reproducibility,
+# or production readiness.
 
 jobs:
   diagnostic-redaction:
@@ -27,6 +29,45 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Check diagnostic output and Debug derives
         run: python3 scripts/check_diagnostics.py
+
+  network-privacy-observation:
+    name: Isolated direct-leak observation (synthetic netns)
+    # Executing checkout-controlled code under sudo is restricted to same-repo
+    # events; forks get the rest of the security gates but not this job.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OUT: ${{ runner.temp }}/network-privacy-evidence
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install and preflight observation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iproute2 tcpdump strace
+          sudo unshare -Urmn true
+      - name: Build real-worker probe
+        run: cargo build --locked -p p2p-network --example managed_tor_privacy_probe
+      - name: Run isolated harness (positive detector control required)
+        run: |
+          sudo python3 scripts/network_privacy_harness.py \
+            --probe "$GITHUB_WORKSPACE/target/debug/examples/managed_tor_privacy_probe" \
+            --out-dir "$OUT" \
+            --profile dual \
+            --cases startup direct-v4 direct-v6 dns relay onion \
+            --hold-ms 900 --timeout 45
+      - name: Make evidence readable
+        if: always()
+        run: if [ -d "$OUT" ]; then sudo chown -R "$(id -u):$(id -g)" "$OUT"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: network-privacy-evidence
+          path: ${{ env.OUT }}
+          if-no-files-found: warn
+          retention-days: 14
 
   sbom:
     name: Deterministic locked SBOM

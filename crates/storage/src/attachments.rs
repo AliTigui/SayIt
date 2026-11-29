@@ -13,7 +13,10 @@ use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::{Session, StorageError, fixed, index_input, now_seconds, random_bytes, tagged_aad};
+use super::{
+    Session, StorageError, fixed, index_input, now_seconds, random_bytes, reject_symlink,
+    tagged_aad,
+};
 
 pub(super) const ATTACHMENT_DIR: &str = "attachments";
 
@@ -160,8 +163,9 @@ impl Session {
         let meta = decode_meta(&meta_bytes)?;
 
         let blob_path = self.attachment_blob_path(id);
+        reject_symlink(&blob_path)?;
         let blob_meta = fs::symlink_metadata(&blob_path)?;
-        if blob_meta.file_type().is_symlink() || !blob_meta.is_file() {
+        if !blob_meta.is_file() {
             return Err(StorageError::InvalidAttachment(
                 "attachment blob is not a regular file".to_owned(),
             ));
@@ -194,16 +198,7 @@ impl Session {
         // Check the blob before deleting the record so an unsafe path fails
         // closed without orphaning a live database entry. Filesystem deletion
         // is not secure erasure on SSD/CoW storage.
-        match fs::symlink_metadata(&blob_path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(StorageError::InvalidAttachment(
-                    "attachment blob is a symlink".to_owned(),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        reject_symlink(&blob_path)?;
         let deleted = self.conn.execute(
             "DELETE FROM attachments WHERE attachment_bi = ?1",
             params![id.to_vec()],

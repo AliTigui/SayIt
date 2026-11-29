@@ -3,14 +3,16 @@
 //! This module contains only upstream Arti APIs. No proxy alias, simulated
 //! bootstrap, fabricated onion address, or fallback transport is used.
 
+use std::fmt;
+
 pub(crate) mod address;
 pub(crate) mod runtime;
 pub(crate) mod transport;
 
-pub use runtime::ManagedTorConfig;
+pub use runtime::{ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle, TorBridgeMode};
 
 /// User-visible Tor status. Every value is derived from an Arti status API.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TorStatus {
     /// Percentage derived from `BootstrapStatus::as_frac`, not simulated.
     pub bootstrap_percent: u8,
@@ -27,6 +29,22 @@ pub struct TorStatus {
     /// Raw local hidden-service identity used for the signed binding. This is
     /// the public identity encoded in the `.onion` address, not a private key.
     pub local_hsid: Option<[u8; 32]>,
+}
+
+impl fmt::Debug for TorStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The address is a public identifier for the user interface, not
+        // diagnostic material. Keep it and the raw HsID out of logs/debug.
+        f.debug_struct("TorStatus")
+            .field("bootstrap_percent", &self.bootstrap_percent)
+            .field("bootstrap_ready", &self.bootstrap_ready)
+            .field("bootstrap_blocked", &self.bootstrap_blocked)
+            .field("onion_state", &self.onion_state)
+            .field("onion_published", &self.onion_published)
+            .field("onion_address", &"<redacted>")
+            .field("local_hsid", &"<redacted>")
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for TorStatus {
@@ -129,5 +147,21 @@ mod tests {
         assert_eq!(error.description(), "Tor bootstrap error: no directory");
         assert!(!progress.description().contains("anonymous"));
         assert!(!onion.description().contains("anonymous"));
+    }
+
+    #[test]
+    fn tor_status_debug_redacts_public_onion_identity() {
+        let status = TorStatus {
+            onion_address: Some(
+                "secret25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion".to_owned(),
+            ),
+            local_hsid: Some([7; 32]),
+            ..TorStatus::default()
+        };
+        let debug = format!("{status:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("secret25njq"));
+        assert!(!debug.contains(".onion"));
+        assert!(!debug.contains("[7, 7"));
     }
 }

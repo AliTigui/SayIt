@@ -1,7 +1,7 @@
 {
   "SPDXID": "SPDXRef-DOCUMENT",
   "creationInfo": {
-    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: 832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8. Creation time is fixed for reproducibility.",
+    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: da4f07caad187ec5d777e07e61bbf605236b19098572608e781d219bc52edf2d. Creation time is fixed for reproducibility.",
     "created": "1970-01-01T00:00:00Z",
     "creators": [
       "Organization: p2p-messenger",
@@ -22,7 +22,7 @@
     "SPDXRef-Package-p2p-security-0.1.0-3a027c8667",
     "SPDXRef-Package-p2p-storage-0.1.0-cb0858d911"
   ],
-  "documentNamespace": "urn:spdx:p2p-messenger:root:832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8",
+  "documentNamespace": "urn:spdx:p2p-messenger:root:da4f07caad187ec5d777e07e61bbf605236b19098572608e781d219bc52edf2d",
   "name": "root",
   "packages": [
     {
@@ -16201,6 +16201,31 @@
       "versionInfo": "0.48.0"
     },
     {
+      "SPDXID": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979",
+      "comment": "registry:crates.io/tor-ptmgr@0.48.0",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "https://crates.io/api/v1/crates/tor-ptmgr/0.48.0/download",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:cargo/tor-ptmgr@0.48.0",
+          "referenceType": "purl"
+        },
+        {
+          "referenceCategory": "OTHER",
+          "referenceLocator": "../../.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tor-ptmgr-0.48.0/Cargo.toml",
+          "referenceType": "cargo-manifest"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "name": "tor-ptmgr",
+      "sourceInfo": "Cargo metadata and Cargo.lock; source files were not analyzed",
+      "supplier": "Organization: crates.io",
+      "versionInfo": "0.48.0"
+    },
+    {
       "SPDXID": "SPDXRef-Package-tor-relay-selection-0.48.0-60335faa29",
       "comment": "registry:crates.io/tor-relay-selection@0.48.0",
       "copyrightText": "NOASSERTION",
@@ -19179,6 +19204,11 @@
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-tor-protover-0.48.0-7f300b4b3c",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-arti-client-0.48.0-847ec1a559"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-arti-client-0.48.0-847ec1a559"
     },
@@ -30883,6 +30913,11 @@
       "spdxElementId": "SPDXRef-Package-tor-guardmgr-0.48.0-cafb94dde0"
     },
     {
+      "relatedSpdxElement": "SPDXRef-Package-tor-protover-0.48.0-7f300b4b3c",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-guardmgr-0.48.0-cafb94dde0"
+    },
+    {
       "relatedSpdxElement": "SPDXRef-Package-tor-relay-selection-0.48.0-60335faa29",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-tor-guardmgr-0.48.0-cafb94dde0"
@@ -32971,6 +33006,116 @@
       "relatedSpdxElement": "SPDXRef-Package-tor-bytes-0.48.0-d5d1eb3a5c",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-tor-protover-0.48.0-7f300b4b3c"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-async-trait-0.1.92-33ea018b24",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-cfg-if-1.0.5-ca028f8c86",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-derive-builder-fork-arti-0.11.2-f2604200af",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-derive-deftly-1.14.0-a6c4eb92ca",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-fs-mistrust-0.16.1-e665de1a24",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-futures-0.3.34-edd9ab624f",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-itertools-0.15.0-6100ad3dd5",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-oneshot-fused-workaround-0.8.1-d5e22dc107",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-serde-1.0.229-5390e64cd6",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-thiserror-2.0.21-eea24b16e9",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-async-utils-0.48.0-57fb964e1f",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-basic-utils-0.48.0-72262423f7",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-chanmgr-0.48.0-6bd79ed13c",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-config-0.48.0-260a509436",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-config-path-0.48.0-11188f1802",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-error-0.48.0-c598c69273",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-linkspec-0.48.0-b714d52c49",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-proto-0.48.0-24057730eb",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-rtcompat-0.48.0-7257bf88e3",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tor-socksproto-0.48.0-4dfdb75c50",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-tracing-0.1.44-b8f6dad175",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-web-time-compat-0.3.1-39b702a685",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-tor-ptmgr-0.48.0-ff1453c979"
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-rand-0.10.4-fc6db9e9cc",

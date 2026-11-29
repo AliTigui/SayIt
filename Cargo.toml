@@ -59,11 +59,15 @@ tokio-util = { version = "0.7", features = ["compat"] }
 futures = "0.3"
 # Pinned upstream Arti stack. Experimental API/configuration features are
 # deliberately excluded; onion-service-service became non-experimental in 1.2.0.
+# `pt-client` is the stable bridge/pluggable-transport feature. It implies
+# `bridge-client`; it does not enable any experimental or restricted-discovery
+# feature. PT binaries are supplied by the operator, never by this app.
 arti-client = { version = "=0.48.0", default-features = false, features = [
   "tokio",
   "native-tls",
   "onion-service-client",
   "onion-service-service",
+  "pt-client",
 ] }
 tor-hsservice = "=0.48.0"
 tor-hscrypto = "=0.48.0"

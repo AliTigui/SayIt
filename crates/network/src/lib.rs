@@ -66,7 +66,10 @@ use pending_admission::PerIpPendingTransport;
 use pq_transport::PqNoiseConfig;
 
 pub use pq_transport::PqTransportConfig;
-pub use tor::{ManagedTorConfig, TorEvent, TorStatus};
+pub use tor::{
+    ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle, TorBridgeMode, TorEvent,
+    TorStatus,
+};
 
 pub use privacy::{
     DialPolicy, DiscoveryEvent, DiscoverySource, IdentifyEvent, NatEvent, NetworkPrivacyStatus,
@@ -1865,6 +1868,27 @@ fn privacy_status_from_config(config: &NetworkConfig) -> NetworkPrivacyStatus {
     }
 }
 
+/// Managed Tor withholds dials and peer connections until Arti reports
+/// `ready_for_traffic()`. Non-managed routes are unaffected.
+fn managed_tor_traffic_allowed(config: &NetworkConfig, bootstrap_ready: bool) -> bool {
+    !config.transport_mode.is_managed_tor() || bootstrap_ready
+}
+
+/// Worker-side dial guard. It is independent of the GUI and of the cached
+/// public API state, so no retry or injected command can smuggle a direct
+/// address into a managed-Tor session.
+fn managed_tor_dial_target(address: &Multiaddr, expected: PeerId) -> Result<(), String> {
+    let target = tor::address::parse_onion_peer_multiaddr(address)
+        .map_err(|error| format!("managed Tor rejected a non-onion dial: {error}"))?;
+    if target.peer != expected {
+        return Err(
+            "managed Tor rejected an onion address whose PeerId does not match the expected peer"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn onion_binding_request_timeout(config: &NetworkConfig) -> Duration {
     if config.transport_mode.is_managed_tor() {
         ONION_BINDING_TIMEOUT.max(config.connection_timeout)
@@ -2044,6 +2068,11 @@ fn run_worker(
     };
 
     runtime.block_on(async move {
+        // The worker observes Arti's watch status directly. Managed Tor never
+        // treats worker readiness as Tor readiness, and withholds all peer
+        // connections until Arti reports `ready_for_traffic()`.
+        let mut tor_status_rx = tor_status_tx.subscribe();
+        let mut tor_bootstrap_ready = !config.transport_mode.is_managed_tor();
         let mut tor_runtime = if config.transport_mode.is_managed_tor() {
             match tor::runtime::TorRuntime::start(&config.tor, &tor_status_tx, tor_events.clone())
                 .await
@@ -2051,7 +2080,8 @@ fn run_worker(
                 Ok(runtime) => Some(runtime),
                 Err(error) => {
                     let _ = startup.send(Startup::Error(format!(
-                        "managed Tor initialization failed: {error}"
+                        "managed Tor initialization failed: {}",
+                        truncate_reason(&error.to_string())
                     )));
                     return;
                 }
@@ -2274,6 +2304,14 @@ fn run_worker(
                             num_established,
                             ..
                         } => {
+                            if !managed_tor_traffic_allowed(&config, tor_bootstrap_ready) {
+                                let _ = swarm.close_connection(connection_id);
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(peer_id),
+                                    reason: "managed Tor closed a peer connection before Arti bootstrap was ready".to_owned(),
+                                });
+                                continue;
+                            }
                             let remote_ip = ip_key(endpoint.get_remote_address());
                             let peer_count = num_established.get() as usize;
                             let ip_count = remote_ip
@@ -3089,9 +3127,33 @@ fn run_worker(
                         _ => {}
                     }
                 }
+                _ = tor_status_rx.changed(), if config.transport_mode.is_managed_tor() => {
+                    tor_bootstrap_ready = tor_status_rx.borrow_and_update().bootstrap_ready;
+                }
                 command = commands.recv() => {
                     match command {
                         Some(Command::Dial { address, expected }) => {
+                            if !managed_tor_traffic_allowed(&config, tor_bootstrap_ready) {
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(expected),
+                                    reason: "managed Tor dial withheld until Arti bootstrap is ready".to_owned(),
+                                });
+                                continue;
+                            }
+                            // Defense in depth: the public API already parses
+                            // by mode, but the worker re-checks before handing
+                            // any address to libp2p. No injected command,
+                            // retry scheduler, or future caller can turn a
+                            // managed-Tor session into a direct dial.
+                            if config.transport_mode.is_managed_tor()
+                                && let Err(reason) = managed_tor_dial_target(&address, expected)
+                            {
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(expected),
+                                    reason: truncate_reason(&reason),
+                                });
+                                continue;
+                            }
                             expected_peers.insert(expected);
                             match swarm.dial(address) {
                                 Ok(()) => {}
@@ -3430,48 +3492,10 @@ fn build_swarm(
         .with_interval(Duration::from_secs(60))
         .with_timeout(Duration::from_secs(10));
 
-    // The standard builder applies libp2p's connection limits only after the
-    // transport emits an inbound connection. Wrap all direct transports so a
-    // single source IP cannot occupy the whole pre-authentication budget with
-    // stalled sockets before authentication. In the default mode QUIC uses the
-    // pinned libp2p-tls stack with X25519MLKEM768, but its TLS PeerId
-    // authentication remains classical. When pinned PQ transport is enabled,
-    // QUIC is omitted so every connection uses the ML-DSA-65/ML-KEM-768 upgrade.
-    let direct_transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> =
-        if let Some(pq_config) = config.pq_transport.clone() {
-            let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-            PerIpPendingTransport::new(
-                libp2p::tcp::tokio::Transport::new(Default::default())
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(security)
-                    .multiplex(libp2p::yamux::Config::default())
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                config.max_connections_per_ip,
-            )
-            .boxed()
-        } else {
-            let noise_direct =
-                libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-            let tcp_transport = libp2p::tcp::tokio::Transport::new(Default::default())
-                .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                .authenticate(noise_direct)
-                .multiplex(libp2p::yamux::Config::default())
-                .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
-            let quic_transport =
-                libp2p::quic::tokio::Transport::new(libp2p::quic::Config::new(keypair))
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
-            PerIpPendingTransport::new(
-                libp2p::core::transport::OrTransport::new(tcp_transport, quic_transport).map(
-                    |connection, _| match connection {
-                        libp2p::futures::future::Either::Left(connection)
-                        | libp2p::futures::future::Either::Right(connection) => connection,
-                    },
-                ),
-                config.max_connections_per_ip,
-            )
-            .boxed()
-        };
-
+    // Direct TCP/QUIC transports are constructed only inside the explicit
+    // direct route below. Managed Tor and external SOCKS5 never instantiate a
+    // direct transport object, so no construction-time or retry path can reuse
+    // one after a privacy-mode selection.
     let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> = if config
         .transport_mode
         .is_managed_tor()
@@ -3512,7 +3536,45 @@ fn build_swarm(
             .boxed()
         }
     } else {
-        direct_transport
+        // The standard builder applies libp2p's connection limits only after
+        // the transport emits an inbound connection. Wrap direct transports so
+        // one source IP cannot occupy the whole pre-authentication budget with
+        // stalled sockets before authentication. Default QUIC uses the pinned
+        // libp2p-tls stack with X25519MLKEM768, but its PeerId authentication
+        // remains classical; pinned PQ mode omits QUIC.
+        if let Some(pq_config) = config.pq_transport.clone() {
+            let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
+            PerIpPendingTransport::new(
+                libp2p::tcp::tokio::Transport::new(Default::default())
+                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                    .authenticate(security)
+                    .multiplex(libp2p::yamux::Config::default())
+                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                config.max_connections_per_ip,
+            )
+            .boxed()
+        } else {
+            let noise_direct =
+                libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
+            let tcp_transport = libp2p::tcp::tokio::Transport::new(Default::default())
+                .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                .authenticate(noise_direct)
+                .multiplex(libp2p::yamux::Config::default())
+                .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
+            let quic_transport =
+                libp2p::quic::tokio::Transport::new(libp2p::quic::Config::new(keypair))
+                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
+            PerIpPendingTransport::new(
+                libp2p::core::transport::OrTransport::new(tcp_transport, quic_transport).map(
+                    |connection, _| match connection {
+                        libp2p::futures::future::Either::Left(connection)
+                        | libp2p::futures::future::Either::Right(connection) => connection,
+                    },
+                ),
+                config.max_connections_per_ip,
+            )
+            .boxed()
+        }
     };
 
     let make_behaviour = |key: &libp2p::identity::Keypair,
@@ -4478,6 +4540,47 @@ mod tests {
     }
 
     #[test]
+    fn managed_tor_traffic_requires_arti_bootstrap_readiness() {
+        let tor = NetworkConfig::managed_tor();
+        let direct = NetworkConfig::direct();
+        assert!(!managed_tor_traffic_allowed(&tor, false));
+        assert!(managed_tor_traffic_allowed(&tor, true));
+        assert!(managed_tor_traffic_allowed(&direct, false));
+        assert!(managed_tor_traffic_allowed(&direct, true));
+    }
+
+    #[test]
+    fn managed_tor_worker_guard_rejects_direct_and_mismatched_onion_dials() {
+        let peer = Identity::generate().expect("peer").peer_id();
+        let other = Identity::generate().expect("other peer").peer_id();
+        let direct = Multiaddr::from_str(&format!("/ip4/127.0.0.1/tcp/4001/p2p/{peer}"))
+            .expect("direct address");
+        let onion = Multiaddr::from_str(&format!(
+            "/onion3/25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid:443/p2p/{peer}"
+        ))
+        .expect("onion address");
+
+        assert!(managed_tor_dial_target(&direct, peer).is_err());
+        assert!(managed_tor_dial_target(&onion, other).is_err());
+        assert!(managed_tor_dial_target(&onion, peer).is_ok());
+    }
+
+    #[test]
+    fn managed_tor_swarm_construction_fails_without_artis_handles() {
+        let identity = Identity::generate().expect("identity");
+        let keypair =
+            libp2p::identity::Keypair::from_protobuf_encoding(&identity.export_keypair_bytes())
+                .expect("keypair import");
+        let (tx, _rx) = tokio_mpsc::channel(4);
+        let config = NetworkConfig::managed_tor();
+        let result = build_swarm(&keypair, &identity, &config, &tx, None);
+        assert!(
+            matches!(result, Err(reason) if reason.contains("handles were not initialized")),
+            "managed Tor must fail closed when Arti handles are missing"
+        );
+    }
+
+    #[test]
     fn managed_tor_onion_binding_timeout_is_bounded_and_allows_slower_round_trips() {
         let direct = NetworkConfig::direct();
         let tor = NetworkConfig::managed_tor();
@@ -5151,6 +5254,35 @@ mod tests {
         assert!(network.dial(direct).is_ok());
         assert_eq!(network.pending_addresses.len(), 1);
         assert!(matches!(commands.try_recv(), Ok(Command::Dial { .. })));
+    }
+
+    #[test]
+    fn managed_tor_public_dial_rejects_every_direct_shape() {
+        let (mut network, _events, mut commands) = network_with_test_channels();
+        network.privacy_status.transport_mode = TransportPrivacyMode::ManagedTor;
+        let peer = Identity::generate().expect("peer").peer_id();
+        let shapes = [
+            format!("/ip4/127.0.0.1/tcp/4001/p2p/{peer}"),
+            format!("/ip6/::1/tcp/4001/p2p/{peer}"),
+            format!("/ip4/127.0.0.1/udp/4001/quic-v1/p2p/{peer}"),
+            format!("/dns4/peer.invalid/tcp/4001/p2p/{peer}"),
+            format!("/ip4/127.0.0.1/tcp/4001/p2p/{peer}/p2p-circuit/p2p/{peer}"),
+        ];
+        for shape in shapes {
+            let address = Multiaddr::from_str(&shape).expect("valid multiaddr");
+            assert!(
+                network.dial(address).is_err(),
+                "managed Tor accepted {shape}"
+            );
+        }
+        assert!(network.pending_addresses.is_empty());
+        assert!(
+            matches!(
+                commands.try_recv(),
+                Err(tokio_mpsc::error::TryRecvError::Empty)
+            ),
+            "no rejected address may reach the worker command queue"
+        );
     }
 
     #[test]

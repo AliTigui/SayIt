@@ -30,8 +30,8 @@ use zeroize::Zeroize;
 
 use crate::model::{
     NetworkInfo, NetworkOptions, Theme, UnlockedInfo, VaultOperation, VaultState,
-    contact_trust_rows, file_picker_hint, file_send_summary, network_settings_details, next_theme,
-    runtime_banner, security_rows,
+    contact_trust_rows, contact_verification_scope_notice, file_picker_hint, file_send_summary,
+    network_settings_details, next_theme, route_status_label, runtime_banner, security_rows,
 };
 
 /// A small Material-inspired token set. These are presentation colors only;
@@ -377,12 +377,10 @@ impl MessengerApp {
 
     fn poll_chat(&mut self) {
         if let Some(chat) = self.chat.as_mut() {
+            // The controller owns the throttled key-age check. Do not start a
+            // refresh here: repaint cadence is irregular and must not control
+            // MLS commit timing.
             chat.poll();
-            // The local key-age policy is enforced here: at most one eligible
-            // group per UI poll, and only when every member is connected.
-            if let Err(error) = chat.refresh_one_due_key() {
-                self.chat_error = Some(format!("Automatic key refresh skipped: {error}"));
-            }
             if let Some(error) = chat.last_error() {
                 self.chat_error = Some(error.to_owned());
                 chat.clear_error();
@@ -1104,7 +1102,7 @@ impl MessengerApp {
             note(
                 ui,
                 p,
-                "Losing this password means permanent loss of the vault; no recovery is offered.",
+                "Losing this password means permanent loss of the vault; no recovery is offered. After creation, the default route is embedded Arti Tor with an onion address: configured, not verified anonymous.",
             );
         });
     }
@@ -1118,6 +1116,11 @@ impl MessengerApp {
                 "Vault location: {}",
                 self.vault.directory().display()
             ));
+            note(
+                ui,
+                p,
+                "Unlocking starts the saved route, which defaults to embedded Arti Tor + onion service. That is a configured route, not verified anonymity.",
+            );
             ui.add_space(12.0);
             ui.label("Password");
             ui.add(TextEdit::singleline(&mut self.password).password(true));
@@ -1180,8 +1183,18 @@ impl MessengerApp {
         });
 
         card(ui, p, |ui| {
-            card_title(ui, p, "Direct connection");
+            card_title(ui, p, "Peer connection");
             let network = self.network_info();
+            let observed_mode = network.as_ref().map(|net| net.privacy.transport_mode);
+            let shown_mode = observed_mode.unwrap_or(self.network_options.transport_mode);
+            ui.label(route_status_label(shown_mode));
+            if observed_mode.is_some_and(|mode| mode != self.network_options.transport_mode) {
+                note(
+                    ui,
+                    p,
+                    "Selected route differs from the running route; lock and unlock the vault to apply it.",
+                );
+            }
             match &network {
                 Some(net) => {
                     ui.label(format!("Status: {}", net.connection));
@@ -1209,6 +1222,11 @@ impl MessengerApp {
                         if let Some(address) = &tor.onion_address {
                             ui.label(format!("Your onion address: {address}"));
                         }
+                        note(
+                            ui,
+                            p,
+                            "Arti bootstrap, onion state and descriptor publication describe the configured route only. They do not establish anonymity, traffic-analysis resistance, or a verified contact.",
+                        );
                     }
                 }
                 None => {
@@ -1241,7 +1259,7 @@ impl MessengerApp {
                 note(
                     ui,
                     p,
-                    "All dials use the configured SOCKS5 proxy; there is no direct listener or local DNS lookup.",
+                    "All dials use the configured SOCKS5 proxy; there is no direct listener or local DNS lookup here. The proxy is NOT verified as Tor, and anonymity is NOT verified.",
                 );
             }
             let (connect, disconnect) = ui
@@ -1280,7 +1298,7 @@ impl MessengerApp {
             note(
                 ui,
                 p,
-                "No setup needed: exchange an address with a peer. No relays or discovery by default.",
+                "Exchange an onion address with a peer. Relays and discovery are off by default. A configured route is not an anonymity proof: read the route status and the Anonymity limits panel before relying on it.",
             );
         });
 
@@ -1288,7 +1306,7 @@ impl MessengerApp {
             note(
                 ui,
                 p,
-                "A fresh install uses embedded Arti Tor with a v3 onion service; startup fails closed if Arti cannot initialize. Direct routes, proxies, relays and discovery are opt-ins.",
+                "A fresh install uses embedded Arti Tor with a v3 onion service; startup fails closed if Arti cannot initialize. This is a configured route, not verified anonymity. Direct routes, proxies, relays and discovery are opt-ins.",
             );
             egui::CollapsingHeader::new("Advanced network settings")
                 .default_open(false)
@@ -1319,6 +1337,7 @@ impl MessengerApp {
                                 }
                             });
                     });
+                    ui.label(self.network_options.route_semantics());
                     if self.network_options.transport_mode.uses_external_socks5()
                         || self.network_options.transport_mode.is_managed_tor()
                     {
@@ -1483,9 +1502,10 @@ impl MessengerApp {
                     p,
                     "Compare these characters with the other person. Do not continue unless they match by an independent channel.",
                 );
+                note(ui, p, contact_verification_scope_notice());
                 ui.label("Enter the SAS you compared");
                 ui.add(TextEdit::singleline(&mut self.entered_sas).hint_text("XXXXX-XXXXX"));
-                if filled_button(ui, p, "Confirm SAS and mark verified") {
+                if filled_button(ui, p, "Confirm SAS and mark contact keys verified") {
                     self.complete_contact_verification();
                 }
             }

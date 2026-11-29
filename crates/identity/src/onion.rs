@@ -12,6 +12,8 @@
 //! onion address, and the validity window contains the current time. A valid
 //! binding is an endpoint identifier claim, not contact-trust promotion.
 
+use std::fmt;
+
 use libp2p_identity::PeerId;
 
 use crate::{
@@ -28,13 +30,25 @@ const HSID_BYTES: usize = 32;
 pub const MAX_ONION_BINDING_BYTES: usize = 4 + 1 + 2 + 128 + HSID_BYTES + 16 + PQ_SIGNATURE_BYTES;
 
 /// A signed claim binding a raw v3 `HsId` to a `PeerId`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OnionBindingProof {
     peer: PeerId,
     hsid: [u8; HSID_BYTES],
     issued_at: u64,
     expires_at: u64,
     signature: Vec<u8>,
+}
+
+impl fmt::Debug for OnionBindingProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OnionBindingProof")
+            .field("peer", &self.peer)
+            .field("hsid", &"<redacted>")
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("signature", &"<redacted>")
+            .finish_non_exhaustive()
+    }
 }
 
 fn signing_bytes(

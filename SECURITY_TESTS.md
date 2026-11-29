@@ -470,3 +470,118 @@ correlatable, Tor is not end-to-end encryption, and endpoint compromise plus
 timing/volume analysis remain in scope. `ExternalSocks5` remains an unverified
 user-supplied proxy route; reachability or an onion address never changes
 contact trust. See `docs/TOR_INTEGRATION.md` for the integration boundary.
+
+## 15. Managed Tor network privacy hardening and external observation (2026-11-29, uncommitted worktree)
+
+Section 15 is the authoritative current gate record for the network-privacy
+workstream. Section 14 remains the historical Arti baseline gate record. All
+results below were executed on the final uncommitted tree, after the diagnostic
+guard fixes. No CI, commit, push, PR, review, merge, release, signed artifact,
+real-Tor-network, two-instance, production privacy, or anonymity claim follows
+from them.
+
+| Gate | Command | Final local result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all` then `cargo fmt --all -- --check` | Passed. |
+| Diff hygiene | `git diff --check` | Passed. |
+| Workspace check | `cargo check --workspace --all-targets` | Passed. |
+| Workspace clippy | `cargo clippy --workspace --all-targets -- -D warnings` | Passed. |
+| Diagnostic guard | `python3 scripts/check_diagnostics.py` | Passed; **82 Rust source files checked**. |
+| Network library | `cargo test -p p2p-network --lib` | Passed; **88 passed, 0 failed, 1 ignored**. The ignored case remains the opt-in real-network Arti test. |
+| Desktop library | `cargo test -p p2p-desktop --lib` | Passed; **24 passed, 0 failed**. |
+| Probe build | `cargo build -p p2p-network --example managed_tor_privacy_probe` | Passed. |
+| External harness | `python3 scripts/network_privacy_harness.py --profile <profile> --cases startup direct-v4 direct-v6 dns relay onion --hold-ms <900|1200> --timeout 45` | Passed in **dual**, **ipv4-only**, **ipv6-only**, and **interface-flap**: **6/6 cases PASS** per profile, **0 FAIL**, **0 INCONCLUSIVE**. The positive detector self-test passed in every run. Evidence is under `/tmp/opencode/network-privacy-evidence/`. |
+| Full workspace aggregate | `cargo test --workspace` | Passed; **475 passed, 0 failed, 1 ignored** across **28 non-empty suite binaries**, one empty `p2p_desktop` main binary, and 11 empty doc-test targets. Breakdown: chat 104, core 4, crypto 9, desktop 24, files 21, groups 30, identity 81, messaging 30, network 108 (88 lib + 20 integration, one ignored opt-in real-network test), security 11, storage 53. Log: `/tmp/opencode/final-network-privacy-workspace-tests.log`. |
+
+New tests added for this workstream include:
+
+- `managed_tor_traffic_requires_arti_bootstrap_readiness` — proves the helper
+  gate withholds Managed Tor traffic until Arti reports bootstrap readiness and
+  does not affect non-managed routes.
+- `managed_tor_worker_guard_rejects_direct_and_mismatched_onion_dials` — proves
+  the worker rejects direct addresses and onion/PeerId mismatches.
+- `managed_tor_swarm_construction_fails_without_artis_handles` — proves managed
+  Tor fails closed if Arti transport handles are missing.
+- `managed_tor_public_dial_rejects_every_direct_shape` — proves IPv4, IPv6,
+  QUIC, DNS, and circuit addresses never reach the worker command queue.
+- `unimplemented_identity_lifecycles_fail_closed`,
+  `disabled_onion_service_and_invalid_continuity_pin_fail_closed`, and
+  `onion_continuity_pin_detects_a_replaced_keystore` — prove identity policy
+  and continuity-pin fail-closed behavior.
+- `tor_status_debug_redacts_public_onion_identity` — proves debug output does
+  not expose the local onion address or raw HsID.
+- `route_semantics_never_presents_socks5_as_tor` — proves GUI wording never
+  presents external SOCKS5 as verified Tor or an anonymity guarantee.
+
+The external harness is not a mock-transport assertion. It runs the real worker
+probe in a Linux user/network/mount namespace with a minimal chroot for Arti's
+strict directory checks, observes all packets with `tcpdump` and process syscalls
+with `strace`, and fails on any packet or socket syscall involving the synthetic
+peer/DNS endpoints or an explicit IPv4/IPv6 bind. Its positive control proves the
+detector catches an intentional direct bind/connect. The Arti relay sockets seen
+in `strace` are expected and are not treated as direct peer exposure.
+
+These gates establish route isolation and absence of prohibited direct peer
+endpoints in the tested isolated cases. They do **not** establish real Arti
+bootstrap, onion descriptor publication, two-instance onion reachability, real
+Internet DNS/IPv6 leak freedom, traffic-correlation resistance, anonymity,
+Arti production maturity, or production readiness. The detailed audit,
+invariants, roadmap, identity analysis, and revised assessment are in
+`docs/NETWORK_PRIVACY_AUDIT.md`; the progress record is
+`NETWORK_PRIVACY_PROGRESS.md`; the decision record is
+`docs/DECISIONS/ADR-0017-managed-tor-network-privacy.md`.
+
+## 16. Real-network Arti, bridge/PT, MLS scheduling, and CI wiring (2026-11-29, uncommitted worktree)
+
+This section extends section 15 with the P0 anonymity-verification work, stable
+bridge/PT configuration, library-owned MLS refresh scheduling, and harness CI
+wiring. It does not supersede section 15's isolated harness results. No CI run,
+commit, push, PR, review, merge, release, real-Internet pcap, traffic-correlation
+test, or anonymity claim follows from these results.
+
+| Gate | Command | Local result |
+| --- | --- | --- |
+| Opt-in real Arti bootstrap + onion publication | `cargo test -p p2p-network --lib opt_in_real_arti -- --ignored --nocapture` | **PASS**: 1 passed, 0 failed, 88 filtered; finished in **27.30 s**. Status reached `bootstrap_ready=true`, `onion_published=true`, and a `.onion` address. The test now creates its private 0700 data dir under `$HOME` (not a world-writable temp parent) with a 600 s timeout and a diagnostic panic that reports the last bootstrap/onion state. Log: `/tmp/opencode/arti-optin-test.log`. |
+| Two-instance real-network reachability probe | `cargo run -p p2p-network --example managed_tor_two_instance_probe` with two private HOME-based Arti dirs | **PASS**: two distinct Arti onion services published; A dialed B via `/onion3/<base32>:443/p2p/<peer-id>`; `a_sees_b=true`, `b_sees_a=true`; exit 0. Evidence: `/tmp/opencode/two-instance-1795967767/`. |
+| Real-network syscall observation | `strace -f -qq -xx -s 256 -e trace=%network` around the two-instance probe | **Observed**: 17 connects, all to standard Tor relay ports (143/443/9001/9200/6881/10138/18360); 5 IPv6 connects all `ENETUNREACH` (no global IPv6 route); 0 `bind()`, 0 `listen()`, 0 port-53 syscalls; 494 `sendto` TLS writes on relay sockets. This is syscall-level evidence, **not** packet capture. Raw trace and decoded summary are in the evidence directory. |
+| Real packet capture attempt | `tcpdump -i wlp3s0 'udp port 53'` | **Blocked**: `You don't have permission ... CAP_NET_RAW may be required`; passwordless `sudo` is unavailable, and `unshare -Ur` capabilities do not apply to host-owned interfaces. No real-Internet pcap result is claimed. |
+| Bridge/PT validation tests | `cargo test -p p2p-network --lib bridge_mode` and `valid_pt_bridge` | **PASS**: both tests. Default is `TorBridgeMode::Disabled`; empty sets, direct (non-PT) bridge lines, missing PT binaries, and relative binary paths fail closed; a valid explicit obfs4-style configuration builds an Arti client config. |
+| MLS refresh scheduler test | `cargo test -p p2p-chat --lib poll_throttles_automatic_refresh` | **PASS**: 1 passed, 0 failed; finished in 4.68 s. A `poll()` tick starts exactly one signed Update commit for an overdue group, an 8-tick event burst inside the throttle starts none, and an elapsed throttle permits exactly one more. |
+| Diagnostic guard with new probe | `python3 scripts/check_diagnostics.py` | **PASS**: 83 Rust source files checked (up from 82; the new example is included). |
+| Final static gates (after all edits) | `cargo fmt --all -- --check`, `git diff --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings` | **PASS**: all four. Clippy initially flagged an argument-less `format!` in the new bridge test; it was replaced with `.to_owned()` and the rerun passed. |
+| Focused libraries (after all edits) | `cargo test -p p2p-network --lib`, `cargo test -p p2p-desktop --lib` | **PASS**: network **90 passed, 0 failed, 1 ignored** (the opt-in real-network test); desktop **24 passed, 0 failed**. |
+| Final harness rerun | `scripts/network_privacy_harness.py --profile <dual\|ipv4-only\|ipv6-only\|interface-flap> --cases startup direct-v4 direct-v6 dns relay onion --hold-ms 900 --timeout 45` | **PASS**: 6/6 cases and a positive detector control in each profile. Evidence: `/tmp/opencode/network-privacy-evidence-final/`. |
+| Locked probe build | `cargo check --locked -p p2p-network --example managed_tor_privacy_probe` | **PASS**: the updated `Cargo.lock` supports the CI job's `--locked` build. |
+
+New/changed behavior covered here:
+
+- `TorBridgeMode::{Disabled, Bridges}` and `ManagedPtTransport` add stable
+  Arti `pt-client` support. `pt-client` implies `bridge-client` and is pinned at
+  `0.48.0`; no experimental API, restricted discovery, or `__is_experimental`
+  feature is enabled. `tor-ptmgr 0.48.0` is added to the lockfile.
+- Bridge mode requires PT protocols for every bridge line, absolute literal
+  executable PT binaries supplied by the operator, bounded lines/arguments,
+  and no bridge-less fallback. Compiled-in direct fallback caches are cleared.
+  Real obfs4/snowflake bootstrap is **not** verified: no PT binary or working
+  bridge line was available locally.
+- MLS key-age refresh is now library-owned in `MessengerController::poll()`,
+  with a monotonic 2 s check throttle and at most one due Update commit per
+  tick. The desktop no longer calls `refresh_one_due_key()` from its repaint
+  path. Peer frames do not supply timing or start commits. This is bounded
+  key-age scheduling, not full PCS or recovery from continuing compromise.
+- `.github/workflows/security.yml` gains the
+  `network-privacy-observation` job on pinned `ubuntu-24.04`. It installs
+  `iproute2`, `tcpdump`, `strace`, preflights `sudo unshare -Urmn true`, builds
+  the probe with `--locked`, runs the six harness cases in the `dual` profile,
+  requires the positive detector self-test, has no `continue-on-error` or
+  `--skip-self-test`, uploads evidence, and is restricted to same-repository
+  events so fork PRs do not execute checkout code under `sudo`. No CI run is
+  claimed for this uncommitted tree.
+
+The opt-in and two-instance probes show that real Arti bootstrap, onion
+publication, and mutually authenticated onion reachability work in this
+environment. They do **not** establish real-Internet pcap-level DNS/IPv6 leak
+freedom, anonymity, unlinkability, traffic-analysis resistance, bridge/PT
+bootstrap, or production readiness. Detailed evidence and boundary notes are in
+`/tmp/opencode/two-instance-1795967767/EVIDENCE.md`, `docs/TOR_INTEGRATION.md`,
+`docs/CI_LIMITATIONS.md`, and `docs/NETWORK_PRIVACY_AUDIT.md`.

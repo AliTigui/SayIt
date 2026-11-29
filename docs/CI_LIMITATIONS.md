@@ -16,6 +16,14 @@ the current worktree; the workflow has not been executed from this checkout.
   30 seconds with bounded input size, timeout, and RSS.
 - Dependency policy: pins `cargo-audit 0.23.0` and `cargo-deny 0.22.1`, verifies
   their reported versions, and checks both root and fuzz lockfiles.
+- Isolated direct-leak observation (`network-privacy-observation` job): on
+  `ubuntu-24.04`, installs `iproute2`, `tcpdump` and `strace`, preflights
+  `sudo unshare -Urmn true`, builds `managed_tor_privacy_probe` with `--locked`,
+  and runs `scripts/network_privacy_harness.py` in the `dual` profile with all
+  six cases. The job requires the harness's positive detector control to pass;
+  it fails with no `continue-on-error` and no `--skip-self-test`. It is restricted
+  to same-repository events so checkout-controlled code is not executed with
+  `sudo` for fork PRs. Pcap evidence is uploaded as an artifact.
 
 `scripts/list_fuzz_targets.py` fails closed if any required codec,
 trust/contact, or at-rest boundary target is missing or duplicated.
@@ -23,9 +31,16 @@ trust/contact, or at-rest boundary target is missing or duplicated.
 ## What these gates do not verify
 
 - No anonymity or Tor claim. A configured SOCKS5 route is not verified Tor, and
-  the gates do not test proxy identity, DNS/IPv6 leaks, relay-reservation leaks,
-  reachability, timing correlation, unlinkability, or traffic-analysis defense.
-- No two-machine, NAT traversal, relay, or packet-capture test.
+  the gates do not test proxy identity, real-Internet DNS/IPv6 leaks,
+  relay-reservation leaks, reachability, timing correlation, unlinkability, or
+  traffic-analysis defense.
+- No real Tor bootstrap or onion publication test, no two-instance/onion
+  reachability test, no NAT traversal test, and no real-Internet packet capture.
+  The `network-privacy-observation` job captures packets only inside an isolated
+  synthetic network namespace with synthetic peer and DNS endpoints; it proves
+  absence of prohibited direct-peer endpoints in those cases, not anonymity or
+  real Tor behavior. GitHub-hosted runner kernel/user-namespace availability can
+  make this job environment-sensitive; it is evidence, not a security property.
 - No visual GUI inspection, user/manual trial, or platform installer execution.
 - No long coverage-guided fuzz campaign, corpus minimization, crash triage, or
   coverage measurement. The workflow runs only short smoke campaigns.
@@ -34,9 +49,10 @@ trust/contact, or at-rest boundary target is missing or duplicated.
   reproducibility proof.
 - No external security audit, code review approval, merge, release, production
   deployment, or operational monitoring.
-- No claim that passing these tools establishes forward secrecy, automatic key
-  refresh, full post-quantum protection, rollback safety, or a fully
-  compromised-endpoint defense.
+- No claim that passing these tools establishes complete forward secrecy or
+  post-compromise security, full post-quantum protection, rollback safety, or a
+  fully compromised-endpoint defense. The library-owned, throttled MLS age check
+  is exercised by unit tests, not by these CI gates.
 
 For local evidence actually executed in the current worktree, see
 `SECURITY_TESTS.md` and `SECURITY_FINAL_REPORT.md`. Historical CI and release

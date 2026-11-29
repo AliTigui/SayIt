@@ -2,7 +2,7 @@
 
 - Date: 2026-11-28
 - Scope: local, uncommitted worktree based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`. Current source, `docs/TOR_INTEGRATION.md`, and the locally executed gates in `SECURITY_TESTS.md` section 14 are authoritative; older documents that name `522017f`, `34968e4`, `1b17ef7`, `SCHEMA_V5`/`V6`, seven fuzz targets, `ManagedTor` as rejected, no onion service, or old test counts are historical.
-- Evidence boundary: local source review, locally executed Rust tests, local static checks, local advisory/SBOM commands, and official public documentation for Signal/Session comparisons. No CI run, commit, push, PR, review, merge, release, external audit, two-machine trial, packet capture, visual GUI inspection, signed artifact, build attestation, or production-readiness verification is claimed.
+- Evidence boundary: local source review, locally executed Rust tests, local static checks, local advisory/SBOM commands, opt-in real Arti bootstrap/onion-publication and two-instance onion reachability probes with syscall-level observation, and official public documentation for Signal/Session comparisons. No CI run, commit, push, PR, review, merge, release, external audit, real-Internet packet capture, two-machine/user trial, visual GUI inspection, signed artifact, build attestation, traffic-correlation test, or production-readiness verification is claimed.
 
 ## 1. Executive conclusion
 
@@ -10,14 +10,14 @@ The roadmap phases 0–9 were completed as source-backed engineering work with e
 
 - A public-only, persistent trusted-contact workflow now exists with mutual Ed25519/ML-DSA application-signature transcripts, SHA-256 transcript binding, and an out-of-band SAS comparison. A valid proof or certificate never promotes trust by itself.
 - Production application frames use v4 random route tags and group-keyed MAC-based route selection, with fail-closed rejection of malformed, wrong-MAC, cross-conversation, and ambiguous routes.
-- MLS remains the group encryption layer on the pinned hybrid ciphersuite `0x0051` (`MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65`). Key refresh is explicit and bounded, not automatic and not a post-compromise-security guarantee.
+- MLS remains the group encryption layer on the pinned hybrid ciphersuite `0x0051` (`MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65`). Key refresh is now library-owned and bounded: `MessengerController::poll()` performs a throttled key-age check and starts at most one signed Update commit per interval. Peer frames cannot supply refresh timing. This is not full post-compromise security or recovery from continuing compromise.
 - Transport modes are explicit: `ExternalSocks5` is the fail-closed library default, `TorRequired` is an unverified legacy alias, `Direct` is an explicit non-anonymous opt-in, and `ManagedTor` is a real embedded Arti route with a persistent v3 onion service selected by default for fresh GUI installs. No production-grade anonymity claim is made; see ADR-0016 and `docs/TOR_INTEGRATION.md`.
 - The encrypted vault has Argon2id, XChaCha20-Poly1305, profile/conversation-bound AAD, HMAC blind indexes, schema-v7 trusted contacts, and Unix parent-chain/database-sidecar symlink rejection. Whole-vault-plus-anchor restore, Windows reparse points, and compromised-endpoint access remain outside its protection.
 - PQ pins are derived only from verified trusted-contact records; changed pins fail closed until explicit re-verification. PQ transport is opt-in and still anchored by classical `PeerId`s.
 - The offline queue is local, bounded, ciphertext-only, locally expired, and deleted only after a verified MLS receipt. There is no server mailbox and no delivery while both endpoints are offline.
 - Three new fuzz targets and ten workflow targets exist; SBOMs were regenerated deterministically. `cargo-fuzz`, signed releases, build provenance, reproducibility evidence, and long fuzz campaigns remain unavailable locally.
 
-No claim of Tor/onion anonymity or production readiness follows from this work. The managed Tor implementation uses real Arti APIs and reports real status values, but no real bootstrap, onion publication, two-machine reachability, packet capture, or external review was performed. Tor use remains visible to the ISP/local network, entry guards see the source IP, traffic correlation and stable-onion correlation remain possible, Tor is not end-to-end encryption, and endpoint compromise plus timing/volume analysis remain in scope. No full metadata confidentiality, traffic-analysis resistance, default full post-quantum identity, automatic forward secrecy/PCS, legal identity authentication, full rollback protection, external audit, CI success, or production readiness follows either.
+No claim of Tor/onion anonymity or production readiness follows from this work. The managed Tor implementation uses real Arti APIs and reports real status values; an opt-in local test observed real bootstrap and onion publication, and a two-instance probe observed mutually authenticated onion reachability. Real-Internet packet capture, traffic-correlation testing, two-machine/user trials, and external review were not performed. Tor use remains visible to the ISP/local network, entry guards see the source IP, traffic correlation and stable-onion correlation remain possible, Tor is not end-to-end encryption, and endpoint compromise plus timing/volume analysis remain in scope. No full metadata confidentiality, traffic-analysis resistance, default full post-quantum identity, complete forward secrecy/PCS, legal identity authentication, full rollback protection, external audit, CI success, or production readiness follows either.
 
 ## 2. Threat model and decision boundaries
 
@@ -141,7 +141,7 @@ For this project, scores are capped by the absence of external review, current C
 | --- | ---: | ---: | ---: | --- |
 | Cryptographic security | 3/5 | 5/5 | 3/5 | This project uses standard libraries and bounded codecs but has no external review and pins an RC OpenMLS stack. Signal's X3DH/Double Ratchet/PQXDH specifications and published formal analyses support a high evidence score. Session's published protocol uses Signal protocol for 1:1 and sender keys for groups, with V2 in development; no source review here. |
 | Identity authentication | 3/5 | 4/5 | 3/5 | This project has mutual SAS and persistent public-only records, but first use is TOFU-like and SAS does not prove personhood. Signal safety numbers require out-of-band comparison and changes must be manually approved; Signal support explicitly says this does not verify identity. Session Account IDs are Ed25519-derived and pseudonymous, with address-based encryption; no human identity proof is established. |
-| Forward secrecy | 3/5 | 5/5 | 1/5 | This project has MLS epochs and explicit refresh, not automatic rotation or PCS. Signal's Double Ratchet is explicitly designed for forward secrecy and self-healing. Session's current protocol documentation says V2 plans to re-implement PFS, implying the deployed V1 design does not provide it. |
+| Forward secrecy | 3/5 | 5/5 | 1/5 | This project has MLS epochs and library-owned, throttled key-age refresh, but not full automatic rotation, external commits, or PCS. Signal's Double Ratchet is explicitly designed for forward secrecy and self-healing. Session's current protocol documentation says V2 plans to re-implement PFS, implying the deployed V1 design does not provide it. |
 | Post-quantum protection | 3/5 | 4/5 | 1/5 | This project has PQ MLS suite, mandatory PQ admission, and opt-in pinned transport, but classical `PeerId` anchoring remains. Signal publishes PQXDH. Session V2 plans post-quantum cryptography and is still in development. |
 | IP anonymity | 2/5 | 2/5 | 4/5 | This project has embedded Arti managed Tor with real status and binding gates, but no real-network bootstrap/publication test, leak test, packet capture, maturity evaluation, or external review; external SOCKS5 remains unverified. Signal's sealed sender reduces what the service learns about senders but is not an onion/anonymity system. Session documents default onion requests specifically to protect IP addresses, while noting the protocol is limited. No packet capture was performed for any product. |
 | Metadata protection | 2/5 | 3/5 | 4/5 | This project removes stable v4 outer tags and fails closed, but timing/size/volume/peer remain visible and no cover traffic exists. Signal's sealed sender and documented data-minimization reduce service-side metadata, but delivery/contact metadata and phone-number identifiers remain. Session documents minimal metadata and onion routing, but message timestamps, expiry, namespace, recipient Account ID, and swarm routing are visible in the protocol description. |
@@ -188,4 +188,74 @@ For this project, scores are capped by the absence of external review, current C
 
 ## 9. Final claim boundary
 
-This report records what the current local source and gates support. It does **not** certify the application. The largest unresolved gaps are verified anonymity, complete traffic-analysis protection, full post-quantum transport identity, external cryptographic review, current CI evidence for this tree, signed release identity, reproducible build provenance, and two-machine/user validation. No commit, push, pull request, review, merge, release, CI run, or external verification was performed.
+This report records what the current local source and gates support. It does **not** certify the application. The largest unresolved gaps are verified anonymity, real-Internet packet-level leak evidence, complete traffic-analysis protection, full post-quantum transport identity, external cryptographic review, current CI evidence for this tree, signed release identity, reproducible build provenance, real bridge/PT bootstrap, and two-machine/user validation. Real Arti bootstrap/onion publication and two-instance onion reachability were observed locally with syscall-level evidence, which is narrower than packet-level anonymity verification. No commit, push, pull request, review, merge, release, CI run, or external verification was performed.
+
+## 10. Managed Tor network privacy reassessment (2026-11-29)
+
+A source-first audit and an external observation harness were added after the
+original report. The audit found no reachable direct-peer connection path in
+Managed Tor mode, and hardened the remaining non-downgrade gaps: direct
+transport construction was moved into the explicit Direct branch, worker dials
+are revalidated, peer traffic is withheld until Arti bootstrap readiness,
+unsupported identity lifecycles and disabled onion services fail closed, an
+optional onion continuity pin detects a replaced keystore, and diagnostics are
+redacted/bounded. External SOCKS5 wording now explicitly says Tor identity and
+anonymity are NOT verified.
+
+The external harness ran the real worker in Linux network namespaces with
+synthetic peer/DNS endpoints, `tcpdump`, and `strace`. All six cases passed in
+dual-stack, IPv4-only, IPv6-only, and interface-change profiles, and the positive
+detector control proved that an intentional direct bind/connect is detected.
+Final gates for that workstream: `cargo test --workspace` **475 passed,
+0 failed, 1 ignored**; formatting, check, clippy, diagnostic guard, and all
+harness profiles passed. Exact commands, evidence paths, and limitations are in
+`SECURITY_TESTS.md` section 15; the full audit is in
+`docs/NETWORK_PRIVACY_AUDIT.md`. Section 16 records the later opt-in real Arti
+test, two-instance reachability probe, stable bridge/PT configuration,
+library-owned MLS refresh scheduler, and CI harness job.
+
+This improves **IP-leak resistance against direct peer connections**, not
+verified anonymity. Tor use remains visible to the ISP/local network, entry
+guards can observe the source IP, timing/volume correlation remains possible,
+stable onion identities are linkable, and Arti onion services are
+maturity-limited. Real Arti bootstrap/onion publication and a two-instance
+onion connection were subsequently observed locally (see section 16 of
+`SECURITY_TESTS.md`), with syscall-level but not packet-level observation. No
+real Internet DNS/IPv6 pcap proof, traffic-correlation test, real bridge/PT
+bootstrap, production validation, CI run, commit, or release is claimed.
+
+## 11. Follow-on workstreams (2026-11-29, uncommitted)
+
+Three follow-on items are **design-only** and change no product behavior:
+
+- `docs/DECISIONS/ADR-0018-rotating-onion-identities-design.md` defines the
+  rotation, contact-migration, and verification semantics required before any
+  rotation can be enabled. Rotation remains disabled and unsupported lifecycles
+  fail closed.
+- `docs/DECISIONS/ADR-0019-traffic-analysis-defenses-design.md` specifies
+  batching, jitter, bounded padding, and a measured cover-traffic design.
+  **None are implemented**; no anonymity or traffic-analysis-resistance claim
+  is made.
+- `docs/DECISIONS/ADR-0020-external-rollback-anchor-design.md` records why
+  whole-vault rollback protection requires trusted monotonic state outside the
+  vault. No local-only substitute was added.
+
+Implemented follow-on hardening:
+
+- `SECURITY_ARCHITECTURE.md` no longer claims cryptographic erasure from vault
+  destruction or rekeying.
+- Storage path checks reject Windows reparse points for vault ancestors,
+  database sidecars, and attachment blobs, with Unix regression tests. Windows
+  behavior still requires Windows CI before it can be relied upon.
+- GUI route status and SAS wording separate configured routes, observed Arti
+  status, and key-only verification; new model tests reject route/anonymity
+  claims in trust rows and Tor-status rows.
+- Both SPDX baselines and the stale fuzz lockfile were regenerated offline with
+  deterministic verification. `docs/RELEASE_GAP_REGISTER.md` records the
+  remaining failures: current `cargo audit` and `cargo deny` advisories/license
+  gates, no clean-tree CI, no long fuzz campaign, no signed/reproducible builds,
+  and no external review. No policy was weakened to force a green gate.
+
+These additions do not change the anonymity boundary in section 10. No rotation,
+cover traffic, traffic-analysis protection, whole-vault rollback protection, CI
+success, release, or external verification is claimed.

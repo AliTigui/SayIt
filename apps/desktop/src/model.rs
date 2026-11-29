@@ -224,6 +224,45 @@ impl NetworkOptions {
     pub fn supports_direct_discovery(&self) -> bool {
         !self.transport_mode.uses_external_socks5() && !self.transport_mode.is_managed_tor()
     }
+
+    /// Route semantics shown next to the selector. SOCKS5 is never presented
+    /// as verified Tor or as an anonymity guarantee.
+    pub fn route_semantics(&self) -> &'static str {
+        match self.transport_mode {
+            TransportPrivacyMode::ManagedTor => {
+                "Embedded Arti Tor: peer traffic uses onion streams only; Tor use is observable, Arti maturity is limited, and anonymity is not verified."
+            }
+            TransportPrivacyMode::ExternalSocks5 | TransportPrivacyMode::TorRequired => {
+                "External SOCKS5: a local proxy is required, but its Tor identity and anonymity properties are NOT verified."
+            }
+            TransportPrivacyMode::Direct => {
+                "Direct TCP/QUIC: peer connections expose your IP address; this is an explicit non-private route."
+            }
+        }
+    }
+}
+
+/// Always-visible route label. Observed Arti status is not an anonymity proof,
+/// so every route says plainly that it is configured rather than verified.
+pub fn route_status_label(mode: TransportPrivacyMode) -> &'static str {
+    match mode {
+        TransportPrivacyMode::ManagedTor => {
+            "Route: Embedded Arti Tor + onion service (configured; anonymity not verified)"
+        }
+        TransportPrivacyMode::ExternalSocks5 => {
+            "Route: External SOCKS5 (Tor not verified; anonymity not verified)"
+        }
+        TransportPrivacyMode::TorRequired => {
+            "Route: External SOCKS5 legacy alias (Tor not verified; anonymity not verified)"
+        }
+        TransportPrivacyMode::Direct => "Route: Direct TCP/QUIC (IP exposed; not anonymous)",
+    }
+}
+
+/// Scope notice placed next to the displayed SAS. The transcript contains only
+/// key material; it has no route, onion, proxy, or IP input.
+pub fn contact_verification_scope_notice() -> &'static str {
+    "SAS compares key material from the out-of-band verification transcript only. It does not verify Tor, the onion address, the network route, IP hiding, traffic-analysis resistance, or real-world identity."
 }
 
 /// Public network observations passed from the real Swarm worker. The GUI
@@ -602,7 +641,7 @@ pub fn security_rows(
             ),
         },
         StatusRow {
-            label: "Anonymity",
+            label: "Anonymity limits",
             value: anonymity,
         },
     ];
@@ -823,7 +862,7 @@ mod tests {
                     | "Relay observations"
                     | "NAT observation"
                     | "Identify observation"
-                    | "Anonymity"
+                    | "Anonymity limits"
             )
         }) {
             let value = row.value.to_lowercase();
@@ -1150,6 +1189,74 @@ mod tests {
     }
 
     #[test]
+    fn route_semantics_never_presents_socks5_as_tor() {
+        let managed = NetworkOptions::default().route_semantics();
+        let socks = NetworkOptions {
+            transport_mode: TransportPrivacyMode::ExternalSocks5,
+            ..NetworkOptions::default()
+        }
+        .route_semantics();
+        let legacy = NetworkOptions {
+            transport_mode: TransportPrivacyMode::TorRequired,
+            ..NetworkOptions::default()
+        }
+        .route_semantics();
+        let direct = NetworkOptions::direct().route_semantics();
+
+        assert!(managed.contains("Embedded Arti Tor"));
+        assert!(managed.contains("anonymity is not verified"));
+        assert!(socks.contains("NOT verified"));
+        assert!(legacy.contains("NOT verified"));
+        assert!(direct.contains("expose your IP"));
+        assert!(!socks.contains("verified Tor"));
+        assert!(!legacy.contains("anonymity guarantee"));
+    }
+
+    #[test]
+    fn route_status_labels_never_claim_verified_anonymity() {
+        for mode in [
+            TransportPrivacyMode::ManagedTor,
+            TransportPrivacyMode::ExternalSocks5,
+            TransportPrivacyMode::TorRequired,
+            TransportPrivacyMode::Direct,
+        ] {
+            let label = route_status_label(mode);
+            assert!(label.starts_with("Route: "), "{label}");
+            assert!(
+                label.contains("anonymity not verified") || label.contains("not anonymous"),
+                "{label}"
+            );
+            assert!(!label.contains("verified Tor"), "{label}");
+            assert!(!label.contains("anonymous route"), "{label}");
+        }
+        assert!(
+            route_status_label(TransportPrivacyMode::ManagedTor)
+                .contains("configured; anonymity not verified")
+        );
+        assert!(
+            route_status_label(TransportPrivacyMode::ExternalSocks5)
+                .contains("Tor not verified; anonymity not verified")
+        );
+    }
+
+    #[test]
+    fn sas_scope_notice_excludes_route_and_anonymity_claims() {
+        let notice = contact_verification_scope_notice();
+        assert!(notice.contains("SAS compares key material"));
+        assert!(notice.contains("out-of-band verification transcript"));
+        for excluded in [
+            "does not verify Tor",
+            "onion address",
+            "network route",
+            "IP hiding",
+            "traffic-analysis resistance",
+            "real-world identity",
+        ] {
+            assert!(notice.contains(excluded), "missing boundary: {excluded}");
+        }
+    }
+
+    #[test]
     fn network_options_direct_opt_in_is_explicit() {
         let config = NetworkOptions::direct()
             .to_config()
@@ -1372,8 +1479,12 @@ mod tests {
             value("Identify observation").contains("4 identify event(s) observed since startup")
         );
         assert!(value("NAT observation").contains("no AutoNAT observation"));
-        assert!(value("Anonymity").contains("No managed Tor, onion service, I2P, or mixnet"));
-        assert!(value("Anonymity").contains("Tor identity and reachability are not established"));
+        assert!(
+            value("Anonymity limits").contains("No managed Tor, onion service, I2P, or mixnet")
+        );
+        assert!(
+            value("Anonymity limits").contains("Tor identity and reachability are not established")
+        );
     }
 
     #[test]
@@ -1400,16 +1511,33 @@ mod tests {
         };
         assert!(value("Transport mode").contains("Embedded Arti Tor"));
         assert!(!value("Transport mode").contains("Tor not verified"));
-        assert!(value("Anonymity").contains("bootstrap 64%"));
-        assert!(value("Anonymity").contains("ready: off"));
-        assert!(value("Anonymity").contains("blocked: on"));
-        assert!(value("Anonymity").contains("onion state DegradedReachable"));
-        assert!(value("Anonymity").contains("descriptor published"));
-        assert!(value("Anonymity").contains("traffic correlation is possible"));
-        assert!(value("Anonymity").contains("not a production anonymity claim"));
+        assert!(value("Anonymity limits").contains("bootstrap 64%"));
+        assert!(value("Anonymity limits").contains("ready: off"));
+        assert!(value("Anonymity limits").contains("blocked: on"));
+        assert!(value("Anonymity limits").contains("onion state DegradedReachable"));
+        assert!(value("Anonymity limits").contains("descriptor published"));
+        assert!(value("Anonymity limits").contains("traffic correlation is possible"));
+        assert!(value("Anonymity limits").contains("not a production anonymity claim"));
         assert!(value("Tor bootstrap").contains("64% from Arti bootstrap status"));
         assert!(value("Onion service").contains("state DegradedReachable"));
         assert_eq!(value("Local onion address"), "example.onion");
+        let all_values = rows
+            .iter()
+            .map(|row| row.value.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for claim in [
+            "verified anonymity",
+            "anonymity is verified",
+            "anonymous route",
+            "traffic-analysis resistance is provided",
+            "sas verified this route",
+        ] {
+            assert!(
+                !all_values.contains(claim),
+                "Tor status must not claim verification: {claim}"
+            );
+        }
     }
 
     #[test]
@@ -1489,6 +1617,17 @@ mod tests {
         let joined = trust.join("\n");
         assert!(!joined.contains("private"));
         assert!(!joined.contains("seed"));
+        let all_values = rows
+            .iter()
+            .map(|row| row.value.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for route_term in ["tor", "socks", "onion", "route", "anonymity", "ip hiding"] {
+            assert!(
+                !all_values.contains(route_term),
+                "contact trust must not imply a route claim: {route_term}"
+            );
+        }
     }
 
     #[test]
