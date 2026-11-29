@@ -18,7 +18,7 @@ use egui::{
 };
 use p2p_chat::{
     ChannelGroupStatus, ContactTrustPolicy, MessengerController, PeerId, QuarantineDeletionPolicy,
-    ReleaseApproval, TransferDirection, parse_address, parse_peer_id,
+    ReleaseApproval, TransferDirection, parse_address_for_mode, parse_peer_id,
 };
 use p2p_core::AppInfo;
 use p2p_identity::Identity;
@@ -355,15 +355,23 @@ impl MessengerApp {
     }
 
     pub fn network_info(&self) -> Option<NetworkInfo> {
-        self.chat.as_ref().map(|chat| NetworkInfo {
-            connection: chat.connection_state().description(),
-            listen_addresses: chat
-                .listen_addresses()
-                .iter()
-                .map(|address| address.to_string())
-                .collect(),
-            connected_peers: chat.connection_state().connected_count(),
-            privacy: chat.network_privacy_status().clone(),
+        self.chat.as_ref().map(|chat| {
+            let privacy = chat.network_privacy_status().clone();
+            let tor = privacy
+                .transport_mode
+                .is_managed_tor()
+                .then(|| chat.network_tor_status());
+            NetworkInfo {
+                connection: chat.connection_state().description(),
+                listen_addresses: chat
+                    .listen_addresses()
+                    .iter()
+                    .map(|address| address.to_string())
+                    .collect(),
+                connected_peers: chat.connection_state().connected_count(),
+                privacy,
+                tor,
+            }
         })
     }
 
@@ -421,7 +429,7 @@ impl MessengerApp {
         let address = if relay_only {
             None
         } else {
-            match parse_address(&self.peer_address) {
+            match parse_address_for_mode(&self.peer_address, self.network_options.transport_mode) {
                 Ok(address) => Some(address),
                 Err(error) => {
                     self.chat_error = Some(error.to_string());
@@ -1184,13 +1192,42 @@ impl MessengerApp {
                             ui.label(format!("Listening on: {address}"));
                         }
                     }
+                    if let Some(tor) = &net.tor {
+                        ui.label(format!(
+                            "Tor bootstrap: {}% · ready: {} · blocked: {}",
+                            tor.bootstrap_percent, tor.bootstrap_ready, tor.bootstrap_blocked
+                        ));
+                        ui.label(format!(
+                            "Onion service: {} · descriptor {}",
+                            tor.onion_state,
+                            if tor.onion_published {
+                                "published"
+                            } else {
+                                "not published"
+                            }
+                        ));
+                        if let Some(address) = &tor.onion_address {
+                            ui.label(format!("Your onion address: {address}"));
+                        }
+                    }
                 }
                 None => {
                     ui.label("Network worker is not running.");
                 }
             }
             ui.add_space(8.0);
-            if self.network_options.dial_policy == DialPolicy::RelayOnly {
+            if self.network_options.transport_mode.is_managed_tor() {
+                ui.label("Onion peer address (must include /p2p/<peer-id>)");
+                ui.add(
+                    TextEdit::singleline(&mut self.peer_address)
+                        .hint_text("/onion3/<56-char-onion>:443/p2p/12D3…"),
+                );
+                note(
+                    ui,
+                    p,
+                    "Managed Tor uses Arti onion streams only; direct addresses, proxies and relays are rejected.",
+                );
+            } else if self.network_options.dial_policy == DialPolicy::RelayOnly {
                 ui.label("Destination Peer ID (relay-only route)");
                 ui.add(TextEdit::singleline(&mut self.peer_address).hint_text("12D3Koo…"));
             } else {
@@ -1251,7 +1288,7 @@ impl MessengerApp {
             note(
                 ui,
                 p,
-                "The default route is external SOCKS5 and fails closed until a proxy is set; all optional discovery and relays are off.",
+                "A fresh install uses embedded Arti Tor with a v3 onion service; startup fails closed if Arti cannot initialize. Direct routes, proxies, relays and discovery are opt-ins.",
             );
             egui::CollapsingHeader::new("Advanced network settings")
                 .default_open(false)
@@ -1264,6 +1301,10 @@ impl MessengerApp {
                             .selected_text(self.network_options.transport_mode.description())
                             .show_ui(ui, |ui| {
                                 for (mode, label) in [
+                                    (
+                                        TransportPrivacyMode::ManagedTor,
+                                        "Embedded Arti Tor + onion service",
+                                    ),
                                     (TransportPrivacyMode::Direct, "Direct TCP/QUIC"),
                                     (
                                         TransportPrivacyMode::ExternalSocks5,
@@ -1278,19 +1319,31 @@ impl MessengerApp {
                                 }
                             });
                     });
-                    if self.network_options.transport_mode.uses_external_socks5() {
-                        // The fail-closed route has no listener, so relay-server
-                        // and direct-discovery settings cannot work with it.
+                    if self.network_options.transport_mode.uses_external_socks5()
+                        || self.network_options.transport_mode.is_managed_tor()
+                    {
+                        // These routes have no direct listener, so relay-server
+                        // and direct-discovery settings cannot work with them.
                         self.network_options.relay_mode = RelayMode::Off;
                         self.network_options.enable_mdns = false;
+                        self.network_options.enable_kad = false;
+                        self.network_options.kad_bootstrap_peers.clear();
                         self.network_options.enable_autonat = false;
                         self.network_options.enable_dcutr = false;
+                        self.network_options.relay_servers.clear();
+                        if self.network_options.transport_mode.is_managed_tor() {
+                            self.network_options.dial_policy = DialPolicy::DirectAllowed;
+                        }
                     }
-                    ui.label("SOCKS5 proxy address (IP:port, e.g. 127.0.0.1:9050)");
-                    ui.add(
-                        TextEdit::singleline(&mut self.network_options.socks5_proxy)
-                            .hint_text("127.0.0.1:9050"),
-                    );
+                    if self.network_options.transport_mode.uses_external_socks5() {
+                        ui.label("SOCKS5 proxy address (IP:port, e.g. 127.0.0.1:9050)");
+                        ui.add(
+                            TextEdit::singleline(&mut self.network_options.socks5_proxy)
+                                .hint_text("127.0.0.1:9050"),
+                        );
+                    } else {
+                        self.network_options.socks5_proxy.clear();
+                    }
                     ui.checkbox(
                         &mut self.network_options.enable_identify,
                         "Identify (bounded protocol metadata)",
@@ -1300,26 +1353,29 @@ impl MessengerApp {
                         "Ping (low frequency)",
                     );
                     ui.add_enabled(
-                        !self.network_options.transport_mode.uses_external_socks5(),
+                        self.network_options.supports_direct_discovery(),
                         egui::Checkbox::new(
                             &mut self.network_options.enable_mdns,
                             "mDNS local discovery (advisory only)",
                         ),
                     );
-                    ui.checkbox(
-                        &mut self.network_options.enable_kad,
-                        "Kademlia discovery (user-supplied bootstrap peers only)",
+                    ui.add_enabled(
+                        self.network_options.supports_direct_discovery(),
+                        egui::Checkbox::new(
+                            &mut self.network_options.enable_kad,
+                            "Kademlia discovery (user-supplied bootstrap peers only)",
+                        ),
                     );
                     ui.add_enabled(
-                        !self.network_options.transport_mode.uses_external_socks5(),
+                        self.network_options.supports_direct_discovery(),
                         egui::Checkbox::new(
                             &mut self.network_options.enable_autonat,
                             "AutoNAT best-effort status probe",
                         ),
                     );
                     ui.add_enabled(
-                        self.network_options.dial_policy != DialPolicy::RelayOnly
-                            && !self.network_options.transport_mode.uses_external_socks5(),
+                        self.network_options.supports_direct_discovery()
+                            && self.network_options.dial_policy != DialPolicy::RelayOnly,
                         egui::Checkbox::new(
                             &mut self.network_options.enable_dcutr,
                             "DCUtR hole punching when a relayed path exists",
@@ -1354,6 +1410,7 @@ impl MessengerApp {
                                 ];
                                 for (mode, label) in modes.into_iter().filter(|(mode, _)| {
                                     !self.network_options.transport_mode.uses_external_socks5()
+                            && !self.network_options.transport_mode.is_managed_tor()
                                         || *mode != RelayMode::Server
                                 }) {
                                     ui.selectable_value(

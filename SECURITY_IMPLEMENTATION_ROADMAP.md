@@ -1,10 +1,14 @@
 # Security Implementation Roadmap
 
-> Evidence boundary (2026-11-28): this roadmap was written after a source-first
-> audit at `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`; the worktree now
-> contains uncommitted hardening. Historical documentation refers to older
-> trees and defaults; the current source is authoritative. Everything below is local engineering
-> evidence, not CI, release, external audit, two-machine, packet-capture, or
+> Evidence boundary (2026-11-29): the original roadmap was written after a
+> source-first audit at `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`; the
+> current uncommitted worktree is based on
+> `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0` and adds embedded Arti
+> `0.48.0` managed Tor. Historical documentation refers to older trees,
+> defaults, and rejected-ManagedTor statements; the current source,
+> `docs/TOR_INTEGRATION.md`, and `SECURITY_TESTS.md` section 14 are authoritative.
+> Everything below is local engineering evidence, not CI, release, external
+> audit, real-network Tor bootstrap, two-machine onion, packet-capture, or
 > production-readiness evidence.
 
 ## 1. Evidence policy
@@ -31,7 +35,7 @@ a human contact. A passed unit test is not an external audit.
 | Application wire | Production v4 `P2P4` envelope with fresh random route tag and nonce, exporter-wrapped MLS ciphertext, group-keyed exporter MAC; v1–v3 rejected in production | `crates/messaging/src/envelope.rs`, `crates/chat/src/controller.rs` |
 | Setup/file authentication | Signed PQ v5 setup over `/p2p-messenger/mls-setup/2` and signed PQ v3 file frames, with self-contained `PqIdentityProof`, role signatures, suite `0x0051`, transaction/peer binding, legacy versions adversarial-only | `crates/chat/src/setup.rs`, `crates/files/src/frame.rs`, `crates/identity/src/pq.rs` |
 | Identity primitives | Independent classical and ML-DSA-65 roles, certificates with expiry/revocation, authenticated root rotation, PeerId binding, bounded identity export, redacted `Debug` | `crates/identity/src/{lib.rs,bundle.rs,certificate.rs,pq.rs,rotation.rs,envelope.rs}` |
-| Transport | `TransportPrivacyMode::ExternalSocks5` is the fail-closed default: user-supplied SOCKS5 proxy required, no direct listener, no direct fallback, no QUIC in that mode; legacy `TorRequired` keeps the same behavior; `ManagedTor` is reserved and rejected; direct mode is explicit opt-in and labelled non-anonymous; relay-only policy is separate | `crates/network/src/{privacy.rs,socks5.rs,lib.rs}` |
+| Transport | Library `ExternalSocks5` is the fail-closed default: user-supplied SOCKS5 proxy required, no direct listener, no direct fallback, no QUIC in that mode; legacy `TorRequired` keeps that unverified behavior; fresh GUI installs select real embedded Arti `ManagedTor` with an application-private v3 onion service; direct mode is explicit opt-in and labelled non-anonymous; relay-only policy is separate | `crates/network/src/{privacy.rs,socks5.rs,lib.rs,tor/mod.rs,tor/runtime.rs,tor/transport.rs,onion_binding.rs}` |
 | PQ transport | Optional `/p2p-messenger/noise-pq/1` layered ML-DSA-65 pin check plus authenticated ML-KEM-768 exchange and sequence-bound AEAD framing; disabled by default and not a PQ PeerId | `crates/network/src/pq_transport.rs`, `crates/network/src/pq_auth.rs` |
 | Storage | Argon2id-wrapped random master key (new vault defaults 96 MiB/t=4/p=1, weak-vault rewrap), HKDF subkeys, XChaCha20-Poly1305 records, HMAC blind indexes, schema v4 control digest log and vault-local anchor, schema v5/v6 encrypted MLS state, schema-v7 encrypted trusted contacts, restricted Unix permissions | `crates/storage/src/{lib.rs,control_log.rs,mls_state.rs,mls_provider.rs}`, `crates/crypto/src/subkeys.rs` |
 | Resource controls | Bounded codecs, pending-socket caps, per-IP pre-auth admission, aggregate and per-protocol request budgets, rate-limiter cleanup, offline queue cap 16, file transfer inactivity deadline | `crates/network/src/lib.rs`, `crates/chat/src/controller.rs`, `crates/files/src/transfer.rs` |
@@ -45,16 +49,16 @@ compromised-endpoint protection, or production readiness.
 
 | Phase | Status | Source-backed result |
 | --- | --- | --- |
-| 0 — source-first audit | Implemented | This roadmap was created after source-first inspection of the dirty worktree at `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`; stale documentation is explicitly superseded by current source. |
+| 0 — source-first audit | Implemented | This roadmap was created after source-first inspection of an earlier dirty tree at `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`; current work is based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`. Stale documentation is explicitly superseded by current source. |
 | 1 — contact identity and trust | Implemented with claim limits | `crates/identity/src/trust.rs`, schema-v7 encrypted `trusted_contacts`, controller trust policy/verification APIs, and GUI trust actions. Identity library **74 passed, 0 failed**; trust integration **2 passed, 0 failed**; desktop GUI library **24 passed, 0 failed**. |
-| 2 — route honesty | Partial by design | `ExternalSocks5` is the fail-closed default, `TorRequired` is a legacy alias, `ManagedTor` is rejected, and no public listener exists in that mode. Network library **62 passed, 0 failed**; GUI library **24 passed, 0 failed**. Managed Tor/onion remains deferred in ADR-0015. |
+| 2 — route honesty | Source-implemented; runtime unverified | Embedded Arti `ManagedTor` uses real status/onion APIs with strict validation and an ML-DSA-65 binding gate; fresh GUI installs select it. Library default remains fail-closed `ExternalSocks5` and legacy `TorRequired` is unverified. Network and GUI focused gates passed; full workspace evidence is in section 14. No real bootstrap, publication, leak, packet-capture, or production anonymity evidence; see ADR-0016. |
 | 3 — metadata review | Implemented as a bounded review | v4 malformed-header, wrong-MAC, cross-conversation, and ambiguous-route tests were added and passed; `docs/METADATA_VISIBILITY.md` records observer-by-observer visibility. Batching, jitter, idle padding, and cover traffic were reviewed and not introduced. |
 | 4 — key age/refresh | Implemented | Bounded `KeyRefreshPolicy`, persisted local timestamp, explicit due detection and refresh APIs, and no automatic timer or remote trigger. Targeted key-refresh tests **2 passed, 0 failed**; chat library **82 passed, 0 failed** in the final workspace aggregate. This is scheduling, not post-compromise security. |
 | 5 — local storage hardening | Implemented | Unix parent-chain and database-sidecar symlink rejection added in `crates/storage/src/lib.rs`; targeted vault tests **2 passed, 0 failed**. |
 | 6 — PQ pins | Implemented with fail-closed lifecycle | Pins come only from verified trusted-contact records; changed pins require explicit re-verification. Identity changed-pin and chat pin tests passed. |
 | 7 — offline delivery | Implemented without a mailbox | Local 24-hour expiry, fresh local expiry for legacy records, bounded queue, and verified-receipt deletion. Offline helper tests passed; chat offline integration **2 passed, 0 failed**. No central mailbox or server trust was introduced. |
 | 8 — supply chain/release | Implemented with documented gaps | Ten fuzz targets are declared and boundary coverage is checked by `scripts/list_fuzz_targets.py`; workflow pins `cargo-fuzz 0.13.2`, `cargo-audit 0.23.0`, and `cargo-deny 0.22.1`; committed root/fuzz SBOM baselines are compared with fresh generation. `cargo-fuzz`, signing keys, build provenance, reproducible builds, long coverage-guided campaigns, and CI execution remain unavailable locally. |
-| 9 — full regression | Resolved locally | Formatting, diff hygiene, diagnostics, workspace check/clippy/test, GUI/native, fuzz check/clippy, root/fuzz audit/deny, and deterministic SBOM regeneration were run on the current tree. Final serialized workspace aggregate: **442 passed, 0 failed**. Exact results are in `SECURITY_TESTS.md` section 13 and `SECURITY_FINAL_REPORT.md`. No CI or external evidence is claimed. |
+| 9 — full regression | Resolved locally | Current-tree formatting, `git diff --check`, workspace check and clippy, focused network (80/0/1 ignored) and desktop (23/0) tests, deterministic root SBOM regeneration (747 packages/3065 relationships), and `cargo test --workspace` (**466 passed, 0 failed, 1 ignored**; 28 non-empty suites) passed. A source review fix made IP-less onion inbound streams use a bounded no-IP admission bucket instead of being dropped; no real-network evidence follows. Exact commands and boundaries are in `SECURITY_TESTS.md` section 14; older 442/0 evidence is historical. No CI, fuzz, audit/deny, GUI-feature, native-feature, external, or production evidence is claimed for this Arti workstream. |
 
 ## 3. Original weakness analysis and implementation plan (historical baseline)
 
@@ -116,49 +120,53 @@ the real-world person expected, no automatic trust from network connectivity,
 no anonymous identity, and no PQ transport identity merely because a contact
 record contains a PQ proof.
 
-### Phase 2 — Managed Tor and onion-service architecture (Critical; partial)
+### Phase 2 — Managed Tor and onion-service architecture (source-implemented; runtime unverified)
 
-**Implemented slice (2026-11-28).** `crates/network/src/privacy.rs` now has
-`Direct`, `ExternalSocks5`, legacy `TorRequired`, and reserved `ManagedTor`.
-Default configuration is `ExternalSocks5`; `validate_config` in
-`crates/network/src/lib.rs` rejects `ManagedTor` instead of substituting a
-proxy or opening a listener. GUI text says external SOCKS5 is not verified Tor
-and that managed onion services are unavailable. This is route honesty and
-fail-closed validation, not a Tor implementation.
+**Implemented (2026-11-29).** `ManagedTor` is a real embedded Arti `0.48.0`
+runtime. `crates/network/src/tor/runtime.rs` creates an unbootstrapped
+`TorClient`, drives real `bootstrap_events()`, publishes a persistent v3 onion
+service through upstream `launch_onion_service`, and derives status from
+`bootstrap_status()` and onion-service status events. Shutdown aborts tasks and
+drops Arti handles; no experimental stop API is used. There is no installed Tor
+daemon, Tor Browser, SOCKS5 proxy, external service, manual circuit, or
+environment override in managed mode.
 
-**Baseline weakness (historical).** No managed Tor runtime, bootstrap verification,
-onion-service lifecycle, `.onion` validation, or evidence that an external
-proxy is Tor exists. No custom onion protocol is acceptable.
+**Strict boundary.** `validate_config` rejects an external proxy, mDNS,
+Kademlia, AutoNAT, DCUtR, relay client/server mode, configured relays, and
+`DialPolicy::RelayOnly`. Only
+`/onion3/<56-char-v3-address>:<port>/p2p/<peer-id>` is accepted. Startup errors
+surface to the GUI and leave networking disabled. Inbound service streams and
+outbound Arti streams both use the same Noise/PQ, Yamux, request-response, and
+mandatory ML-DSA-65 admission stack. A signed `OnionBindingProof` binds the raw
+`HsId`, `PeerId`, nonce, and validity window to the verified PQ identity; it
+never promotes contact trust. The legacy `Unverified`, `Verified`, `Changed`,
+and `Compromised` states are unchanged.
 
-**Relevant files.** `crates/network/src/{lib.rs,privacy.rs,socks5.rs}`,
-`apps/desktop/src/{app.rs,model.rs}`, `Cargo.toml`, `Cargo.lock`,
-`docs/DECISIONS/ADR-0015-upstream-arti-managed-tor-deferred.md`.
+**Relevant files.** `crates/network/src/{privacy.rs,lib.rs,onion_binding.rs}`,
+`crates/network/src/tor/{address.rs,runtime.rs,transport.rs,mod.rs}`,
+`crates/identity/src/onion.rs`, `apps/desktop/src/{app.rs,model.rs}`,
+`Cargo.toml`, `Cargo.lock`, `docs/DECISIONS/ADR-0016-upstream-arti-managed-tor-onion-services.md`,
+and `docs/TOR_INTEGRATION.md`.
 
-**Remaining changes.** Integrate maintained upstream Arti/Tor control and
-onion-service APIs under a dedicated feature and ADR amendment. In managed
-mode require observed bootstrap state, a local-only application listener, v3
-onion service, onion address bound into the authenticated contact identity,
-and fail-closed behavior when Tor stops. Keep `DialPolicy::RelayOnly`, external
-SOCKS5, and direct as distinct, honestly labelled policies with no silent
-transition.
+**Dependencies.** Pinned `arti-client`, `tor-hsservice`, `tor-hscrypto`,
+`tor-rtcompat`, `tor-cell`, `tor-config`, `fs-mistrust`, and `safelog` come from
+the Arti 0.48.0 release. Experimental API/config features are excluded.
+`rusqlite` is pinned to `=0.40.0` to satisfy `tor-dirmgr 0.48.0` and avoid two
+`libsqlite3-sys` copies linking SQLite. See `docs/DEPENDENCIES.md`.
 
-**Dependencies.** Upstream API investigation and ADR-0015 are complete; the
-upstream crates are not in the local lockfile or cache and are not yet
-integrated. GUI status already distinguishes managed Tor (unavailable) from
-configured external SOCKS5.
+**Verification.** Focused network and desktop tests, workspace check, and the
+full local workspace aggregate were run; exact counts are in section 14. The
+ignored opt-in real-network test was not run. Real bootstrap, descriptor
+publication, two-instance onion connection, DNS/IPv6 leak, packet-capture, and
+two-machine tests remain required before any anonymity claim.
 
-**Verification (historical baseline; current count in section 13).** Local
-`cargo test -p p2p-network --lib` passed **62 passed, 0 failed** on the final
-tree, including mode-validation and no-direct-listener tests; local
-`cargo test -p p2p-desktop --features gui --lib` passed **24 passed, 0 failed**,
-including the GUI non-claim assertions. Integration tests with a controlled
-Arti/Tor environment, `.onion` parsing tests, packet capture for no DNS/direct
-leak, UDP/QUIC fallback tests, stop-on-Tor-failure tests, and two-machine tests
-remain required before any anonymity claim and were not run.
-
-**Non-guarantees.** The product says “external SOCKS5 route configured, Tor not
-verified”. Relay-only still exposes the source IP to the relay. Direct remains
-non-anonymous. `ManagedTor` is rejected in this build.
+**Non-guarantees.** The GUI now distinguishes real Arti status from verified
+anonymity. Tor use is visible to the ISP/local network, entry guards see the
+source IP, traffic correlation and stable-onion correlation remain possible,
+Tor is not end-to-end encryption, and endpoint compromise plus timing/volume
+analysis remain in scope. Arti onion services are maturity-limited; this is not
+production-grade anonymity. Relay-only still exposes the source IP to the
+relay, and direct/external SOCKS5 remain non-anonymous configurations.
 
 ### Phase 3 — Metadata and traffic-analysis reduction (High)
 
@@ -315,12 +323,13 @@ scores based only on implemented and verified evidence.
 ## 5. Current non-guarantees
 
 This roadmap itself changes no behavior. After the implemented phases, the
-product still does not provide verified Tor/onion anonymity, complete
-traffic-analysis resistance, full-vault rollback resistance, a complete
+product has an embedded Arti Tor route but still does not provide verified
+Tor/onion anonymity, production-grade Arti onion-service maturity evidence,
+complete traffic-analysis resistance, full-vault rollback resistance, a complete
 application ACL for parent/default channel metadata, automatic MLS recovery,
 a server mailbox, signed release identity, build provenance, reproducible-build
 evidence, or protection against a compromised endpoint. A persistent
 trusted-contact workflow now exists, but it is public-only, first-contact
 TOFU-like, and does not prove legal identity. Local tests recorded in older
-`SECURITY_TESTS.md` sections are historical; section 13 records the current
+`SECURITY_TESTS.md` sections 1–13 are historical; section 14 records the current
 tree.

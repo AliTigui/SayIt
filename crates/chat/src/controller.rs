@@ -28,6 +28,7 @@ use p2p_messaging::{DeliveryState, EnvelopeV4, MessageKind, ReceiptStatus, rando
 use p2p_network::{
     ConnectionState, FileEvent, FileRequestId, FileResponseId, MessageEvent, MessageRequestId,
     Network, NetworkConfig, NetworkPrivacyStatus, PqTransportConfig, SetupEvent, SetupResponseId,
+    TorEvent, TorStatus,
 };
 use p2p_security::{ScanRequest, ScanStatus, SecurityConfig};
 use p2p_storage::{ControlRecordOutcome, GLOBAL_PROVIDER_GROUP, Session};
@@ -2537,6 +2538,12 @@ impl MessengerController {
         self.network.privacy_status()
     }
 
+    /// Latest Arti-derived Tor status. This is a snapshot of real status APIs,
+    /// never a simulated readiness value.
+    pub fn network_tor_status(&self) -> TorStatus {
+        self.network.tor_status()
+    }
+
     /// Dial an address the user supplied and remember it for bounded redial.
     /// The initial dial does not count against the automatic retry limit.
     pub fn connect(&mut self, address: Multiaddr) -> Result<(), ChatError> {
@@ -2626,6 +2633,13 @@ impl MessengerController {
         while self.network.poll_relay_event().is_some() {}
         while self.network.poll_nat_event().is_some() {}
         while self.network.poll_identify_event().is_some() {}
+        while let Some(event) = self.network.poll_tor_event() {
+            // Arti bootstrap failures are real transport errors; they never
+            // become connectivity, readiness, or trust state.
+            if let TorEvent::Error { reason } = event {
+                self.last_error = Some(format!("Tor bootstrap error: {reason}"));
+            }
+        }
         for action in actions {
             match action {
                 ConnectionAction::Connected(peer) => {

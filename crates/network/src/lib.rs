@@ -51,18 +51,22 @@ use libp2p_request_response::{
 use p2p_identity::{Identity, unix_time_seconds};
 use thiserror::Error;
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio::sync::watch;
 
+mod onion_binding;
 mod pending_admission;
 mod pq_auth;
 mod pq_transport;
 mod privacy;
 mod protocol;
 mod socks5;
+mod tor;
 
 use pending_admission::PerIpPendingTransport;
 use pq_transport::PqNoiseConfig;
 
 pub use pq_transport::PqTransportConfig;
+pub use tor::{ManagedTorConfig, TorEvent, TorStatus};
 
 pub use privacy::{
     DialPolicy, DiscoveryEvent, DiscoverySource, IdentifyEvent, NatEvent, NetworkPrivacyStatus,
@@ -70,8 +74,13 @@ pub use privacy::{
 };
 pub use protocol::{
     CONTROL_PROTOCOL, FILE_PROTOCOL, LEGACY_MLS_SETUP_PROTOCOL, MAX_MESSAGE_BYTES,
-    MESSAGE_PROTOCOL, MLS_SETUP_PROTOCOL, MessageCodec, PQ_AUTH_PROTOCOL,
+    MESSAGE_PROTOCOL, MLS_SETUP_PROTOCOL, MessageCodec, ONION_BINDING_PROTOCOL, PQ_AUTH_PROTOCOL,
 };
+
+/// Onion-binding round trips may exceed the short direct-connection timeout.
+/// This remains a bounded request/response deadline; it is not a readiness or
+/// reachability claim.
+const ONION_BINDING_TIMEOUT: Duration = Duration::from_secs(60);
 
 // The derive emits an `unreachable!()` arm for event variants that cannot occur
 // with the selected behaviour set. Keep the lint allowance module-local so it
@@ -91,6 +100,8 @@ mod behaviour {
         /// Mandatory PQ admission protocol. It is always present, never
         /// toggled, and must complete before application events are delivered.
         pub(super) pq_auth: request_response::Behaviour<MessageCodec>,
+        /// Managed-Tor-only onion binding proof, presented after PQ admission.
+        pub(super) onion_binding: request_response::Behaviour<MessageCodec>,
         pub(super) messages: request_response::Behaviour<MessageCodec>,
         pub(super) setup: request_response::Behaviour<MessageCodec>,
         pub(super) files: request_response::Behaviour<MessageCodec>,
@@ -925,13 +936,15 @@ pub struct NetworkConfig {
     pub rate_window: Duration,
 
     /// Requested transport route. `ExternalSocks5` means all dials go through
-    /// a user-configured external SOCKS5 proxy; startup fails closed without
-    /// one and does not verify that the proxy is Tor. `ManagedTor` is reserved
-    /// and rejected until an upstream Arti runtime is integrated.
+    /// a user-configured proxy whose Tor identity is not verified.
+    /// `ManagedTor` uses the embedded Arti client and onion streams only.
     pub transport_mode: TransportPrivacyMode,
     /// IP literal and port of a local SOCKS5 proxy. Hostnames are rejected so
-    /// proxy selection cannot trigger a local DNS lookup.
+    /// proxy selection cannot trigger a local DNS lookup. Ignored and rejected
+    /// in managed Tor mode.
     pub socks5_proxy: Option<SocketAddr>,
+    /// Embedded Arti state directory and local onion-service settings.
+    pub tor: ManagedTorConfig,
     /// Route classes allowed for application traffic. `RelayOnly` rejects
     /// direct dials and direct inbound application connections; it is a local
     /// policy, not proof that a relay path exists.
@@ -979,6 +992,15 @@ impl NetworkConfig {
             ..Self::default()
         }
     }
+
+    /// Embedded Arti Tor with a local onion service. Direct listeners,
+    /// proxies, relays, and discovery remain disabled.
+    pub fn managed_tor() -> Self {
+        Self {
+            transport_mode: TransportPrivacyMode::ManagedTor,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for NetworkConfig {
@@ -1000,6 +1022,7 @@ impl Default for NetworkConfig {
             rate_window: Duration::from_secs(1),
             transport_mode: TransportPrivacyMode::ExternalSocks5,
             socks5_proxy: None,
+            tor: ManagedTorConfig::default(),
             dial_policy: DialPolicy::DirectAllowed,
             enable_identify: false,
             enable_ping: false,
@@ -1078,6 +1101,8 @@ pub struct Network {
     relay_events: tokio_mpsc::Receiver<RelayEvent>,
     nat_events: tokio_mpsc::Receiver<NatEvent>,
     identify_events: tokio_mpsc::Receiver<IdentifyEvent>,
+    tor_events: tokio_mpsc::Receiver<TorEvent>,
+    tor_status_rx: Option<watch::Receiver<TorStatus>>,
     state: ConnectionState,
     privacy_status: NetworkPrivacyStatus,
     dial_policy: DialPolicy,
@@ -1092,13 +1117,44 @@ pub struct Network {
 }
 
 impl Network {
-    /// Parse a user-supplied multiaddr. The `/p2p/<peer-id>` suffix is required
-    /// so the expected remote identity is known before dialing.
+    /// Parse a user-supplied direct multiaddr. The `/p2p/<peer-id>` suffix is
+    /// required so the expected remote identity is known before dialing. This
+    /// never accepts onion, relay, or proxy addresses.
     pub fn parse_address(input: &str) -> Result<Multiaddr, NetworkError> {
         let address = Multiaddr::from_str(input.trim())
             .map_err(|error| NetworkError::InvalidAddress(error.to_string()))?;
         validate_direct_peer_address(&address)?;
         Ok(address)
+    }
+
+    /// Parse a user-supplied onion multiaddr for managed Tor. Only
+    /// `/onion3/<v3-address>:<port>/p2p/<peer-id>` is accepted; no DNS name,
+    /// IP address, TCP component, relay circuit, or local address is resolved.
+    pub fn parse_onion_address(input: &str) -> Result<Multiaddr, NetworkError> {
+        let parsed = tor::address::parse_onion_peer_address(input)?;
+        let base32 = parsed
+            .onion
+            .strip_suffix(".onion")
+            .expect("validated onion address has suffix");
+        Multiaddr::from_str(&format!(
+            "/onion3/{base32}:{}/p2p/{}",
+            parsed.port, parsed.peer
+        ))
+        .map_err(|error| NetworkError::InvalidAddress(error.to_string()))
+    }
+
+    /// Parse a peer address according to the configured route. This is the only
+    /// address parser a GUI should call before dialing, so a direct address
+    /// cannot be pasted into managed Tor mode (or vice versa).
+    pub fn parse_address_for_mode(
+        input: &str,
+        mode: TransportPrivacyMode,
+    ) -> Result<Multiaddr, NetworkError> {
+        if mode.is_managed_tor() {
+            Self::parse_onion_address(input)
+        } else {
+            Self::parse_address(input)
+        }
     }
 
     /// Start listening with the vault identity.
@@ -1143,6 +1199,8 @@ impl Network {
         let (relay_event_tx, relay_event_rx) = tokio_mpsc::channel(64);
         let (nat_event_tx, nat_event_rx) = tokio_mpsc::channel(64);
         let (identify_event_tx, identify_event_rx) = tokio_mpsc::channel(64);
+        let (tor_event_tx, tor_event_rx) = tokio_mpsc::channel(64);
+        let (tor_status_tx, tor_status_rx) = watch::channel(TorStatus::default());
         let (startup_tx, startup_rx) = mpsc::channel();
 
         let worker = thread::Builder::new()
@@ -1162,6 +1220,8 @@ impl Network {
                     relay_event_tx,
                     nat_event_tx,
                     identify_event_tx,
+                    tor_event_tx,
+                    tor_status_tx,
                     startup_tx,
                 );
             })
@@ -1179,6 +1239,8 @@ impl Network {
                 relay_events: relay_event_rx,
                 nat_events: nat_event_rx,
                 identify_events: identify_event_rx,
+                tor_events: tor_event_rx,
+                tor_status_rx: Some(tor_status_rx),
                 state: ConnectionState::Unknown,
                 privacy_status,
                 dial_policy,
@@ -1213,6 +1275,10 @@ impl Network {
     /// Under `DialPolicy::RelayOnly` it accepts only circuit addresses built
     /// from a configured relay; direct application dials fail closed.
     pub fn dial(&mut self, address: Multiaddr) -> Result<(), NetworkError> {
+        if self.privacy_status.transport_mode.is_managed_tor() {
+            let target = tor::address::parse_onion_peer_multiaddr(&address)?;
+            return self.queue_dial(address, target.peer);
+        }
         let expected = match self.dial_policy {
             DialPolicy::DirectAllowed => {
                 validate_direct_peer_address(&address)?;
@@ -1537,6 +1603,25 @@ impl Network {
         &self.privacy_status
     }
 
+    /// Latest Arti-derived Tor status snapshot, including the local onion
+    /// address reported by the running service.
+    pub fn tor_status(&self) -> TorStatus {
+        self.tor_status_rx
+            .as_ref()
+            .map(|receiver| receiver.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    /// Drain one real Arti bootstrap or onion-service status event. Status
+    /// snapshots come from the same Arti watch channel used by the worker.
+    pub fn poll_tor_event(&mut self) -> Option<TorEvent> {
+        match self.tor_events.try_recv() {
+            Ok(event) => Some(event),
+            Err(tokio_mpsc::error::TryRecvError::Empty)
+            | Err(tokio_mpsc::error::TryRecvError::Disconnected) => None,
+        }
+    }
+
     /// Latest observed state.
     pub fn state(&self) -> &ConnectionState {
         &self.state
@@ -1649,9 +1734,8 @@ fn quic_listen_addr(address: &Multiaddr) -> Option<Multiaddr> {
 }
 
 fn validate_direct_peer_address(address: &Multiaddr) -> Result<(), NetworkError> {
-    if !address
-        .iter()
-        .collect::<Vec<_>>()
+    let protocols: Vec<_> = address.iter().collect();
+    if !protocols
         .last()
         .is_some_and(|protocol| matches!(protocol, Protocol::P2p(_)))
     {
@@ -1659,12 +1743,36 @@ fn validate_direct_peer_address(address: &Multiaddr) -> Result<(), NetworkError>
             "address must end in /p2p/<peer-id>".to_owned(),
         ));
     }
-    if address
+    if protocols
         .iter()
         .any(|protocol| matches!(protocol, Protocol::P2pCircuit))
     {
         return Err(NetworkError::InvalidAddress(
             "address must be direct, not /p2p-circuit".to_owned(),
+        ));
+    }
+    // A direct or external-SOCKS5 address must name a concrete transport
+    // endpoint. Onion addresses have their own strict parser and must never be
+    // accepted as "direct" merely because they end in a PeerId.
+    let has_endpoint = protocols.iter().any(|protocol| {
+        matches!(
+            protocol,
+            Protocol::Ip4(_)
+                | Protocol::Ip6(_)
+                | Protocol::Dns4(_)
+                | Protocol::Dns6(_)
+                | Protocol::Dnsaddr(_)
+        )
+    });
+    let has_transport = protocols.iter().any(|protocol| {
+        matches!(
+            protocol,
+            Protocol::Tcp(_) | Protocol::Udp(_) | Protocol::Quic | Protocol::QuicV1
+        )
+    });
+    if !has_endpoint || !has_transport {
+        return Err(NetworkError::InvalidAddress(
+            "address must contain a concrete IP/DNS endpoint and TCP/QUIC transport".to_owned(),
         ));
     }
     Ok(())
@@ -1757,14 +1865,37 @@ fn privacy_status_from_config(config: &NetworkConfig) -> NetworkPrivacyStatus {
     }
 }
 
+fn onion_binding_request_timeout(config: &NetworkConfig) -> Duration {
+    if config.transport_mode.is_managed_tor() {
+        ONION_BINDING_TIMEOUT.max(config.connection_timeout)
+    } else {
+        config.connection_timeout
+    }
+}
+
 fn validate_config(config: &NetworkConfig) -> Result<(), NetworkError> {
     if config.transport_mode.is_managed_tor() {
-        return Err(NetworkError::InvalidConfig(
-            "managed Tor/onion service is not available in this build; no custom onion protocol or proxy fallback is used"
-                .to_owned(),
-        ));
-    }
-    if config.transport_mode.uses_external_socks5() {
+        config.tor.validate()?;
+        if config.socks5_proxy.is_some() {
+            return Err(NetworkError::InvalidConfig(
+                "managed Tor cannot use an external SOCKS5 proxy".to_owned(),
+            ));
+        }
+        if config.enable_mdns
+            || config.enable_kad
+            || config.enable_autonat
+            || config.enable_dcutr
+            || config.relay_mode != RelayMode::Off
+            || !config.kad_bootstrap_peers.is_empty()
+            || !config.relay_servers.is_empty()
+            || config.dial_policy == DialPolicy::RelayOnly
+        {
+            return Err(NetworkError::InvalidConfig(
+                "managed Tor disables direct discovery, relays, AutoNAT, DCUtR and direct dial policy"
+                    .to_owned(),
+            ));
+        }
+    } else if config.transport_mode.uses_external_socks5() {
         if config.socks5_proxy.is_none() {
             return Err(NetworkError::InvalidConfig(
                 "external SOCKS5 route requires a user-supplied proxy address; direct fallback is disabled"
@@ -1897,6 +2028,8 @@ fn run_worker(
     relay_events: tokio_mpsc::Sender<RelayEvent>,
     nat_events: tokio_mpsc::Sender<NatEvent>,
     identify_events: tokio_mpsc::Sender<IdentifyEvent>,
+    tor_events: tokio_mpsc::Sender<TorEvent>,
+    tor_status_tx: watch::Sender<TorStatus>,
     startup: mpsc::Sender<Startup>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -1911,7 +2044,29 @@ fn run_worker(
     };
 
     runtime.block_on(async move {
-        let mut swarm = match build_swarm(&keypair, &identity, &config, &discovery_events) {
+        let mut tor_runtime = if config.transport_mode.is_managed_tor() {
+            match tor::runtime::TorRuntime::start(&config.tor, &tor_status_tx, tor_events.clone())
+                .await
+            {
+                Ok(runtime) => Some(runtime),
+                Err(error) => {
+                    let _ = startup.send(Startup::Error(format!(
+                        "managed Tor initialization failed: {error}"
+                    )));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let tor_parts = tor_runtime.as_mut().and_then(|runtime| runtime.transport_parts());
+        let mut swarm = match build_swarm(
+            &keypair,
+            &identity,
+            &config,
+            &discovery_events,
+            tor_parts,
+        ) {
             Ok(swarm) => swarm,
             Err(error) => {
                 let _ = startup.send(Startup::Error(error));
@@ -1936,6 +2091,25 @@ fn run_worker(
             {
                 let _ = startup.send(Startup::Error(error.to_string()));
                 return;
+            }
+        } else if let Some(runtime) = tor_runtime.as_ref()
+            && let Some(onion_address) = runtime.local_onion_address()
+        {
+            match tor::address::local_onion_listen_address(
+                onion_address,
+                config.tor.service_port,
+                *swarm.local_peer_id(),
+            ) {
+                Ok(address) => {
+                    if let Err(error) = swarm.listen_on(address) {
+                        let _ = startup.send(Startup::Error(error.to_string()));
+                        return;
+                    }
+                }
+                Err(error) => {
+                    let _ = startup.send(Startup::Error(error.to_string()));
+                    return;
+                }
             }
         }
 
@@ -1995,6 +2169,10 @@ fn run_worker(
         let mut expected_peers: BTreeSet<PeerId> = BTreeSet::new();
         let local_peer_id = *swarm.local_peer_id();
         let mut pq = pq_auth::PqAuth::default();
+        let mut onion_binding = onion_binding::OnionBinding::default();
+        // Outbound managed-Tor connections carry the dialed HsId; inbound
+        // connections do not expose the client's onion identity in Tor.
+        let mut connection_onion_hsid: HashMap<ConnectionId, [u8; 32]> = HashMap::new();
         let mut pq_failed_connections: HashSet<ConnectionId> = HashSet::new();
         let mut total_connections = 0usize;
         let mut ip_connections: HashMap<IpKey, usize> = HashMap::new();
@@ -2101,6 +2279,52 @@ fn run_worker(
                             let ip_count = remote_ip
                                 .map(|key| ip_connections.get(&key).copied().unwrap_or(0) + 1);
                             let relayed = endpoint.is_relayed();
+                            if config.transport_mode.is_managed_tor() {
+                                let onion_result = if relayed {
+                                    Err("managed Tor rejects relayed connections".to_owned())
+                                } else {
+                                    match &endpoint {
+                                        libp2p::core::ConnectedPoint::Dialer {
+                                            address, ..
+                                        } => match tor::address::parse_onion_peer_multiaddr(address)
+                                        {
+                                            Ok(target) if target.peer == peer_id => Ok(target.hsid),
+                                            Ok(_) => Err(
+                                                "dialed onion address PeerId mismatch".to_owned(),
+                                            ),
+                                            Err(error) => Err(error.to_string()),
+                                        },
+                                        libp2p::core::ConnectedPoint::Listener {
+                                            local_addr, ..
+                                        } => {
+                                            match tor::address::parse_onion_peer_multiaddr(local_addr)
+                                            {
+                                                Ok(address) => Ok(address.hsid),
+                                                Err(error) => Err(error.to_string()),
+                                            }
+                                        }
+                                    }
+                                };
+                                match onion_result {
+                                    Ok(hsid) => {
+                                        if matches!(
+                                            &endpoint,
+                                            libp2p::core::ConnectedPoint::Dialer { .. }
+                                        ) {
+                                            connection_onion_hsid.insert(connection_id, hsid);
+                                        }
+                                    }
+                                    Err(reason) => {
+                                        rejected_connections.insert(connection_id);
+                                        let _ = swarm.close_connection(connection_id);
+                                        emit(&events, ConnectionState::Failed {
+                                            peer: Some(peer_id),
+                                            reason,
+                                        });
+                                        continue;
+                                    }
+                                }
+                            }
                             // Relay-only accepts direct TCP only to configured
                             // relays for reservation signalling. Every other
                             // direct connection is closed before application
@@ -2204,7 +2428,11 @@ fn run_worker(
                         } => {
                             let pq_pending = pq.is_pending(connection_id);
                             let pq_authenticated = pq.is_authenticated(connection_id);
+                            let onion_pending = onion_binding.has_session(connection_id)
+                                && !onion_binding.is_authenticated(connection_id);
                             pq.on_closed(connection_id);
+                            onion_binding.on_closed(connection_id);
+                            connection_onion_hsid.remove(&connection_id);
                             if relayed_connections.remove(&connection_id) {
                                 let entry = relayed_peers.entry(peer_id).or_default();
                                 *entry = entry.saturating_sub(1);
@@ -2224,9 +2452,10 @@ fn run_worker(
                                     );
                                 }
                             }
-                            if !pq_authenticated {
+                            if !pq_authenticated || onion_pending {
                                 // Observations from a connection that never
-                                // completed admission must never be promoted.
+                                // completed both admission gates must never be
+                                // promoted.
                                 drop_pending_peer_observations(&mut pending_observations, peer_id);
                             }
                             if rejected_connections.remove(&connection_id) {
@@ -2255,6 +2484,13 @@ fn run_worker(
                                 emit(&events, ConnectionState::Failed {
                                     peer: Some(peer_id),
                                     reason: "PQ connection admission did not complete".to_owned(),
+                                });
+                                continue;
+                            }
+                            if pq_authenticated && onion_pending {
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(peer_id),
+                                    reason: "onion identity binding did not complete".to_owned(),
                                 });
                                 continue;
                             }
@@ -2297,6 +2533,95 @@ fn run_worker(
                                         connection_id,
                                         peer,
                                     } => {
+                                        if let Some(&hsid) =
+                                            connection_onion_hsid.get(&connection_id)
+                                        {
+                                            // On an outbound Tor connection the
+                                            // transport never learns the remote
+                                            // onion identity. Request the signed
+                                            // binding only after PQ admission and
+                                            // withhold Connected until it verifies.
+                                            let nonce = match onion_binding::random_nonce() {
+                                                Ok(nonce) => nonce,
+                                                Err(reason) => {
+                                                    pq_failed_connections.insert(connection_id);
+                                                    let _ = swarm.close_connection(connection_id);
+                                                    emit(&events, ConnectionState::Failed {
+                                                        peer: Some(peer),
+                                                        reason,
+                                                    });
+                                                    continue;
+                                                }
+                                            };
+                                            let request = onion_binding::encode_request(&nonce);
+                                            let outbound = swarm
+                                                .behaviour_mut()
+                                                .onion_binding
+                                                .send_request(&peer, request);
+                                            onion_binding.start(
+                                                connection_id,
+                                                peer,
+                                                hsid,
+                                                nonce,
+                                                outbound,
+                                            );
+                                        } else {
+                                            connected.insert(peer);
+                                            emit_connected(&events, &connected);
+                                            flush_pending_observations(
+                                                &mut pending_observations,
+                                                peer,
+                                                connection_id,
+                                                &observation_senders,
+                                            );
+                                        }
+                                    }
+                                    pq_auth::Action::Reject {
+                                        connection_id,
+                                        peer,
+                                        reason,
+                                    } => {
+                                        pq_failed_connections.insert(connection_id);
+                                        let _ = swarm.close_connection(connection_id);
+                                        emit(&events, ConnectionState::Failed {
+                                            peer: Some(peer),
+                                            reason: reason.to_owned(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::OnionBinding(event)) => {
+                            let (event_peer, event_connection) = application_event_connection(&event);
+                            if !pq.can_receive(event_connection) {
+                                pq_failed_connections.insert(event_connection);
+                                let _ = swarm.close_connection(event_connection);
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(event_peer),
+                                    reason: "onion binding traffic before PQ authentication"
+                                        .to_owned(),
+                                });
+                                continue;
+                            }
+                            let local_hsid = tor_runtime.as_ref().and_then(|runtime| runtime.local_hsid());
+                            let actions = onion_binding.handle_event(
+                                event,
+                                &identity,
+                                local_hsid,
+                                |connection| pq.verified_peer_proof(connection),
+                            );
+                            for action in actions {
+                                match action {
+                                    onion_binding::Action::Respond { channel, bytes } => {
+                                        let _ = swarm
+                                            .behaviour_mut()
+                                            .onion_binding
+                                            .send_response(channel, bytes);
+                                    }
+                                    onion_binding::Action::Authenticated {
+                                        connection_id,
+                                        peer,
+                                    } => {
                                         connected.insert(peer);
                                         emit_connected(&events, &connected);
                                         flush_pending_observations(
@@ -2306,7 +2631,7 @@ fn run_worker(
                                             &observation_senders,
                                         );
                                     }
-                                    pq_auth::Action::Reject {
+                                    onion_binding::Action::Reject {
                                         connection_id,
                                         peer,
                                         reason,
@@ -2329,6 +2654,16 @@ fn run_worker(
                                 emit(&events, ConnectionState::Failed {
                                     peer: Some(event_peer),
                                     reason: "application traffic before PQ authentication".to_owned(),
+                                });
+                                continue;
+                            }
+                            if !onion_binding.can_receive(event_connection) {
+                                pq_failed_connections.insert(event_connection);
+                                let _ = swarm.close_connection(event_connection);
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(event_peer),
+                                    reason: "application traffic before onion identity binding"
+                                        .to_owned(),
                                 });
                                 continue;
                             }
@@ -2375,6 +2710,16 @@ fn run_worker(
                                 emit(&events, ConnectionState::Failed {
                                     peer: Some(event_peer),
                                     reason: "application traffic before PQ authentication".to_owned(),
+                                });
+                                continue;
+                            }
+                            if !onion_binding.can_receive(event_connection) {
+                                pq_failed_connections.insert(event_connection);
+                                let _ = swarm.close_connection(event_connection);
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(event_peer),
+                                    reason: "application traffic before onion identity binding"
+                                        .to_owned(),
                                 });
                                 continue;
                             }
@@ -2425,6 +2770,16 @@ fn run_worker(
                                 });
                                 continue;
                             }
+                            if !onion_binding.can_receive(event_connection) {
+                                pq_failed_connections.insert(event_connection);
+                                let _ = swarm.close_connection(event_connection);
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(event_peer),
+                                    reason: "application traffic before onion identity binding"
+                                        .to_owned(),
+                                });
+                                continue;
+                            }
                             if let Some((peer, bytes, route_denied)) =
                                 denied_request(&event, config.dial_policy, &relayed_peers)
                                 && (route_denied
@@ -2470,6 +2825,16 @@ fn run_worker(
                                 emit(&events, ConnectionState::Failed {
                                     peer: Some(event_peer),
                                     reason: "application traffic before PQ authentication".to_owned(),
+                                });
+                                continue;
+                            }
+                            if !onion_binding.can_receive(event_connection) {
+                                pq_failed_connections.insert(event_connection);
+                                let _ = swarm.close_connection(event_connection);
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(event_peer),
+                                    reason: "application traffic before onion identity binding"
+                                        .to_owned(),
                                 });
                                 continue;
                             }
@@ -2999,6 +3364,7 @@ fn build_swarm(
     identity: &Identity,
     config: &NetworkConfig,
     discovery_events: &tokio_mpsc::Sender<DiscoveryEvent>,
+    tor_parts: Option<tor::runtime::TorTransportParts>,
 ) -> Result<Swarm<Behaviour>, String> {
     let local_peer_id = keypair.public().to_peer_id();
     let connection_timeout = config.connection_timeout;
@@ -3106,40 +3472,48 @@ fn build_swarm(
             .boxed()
         };
 
-    let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> =
-        if config.transport_mode.uses_external_socks5() {
-            // Fail closed on a missing proxy in `validate_config`; never build
-            // a direct TCP fallback transport in external SOCKS5 route mode.
-            let proxy = config
-                .socks5_proxy
-                .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
-            if let Some(pq_config) = config.pq_transport.clone() {
-                let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-                PerIpPendingTransport::new(
-                    socks5::Socks5OnlyTransport::new(proxy)
-                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                        .authenticate(security)
-                        .multiplex(libp2p::yamux::Config::default())
-                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                    config.max_connections_per_ip,
-                )
-                .boxed()
-            } else {
-                let noise_proxy =
-                    libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-                PerIpPendingTransport::new(
-                    socks5::Socks5OnlyTransport::new(proxy)
-                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                        .authenticate(noise_proxy)
-                        .multiplex(libp2p::yamux::Config::default())
-                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                    config.max_connections_per_ip,
-                )
-                .boxed()
-            }
+    let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> = if config
+        .transport_mode
+        .is_managed_tor()
+    {
+        // Managed Tor registers exactly one Arti onion transport. It has
+        // no direct, proxy, relay, or discovery fallback.
+        let parts = tor_parts
+            .ok_or_else(|| "managed Tor transport handles were not initialized".to_owned())?;
+        tor::transport::build_tor_transport(parts.client, parts.inbound, keypair, identity, config)?
+    } else if config.transport_mode.uses_external_socks5() {
+        // Fail closed on a missing proxy in `validate_config`; never build
+        // a direct TCP fallback transport in external SOCKS5 route mode.
+        let proxy = config
+            .socks5_proxy
+            .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
+        if let Some(pq_config) = config.pq_transport.clone() {
+            let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
+            PerIpPendingTransport::new(
+                socks5::Socks5OnlyTransport::new(proxy)
+                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                    .authenticate(security)
+                    .multiplex(libp2p::yamux::Config::default())
+                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                config.max_connections_per_ip,
+            )
+            .boxed()
         } else {
-            direct_transport
-        };
+            let noise_proxy =
+                libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
+            PerIpPendingTransport::new(
+                socks5::Socks5OnlyTransport::new(proxy)
+                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                    .authenticate(noise_proxy)
+                    .multiplex(libp2p::yamux::Config::default())
+                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                config.max_connections_per_ip,
+            )
+            .boxed()
+        }
+    } else {
+        direct_transport
+    };
 
     let make_behaviour = |key: &libp2p::identity::Keypair,
                           relay_client: Option<relay::client::Behaviour>| {
@@ -3151,6 +3525,12 @@ fn build_swarm(
                 // directions cannot block each other during admission.
                 request_response::Config::default()
                     .with_request_timeout(connection_timeout)
+                    .with_max_concurrent_streams(2),
+            ),
+            onion_binding: request_response::Behaviour::new(
+                [(ONION_BINDING_PROTOCOL.to_owned(), ProtocolSupport::Full)],
+                request_response::Config::default()
+                    .with_request_timeout(onion_binding_request_timeout(config))
                     .with_max_concurrent_streams(2),
             ),
             messages: request_response::Behaviour::new(
@@ -3223,8 +3603,8 @@ fn build_swarm(
         }
     };
 
-    let swarm = if config.pq_transport.is_some() {
-        // Pinned PQ mode deliberately omits the relay transport. Validation
+    let swarm = if config.pq_transport.is_some() || config.transport_mode.is_managed_tor() {
+        // Pinned PQ and managed-Tor modes deliberately omit the relay transport. Validation
         // rejects relay configuration in this mode, so no classical-only path
         // is constructed.
         SwarmBuilder::with_existing_identity(keypair.clone())
@@ -4000,7 +4380,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_tor_mode_fails_closed_without_a_proxy_fallback() {
+    fn managed_tor_mode_rejects_proxy_and_direct_discovery() {
         let config = NetworkConfig {
             transport_mode: TransportPrivacyMode::ManagedTor,
             socks5_proxy: Some("127.0.0.1:9050".parse().expect("proxy")),
@@ -4009,8 +4389,125 @@ mod tests {
         assert!(matches!(
             validate_config(&config),
             Err(NetworkError::InvalidConfig(reason))
-                if reason.contains("managed Tor/onion service is not available")
+                if reason.contains("cannot use an external SOCKS5 proxy")
         ));
+
+        let direct_peer = Multiaddr::from_str(&format!(
+            "/ip4/127.0.0.1/tcp/4001/p2p/{}",
+            Identity::generate().expect("peer").peer_id()
+        ))
+        .expect("direct multiaddr");
+        let cases = vec![
+            (
+                "mDNS",
+                NetworkConfig {
+                    enable_mdns: true,
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "Kademlia",
+                NetworkConfig {
+                    enable_kad: true,
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "Kademlia bootstrap peers",
+                NetworkConfig {
+                    kad_bootstrap_peers: vec![direct_peer.clone()],
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "AutoNAT",
+                NetworkConfig {
+                    enable_autonat: true,
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "DCUtR",
+                NetworkConfig {
+                    enable_dcutr: true,
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "relay client",
+                NetworkConfig {
+                    relay_mode: RelayMode::Client,
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "relay server",
+                NetworkConfig {
+                    relay_mode: RelayMode::Server,
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "relay servers",
+                NetworkConfig {
+                    relay_servers: vec![direct_peer],
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+            (
+                "relay-only policy",
+                NetworkConfig {
+                    dial_policy: DialPolicy::RelayOnly,
+                    ..NetworkConfig::managed_tor()
+                },
+            ),
+        ];
+        for (label, config) in cases {
+            assert!(
+                matches!(
+                    validate_config(&config),
+                    Err(NetworkError::InvalidConfig(reason))
+                        if reason.contains("managed Tor disables direct discovery")
+                ),
+                "managed Tor accepted {label}"
+            );
+        }
+
+        let config = NetworkConfig::managed_tor();
+        assert!(validate_config(&config).is_ok());
+    }
+
+    #[test]
+    fn managed_tor_onion_binding_timeout_is_bounded_and_allows_slower_round_trips() {
+        let direct = NetworkConfig::direct();
+        let tor = NetworkConfig::managed_tor();
+
+        assert_eq!(
+            onion_binding_request_timeout(&direct),
+            direct.connection_timeout
+        );
+        assert_eq!(onion_binding_request_timeout(&tor), ONION_BINDING_TIMEOUT);
+        assert!(ONION_BINDING_TIMEOUT > direct.connection_timeout);
+        assert!(ONION_BINDING_TIMEOUT <= Duration::from_secs(60));
+    }
+
+    #[test]
+    fn parse_address_for_mode_never_crosses_route_shapes() {
+        let peer = Identity::generate().expect("peer").peer_id();
+        let onion = format!(
+            "/onion3/25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid:443/p2p/{peer}"
+        );
+        let direct = format!("/ip4/127.0.0.1/tcp/4001/p2p/{peer}");
+
+        assert!(Network::parse_address_for_mode(&onion, TransportPrivacyMode::ManagedTor).is_ok());
+        assert!(
+            Network::parse_address_for_mode(&onion, TransportPrivacyMode::ExternalSocks5).is_err()
+        );
+        assert!(Network::parse_address_for_mode(&onion, TransportPrivacyMode::Direct).is_err());
+        assert!(
+            Network::parse_address_for_mode(&direct, TransportPrivacyMode::ManagedTor).is_err()
+        );
+        assert!(Network::parse_address_for_mode(&direct, TransportPrivacyMode::Direct).is_ok());
     }
 
     #[test]
@@ -4591,6 +5088,8 @@ mod tests {
         let (_relay_events, relay_rx) = tokio_mpsc::channel(4);
         let (_nat_events, nat_rx) = tokio_mpsc::channel(4);
         let (_identify_events, identify_rx) = tokio_mpsc::channel(4);
+        let (_tor_events, tor_event_rx) = tokio_mpsc::channel(4);
+        let (_tor_status_tx, tor_status_rx) = watch::channel(TorStatus::default());
         let network = Network {
             commands,
             events: events_rx,
@@ -4602,6 +5101,8 @@ mod tests {
             relay_events: relay_rx,
             nat_events: nat_rx,
             identify_events: identify_rx,
+            tor_events: tor_event_rx,
+            tor_status_rx: Some(tor_status_rx),
             state: ConnectionState::Unknown,
             privacy_status: NetworkPrivacyStatus::default(),
             dial_policy: DialPolicy::DirectAllowed,

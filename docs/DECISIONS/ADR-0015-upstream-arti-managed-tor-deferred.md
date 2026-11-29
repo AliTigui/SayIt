@@ -1,9 +1,17 @@
 # ADR-0015: Upstream Arti investigation and honest route-mode separation
 
-- Status: Accepted for route-mode naming and fail-closed validation; managed Tor integration is deferred
+- Status: Superseded by ADR-0016 for managed Tor; retained as the historical route-honesty decision
 - Date: 2026-11-28
+- Superseded: 2026-11-29 by
+  [`ADR-0016`](ADR-0016-upstream-arti-managed-tor-onion-services.md)
 - Milestone: Security roadmap Phase 2 (architecture slice)
-- Related: ADR-0001, ADR-0012, `SECURITY_IMPLEMENTATION_ROADMAP.md`
+- Related: ADR-0001, ADR-0012, ADR-0016, `SECURITY_IMPLEMENTATION_ROADMAP.md`
+
+> **Current note:** The decision below accurately records an earlier tree where
+> `ManagedTor` was reserved and rejected. The current uncommitted worktree is
+> based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0` and implements real
+> embedded Arti managed Tor. ADR-0016 and `docs/TOR_INTEGRATION.md` supersede
+> the deferred/inavailable statements below.
 
 ## Context
 
@@ -80,7 +88,7 @@ upstream API was investigated:
 ## Verification
 
 Local gates actually run after this change (historical ADR record; current
-counts are in `SECURITY_TESTS.md` section 13):
+counts are in `SECURITY_TESTS.md` section 14):
 
 - `cargo test -p p2p-network --lib`: **62 passed, 0 failed** on the final tree. Relevant tests
   include `transport_mode_default_is_external_socks5_and_direct_is_opt_in`,

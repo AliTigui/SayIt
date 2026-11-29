@@ -7,9 +7,10 @@ local vault, and an explicit trusted-contact workflow.
 
 **Status:** locally hardened prototype, not an audited or production-ready
 messenger. Current source and locally executed gates are authoritative. This
-worktree is uncommitted on `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`; no
-CI run, commit, push, PR, review, merge, release, signed artifact, or external
-verification is claimed here.
+worktree is uncommitted on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`; no
+CI run, commit, push, PR, review, merge, release, signed artifact, real-network
+bootstrap, two-machine onion test, packet capture, or external verification is
+claimed here.
 
 ## Start here
 
@@ -19,6 +20,7 @@ verification is claimed here.
 - Cryptography: [`docs/CRYPTOGRAPHY.md`](docs/CRYPTOGRAPHY.md)
 - Storage: [`docs/STORAGE.md`](docs/STORAGE.md)
 - Networking: [`docs/NETWORKING.md`](docs/NETWORKING.md)
+- Embedded Arti managed Tor: [`docs/TOR_INTEGRATION.md`](docs/TOR_INTEGRATION.md)
 - Threat model and non-goals: [`THREAT_MODEL.md`](THREAT_MODEL.md),
   [`SECURITY_LIMITATIONS.md`](SECURITY_LIMITATIONS.md)
 - Decisions: [`docs/DECISIONS/`](docs/DECISIONS/)
@@ -30,8 +32,10 @@ verification is claimed here.
 
 Older milestone, privacy, and audit documents are retained as historical
 records. Where they name older `HEAD` values, `TorRequired` as the default,
-schema v5/v6 without current context, seven fuzz targets, or superseded test
-counts, the current source and the two current evidence documents above win.
+schema v5/v6 without current context, seven fuzz targets, `ManagedTor` as
+rejected or unavailable, no onion service, or superseded test counts, the
+current source, `docs/TOR_INTEGRATION.md`, and the two current evidence
+documents above win.
 
 ## What is implemented
 
@@ -46,6 +50,10 @@ counts, the current source and the two current evidence documents above win.
 - Argon2id-protected vaults and identity exports, XChaCha20-Poly1305 wrapping,
   restricted Unix file and SQLite sidecar permissions, and fail-closed
   password-change rewrap.
+- Embedded upstream Arti `0.48.0` managed Tor with real bootstrap status,
+  an application-private identity, and a v3 onion service selected by default
+  for fresh desktop installs; strict validation removes direct, relay, DNS,
+  and external-proxy paths in that mode.
 - Explicit relay-only policy, fail-closed external SOCKS5 route policy,
   bounded pre-authentication transports, and a bounded PQ request-nonce cache.
 - Bounded local key-refresh scheduling; a refresh timestamp advances only after
@@ -55,12 +63,16 @@ counts, the current source and the two current evidence documents above win.
 
 ## What is not claimed
 
-- No verified Tor, onion, I2P, mixnet, or anonymous route. `ExternalSocks5` is
-  the fail-closed default; legacy `TorRequired` has the same behavior;
-  `ManagedTor` is rejected. A SOCKS5 proxy is user-supplied and unverified.
-- No full metadata confidentiality, traffic-analysis defense, unlinkability,
-  or packet-capture proof. Relays and proxies can still observe IPs, timing,
-  direction, volume, and coarse sizes.
+- No production-grade anonymity claim. The freshly integrated managed Tor
+  route has not completed a real bootstrap/onion-publication test, two-instance
+  onion connection, DNS/IPv6 leak test, packet capture, external review, or
+  maturity evaluation. `ExternalSocks5` remains the library default and legacy
+  `TorRequired` is an unverified user-supplied SOCKS5 route.
+- No full metadata confidentiality or traffic-analysis defense. Managed Tor
+  still exposes Tor use to the ISP/local network and the source IP to entry
+  guards; traffic correlation, stable-onion correlation, endpoint compromise,
+  and timing/volume analysis remain possible. Relays and proxies also observe
+  metadata.
 - No automatic forward secrecy or post-compromise recovery guarantee. Key
   refresh is locally scheduled and must be acknowledged.
 - No default full post-quantum transport identity. The libp2p `PeerId` and TCP

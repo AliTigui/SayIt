@@ -27,9 +27,10 @@ pub enum TransportPrivacyMode {
     /// compiled against the earlier name and has exactly the same fail-closed
     /// behavior; it still does not verify Tor.
     TorRequired,
-    /// Reserved for a future upstream Arti-managed Tor and onion service. It
-    /// is deliberately unavailable in this build and configuration validation
-    /// fails closed rather than inventing an onion protocol or using a proxy.
+    /// Embedded Arti client with real bootstrap status and v3 onion-service
+    /// streams. Direct listeners, proxies, relays, and discovery are disabled.
+    /// This is not an anonymity or production-privacy claim; startup still
+    /// fails closed if Arti cannot be initialized.
     ManagedTor,
 }
 
@@ -46,7 +47,9 @@ impl TransportPrivacyMode {
             Self::TorRequired => {
                 "Legacy alias for external SOCKS5 (Tor not verified; no direct fallback)"
             }
-            Self::ManagedTor => "Managed Tor unavailable in this build (startup fails closed)",
+            Self::ManagedTor => {
+                "Embedded Arti Tor with onion streams (maturity-limited; not anonymous by claim)"
+            }
         }
     }
 
@@ -57,8 +60,9 @@ impl TransportPrivacyMode {
         matches!(self, Self::ExternalSocks5 | Self::TorRequired)
     }
 
-    /// True when a managed Tor runtime was requested. No managed runtime is
-    /// implemented in this build, so validation rejects it.
+    /// True when the embedded Arti runtime was requested. This reports only
+    /// configuration; it does not claim that bootstrap or onion publication
+    /// succeeded.
     pub fn is_managed_tor(self) -> bool {
         self == Self::ManagedTor
     }
@@ -355,13 +359,13 @@ mod tests {
     }
 
     #[test]
-    fn managed_tor_mode_is_reserved_and_fails_closed_in_description() {
+    fn managed_tor_description_is_accurate_and_not_an_anonymity_claim() {
         let mode = TransportPrivacyMode::ManagedTor;
         assert!(mode.is_managed_tor());
         assert!(mode.forbids_direct_listener());
         assert!(!mode.uses_external_socks5());
-        assert!(mode.description().contains("unavailable"));
-        assert!(mode.description().contains("fails closed"));
+        assert!(mode.description().contains("Embedded Arti"));
+        assert!(mode.description().contains("maturity-limited"));
     }
 
     #[test]

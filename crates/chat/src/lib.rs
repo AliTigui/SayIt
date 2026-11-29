@@ -156,3 +156,18 @@ pub fn parse_peer_id(input: &str) -> Result<PeerId, ChatError> {
 pub fn parse_address(input: &str) -> Result<Multiaddr, ChatError> {
     Ok(p2p_network::Network::parse_address(input)?)
 }
+
+/// Parse a user-supplied onion address. Managed Tor requires the
+/// `/onion3/<v3-address>:<port>/p2p/<peer-id>` form so the dialer knows both the
+/// hidden-service identity to bind and the libp2p peer identity to expect.
+pub fn parse_onion_address(input: &str) -> Result<Multiaddr, ChatError> {
+    Ok(p2p_network::Network::parse_onion_address(input)?)
+}
+
+/// Parse an address only in the shape allowed by the configured route.
+pub fn parse_address_for_mode(
+    input: &str,
+    mode: p2p_network::TransportPrivacyMode,
+) -> Result<Multiaddr, ChatError> {
+    Ok(p2p_network::Network::parse_address_for_mode(input, mode)?)
+}

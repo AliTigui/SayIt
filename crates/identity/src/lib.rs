@@ -14,6 +14,7 @@ mod contact;
 mod delegation;
 mod envelope;
 mod fingerprint;
+mod onion;
 mod pq;
 mod proof;
 mod roles;
@@ -31,6 +32,7 @@ pub use envelope::{
     KDF_ARGON2ID_V1,
 };
 pub use fingerprint::{FINGERPRINT_PREFIX, Fingerprint};
+pub use onion::{MAX_ONION_BINDING_BYTES, OnionBindingProof};
 pub use pq::{
     MAX_PQ_IDENTITY_PROOF_BYTES, PQ_PROOF_VERSION, PQ_PROOF_VERSION as PQ_SIGNATURE_VERSION,
     PQ_PUBLIC_KEY_BYTES, PQ_SCHEME_ID, PQ_SEED_BYTES, PQ_SIGNATURE_BYTES,
@@ -97,6 +99,8 @@ pub enum IdentityError {
     InvalidRotation(String),
     #[error("trusted contact record is invalid: {0}")]
     InvalidTrustedContact(String),
+    #[error("onion binding is invalid: {0}")]
+    InvalidOnionBinding(String),
     #[error("contact verification payload is invalid: {0}")]
     InvalidVerification(String),
     #[error("contact verification failed: {0}")]
@@ -222,6 +226,17 @@ impl Identity {
     ) -> Result<Vec<u8>, IdentityError> {
         let signed = self.bundle.pq_proof().signing_bytes(role, message)?;
         sign_seed(self.bundle.pq_seeds().get(role)?, &signed)
+    }
+
+    /// Sign a raw v3 onion identity (`HsId`) with the certified `Application`
+    /// role key. The resulting proof binds the onion address to this PeerId
+    /// without changing contact trust state.
+    pub fn sign_onion_binding(
+        &self,
+        hsid: [u8; 32],
+        now: u64,
+    ) -> Result<OnionBindingProof, IdentityError> {
+        OnionBindingProof::sign(self, hsid, now)
     }
 
     /// Signed public certificate for one role.

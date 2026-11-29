@@ -57,6 +57,7 @@ struct Session {
     peer: PeerId,
     outbound: OutboundRequestId,
     local_nonce: [u8; NONCE_BYTES],
+    peer_proof: Option<Vec<u8>>,
     peer_verified: bool,
     ack_received: bool,
 }
@@ -108,6 +109,7 @@ impl PqAuth {
                 peer,
                 outbound,
                 local_nonce,
+                peer_proof: None,
                 peer_verified: false,
                 ack_received: false,
             },
@@ -133,6 +135,15 @@ impl PqAuth {
         self.sessions.iter().any(|(connection_id, session)| {
             session.peer == peer && self.authenticated.contains(connection_id)
         })
+    }
+
+    /// Self-contained PQ identity proof verified for this exact connection.
+    /// Used by the onion-binding gate; it never contains private key material.
+    pub(crate) fn verified_peer_proof(&self, connection_id: ConnectionId) -> Option<Vec<u8>> {
+        self.sessions
+            .get(&connection_id)
+            .filter(|_| self.authenticated.contains(&connection_id))
+            .and_then(|session| session.peer_proof.clone())
     }
 
     /// True while a connection has registered a PQ session but has not reached
@@ -236,6 +247,7 @@ impl PqAuth {
         }
         if let Some(session) = self.sessions.get_mut(&connection_id) {
             session.peer_verified = true;
+            session.peer_proof = Some(request.proof.clone());
         }
         self.can_receive.insert(connection_id);
         let mut actions = vec![Action::Respond {

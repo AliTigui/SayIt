@@ -1,6 +1,6 @@
 # Networking Design
 
-> **Current worktree note (2026-11-28):** Earlier milestone/Q5 prose below is historical where it calls direct mode the default or P2P3/v3 the production wire. The uncommitted work based on `HEAD 522017f` makes `NetworkConfig::default()` and the GUI default fail-closed `ExternalSocks5`: a user-supplied SOCKS5 proxy is mandatory, no direct listener/fallback is created, and direct transport is explicit `NetworkConfig::direct()` / `NetworkOptions::direct()`. Production application frames are v4 (`P2P4`) with fresh random per-frame route tags and MAC-based group selection. M13 capabilities remain off/empty by default, `pq_transport` remains `None`, and relayed file transfer remains disabled. Proxy identity, Tor behavior, anonymity, traffic-analysis defense, and compromised-endpoint protection are not claimed.
+> **Current worktree note (2026-11-29):** Earlier milestone/Q5 prose below is historical where it calls direct mode the default, P2P3/v3 the production wire, `ExternalSocks5` the GUI default, or `ManagedTor` unavailable. The current uncommitted work is based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`. Library `NetworkConfig::default()` remains fail-closed `ExternalSocks5`, but fresh desktop installs select embedded Arti `0.48.0` managed Tor with a real v3 onion service; direct transport is still explicit `NetworkConfig::direct()` / `NetworkOptions::direct()`. Production frames use v4 (`P2P4`). M13 capabilities remain off/empty by default, `pq_transport` remains `None`, and relayed file transfer remains disabled. No verified anonymity, production-grade onion maturity, real-network bootstrap/publication, traffic-analysis defense, or compromised-endpoint protection is claimed; see `docs/TOR_INTEGRATION.md`.
 
 Status: **Milestones 4–10 and 13 complete**: zero-infrastructure direct connect, MLS payload encryption, signed MLS setup/group control, the `p2p-chat` controller, the GUI send/receive path, the in-memory offline queue with reconnect retry, bounded redial/backoff, duplicate-dial rejection, connection admission limits, aggregate per-peer and per-protocol request/byte budgets, admin-only multi-member group management, group-wide delivery receipts, logical `CHN1` channels, the separate encrypted file protocol with ciphertext-only quarantine and an approval gate, plus optional M13 discovery, relay, NAT, identify, and control plumbing. A post-M13 local schema-v4 control-frame digest log with a vault anchor preserves only already authenticated setup/group-control decisions across restart; it changes no transport or wire format and restores no MLS state. M13 capabilities are **off/empty by default** and are not required for any core function. The local Q follow-up historically added explicit relay-only routing, a configured SOCKS5-only outbound transport, fixed-bucket MLS application padding, and Q3/Q4 v3 wire work; the current uncommitted work makes the SOCKS5 route fail-closed by default and supersedes the v3 application wire. Production application messages are v4 (`P2P4`) with a fresh random route tag, a group-keyed exporter MAC, and MLS-protected inner metadata; setup is signed PQ v5 over `/p2p-messenger/mls-setup/2` with only suite `0x0051` accepted, and file frames are signed PQ v3 on `/p2p-messenger/file/1`. Legacy setup v4 and file v2 codecs decode/verify for adversarial tests only; production paths require PQ. Direct transport is TCP + Noise + Yamux or QUIC with X25519MLKEM768 hybrid key exchange, but TLS/libp2p PeerId authentication and TCP Noise remain classical. Mandatory `/p2p-messenger/pq-auth/1` ML-DSA-65 admission runs before application events and peer-scoped optional observations, but does not make classical PeerId authentication quantum-resistant; this is not global full post-quantum protection. An opt-in `NetworkConfig::pq_transport` mode adds a pinned ML-DSA-65/ML-KEM-768 layered upgrade over direct TCP or configured SOCKS5 Noise, rejects relay and QUIC paths, and still leaves the libp2p PeerId classical; it is disabled by default. Q4 is bounded wire-level deniability, not delegated keys, and no full deniability or anonymity is claimed. Two-machine LAN/NAT/relay/real-proxy verification, strong anonymity, universal NAT traversal, a real scanner, general MIME parsing, backup/restore, and transport-level cancellation of an already queued worker request remain targets. See `PROJECT_STATUS.md` for actual commands and results.
 
@@ -53,6 +53,62 @@ The networking foundation is `libp2p =0.57.1`. Transport features are `ed25519`,
 - A fake-proxy test observes the SOCKS5 greeting and CONNECT request and proves `example.onion` reaches the proxy as a domain. This is a local route proof only; proxy identity, reachability, real Tor behavior, DNS/IPv6 leaks, packet-capture fallback absence, and anonymity are unverified.
 - The advanced GUI labels this mode “SOCKS5/Tor required” and the status row “Configured (proxy identity and reachability not verified)”. It never displays a verified anonymity state.
 
+### Mode G — Embedded Arti managed Tor and v3 onion service (fresh GUI default)
+
+- `TransportPrivacyMode::ManagedTor` selects an embedded `arti-client 0.48.0`
+  runtime. There is no installed Tor Browser, Tor daemon, SOCKS5 proxy, external
+  service, manual circuit, or environment override. Library callers must opt in
+  with `NetworkConfig::managed_tor()`; fresh GUI installs use it by default.
+- `TorClient::builder().config(...).create_unbootstrapped_async().await` avoids
+  blocking startup. Real `bootstrap_events()` and `bootstrap_status()` feed a
+  watch-based `TorStatus`; `ready_for_traffic()` is `100`, otherwise
+  `as_frac()` is rounded and clamped. Progress is non-monotonic, and
+  `blocked()` is reported separately. Values are never simulated.
+- The application-private data root is `<local-data-dir>/p2p-messenger/tor`.
+  `fs_mistrust` checks permissions with `trust_no_group_id()` and
+  `ignore_environment()`. `TorClientConfigBuilder::from_directories(state_dir,
+  cache_dir)` keeps state, cache, and the Arti keystore application-private. If
+  no application-local directory is available and no explicit path is set,
+  validation fails closed instead of using a relative fallback path. Private
+  onion keys are never logged. The local `.onion` address is a public endpoint
+  identifier and may be displayed.
+- `launch_onion_service(...)` publishes a v3 service with nickname
+  `p2p-messenger` and virtual port `443` by default. `handle_rend_requests`
+  accepts Arti `DataStream`s into the same Noise/PQ/Yamux/request-response
+  stack used by other routes. Before authentication, onion streams share one
+  bounded no-observed-IP admission bucket; Tor does not expose a source IP and
+  this is not a per-peer attribution. Only `State::Running` and
+  `State::DegradedReachable` are reported as `onion_published`. Shutdown aborts
+  tasks and drops Arti handles; no experimental stop API is used.
+- Managed destinations must be exactly
+  `/onion3/<56-char-v3-address>:<port>/p2p/<peer-id>`. `StreamPrefs` explicitly
+  enables onion services and disables local addresses and local DNS resolution.
+  IP, IPv6, TCP, QUIC, `/dns`, `/dnsaddr`, extra `/tcp`, `/p2p-circuit`,
+  trailing components, and port zero are rejected. Mode-aware parsing prevents
+  onion addresses in other modes and direct addresses in managed mode.
+- `validate_config` rejects an external `socks5_proxy`, mDNS, Kademlia and its
+  bootstrap peers, AutoNAT, DCUtR, relay client/server modes, configured relay
+  servers, and `DialPolicy::RelayOnly`. Arti startup failure becomes
+  `Startup::Error` and networking remains disabled. There is no fallback.
+- The dialer verifies `/p2p-messenger/onion-binding/1` before application
+  events: a domain-separated ML-DSA-65 proof binds the raw 32-byte `HsId`,
+  expected `PeerId`, fresh nonce, and validity window to the already verified
+  PQ identity. Missing, malformed, replayed, expired, wrong-onion, or no-PQ
+  proofs close the connection. A Tor client cannot learn an inbound source
+  onion address, so the service answers for its own local `HsId`; the dialer
+  verifies it against the dialed address. Managed Tor uses a bounded 60-second
+  binding request deadline to allow slower Tor round trips.
+- An onion address is an endpoint identifier only. It never promotes
+  `Unverified`, `Verified`, `Changed`, or `Compromised` contact trust.
+- The GUI shows Arti-derived bootstrap percent, ready/blocked flags, onion
+  state, descriptor-publication state, and local onion address with an explicit
+  limitation statement. Direct discovery controls, including Kademlia, are
+  disabled in privacy route modes. Tor use remains visible to the ISP/local network,
+  entry guards see the source IP, correlation and stable-onion correlation are
+  possible, Tor is not end-to-end encryption, and endpoint compromise plus
+  timing/volume analysis remain in scope. Arti onion services are
+  maturity-limited; this is not a production anonymity claim.
+
 ## 3. Protocol stack
 
 Implemented:
@@ -74,9 +130,10 @@ signed PQ `FILE` v3 frames: Offer/Accept/Chunk/ChunkAck/Manifest/ManifestAck/Rej
     ↑ multistream-select negotiation, Full inbound/outbound, 4 streams
 /p2p-messenger/control/1 (bounded request-response, opaque transport bytes; M13)
     ↑ controller drains frames; no application semantics are inferred
+Arti DataStream/onion3: Noise (authenticated encryption, peer identity binding) + Yamux, with explicit onion `StreamPrefs`; signed onion binding gate before application events
 TCP/SOCKS5: Noise (authenticated encryption, peer identity binding) + Yamux; opt-in `pq_transport`: signed ML-KEM-768 plus HKDF-derived XChaCha20-Poly1305 frames over Noise; QUIC: libp2p-tls 0.7.0/rustls with X25519MLKEM768 (TLS PeerId authentication classical, omitted in pinned mode)
-Yamux multiplexing on TCP/SOCKS5/relay streams; QUIC streams via Quinn
-TCP/QUIC direct transport, optional user-configured relay transport, or SOCKS5-only outbound transport
+Yamux multiplexing on Arti/TCP/SOCKS5/relay streams; QUIC streams via Quinn
+Managed Arti onion streams, TCP/QUIC direct transport, optional user-configured relay transport, or SOCKS5-only outbound transport; mode validation permits exactly one transport family
 libp2p Swarm (10s connection and request timeout)
     ↑ real Swarm events: listening, dialing, connected, disconnected, relayed, discovery, NAT, identify, failures
 ConnectionState, MessageEvent, SetupEvent, FileEvent, ControlEvent, and advisory privacy events projected to the controller/GUI
@@ -144,8 +201,8 @@ Only these four application protocols exist, plus the mandatory PQ admission pro
 12. **External test pending**: Kademlia lookup with a user-configured bootstrap peer; verify empty default bootstrap and no auto-dialing of candidates.
 13. **Partially covered**: negative tests for wrong PeerId, replayed message, oversized/malformed/empty frames, and circuit bootstrap addresses are local tests. Relay ciphertext modification and real two-machine NAT behavior remain external work.
 14. **Implemented and passing (SA-018 local checks)**: a stalled raw inbound socket consumes the single permitted pending slot, a legitimate dial cannot complete during the flood, the listener reports a bounded “connection limit exceeded” reason, and a later dial succeeds after the socket is dropped. A separate per-IP test holds two unauthenticated sockets from one address, proves a third is closed before Noise, and proves the slot is reusable after one socket is released. Configuration rejects zero or oversized limits, and advisory peerless failures do not erase cached live connections. Distributed flood capacity and OS-level descriptor tuning remain external design/testing work.
-15. **Implemented and passing (post-M13 local checks)**: control-log records verify after reopen, repeatable requests stay idempotent while terminal frame replays are rejected, a database-only rollback and a tampered `control.anchor` fail unlock. The original 2026-11-25 run passed **207 tests with 0 failures**; a historical pre-v3 post-Q serialized run passed **358 tests with 0 failures**. Historical post-PQ connection-admission and post-transport results are separated from current gates in `SECURITY_TESTS.md` section 13 and `PROJECT_STATUS.md`. These are local vault/controller checks; no new wire test is implied.
+15. **Implemented and passing (post-M13 local checks)**: control-log records verify after reopen, repeatable requests stay idempotent while terminal frame replays are rejected, a database-only rollback and a tampered `control.anchor` fail unlock. The original 2026-11-25 run passed **207 tests with 0 failures**; a historical pre-v3 post-Q serialized run passed **358 tests with 0 failures**. Historical post-PQ connection-admission and post-transport results are separated from current gates in `SECURITY_TESTS.md` section 14 and `PROJECT_STATUS.md`. These are local vault/controller checks; no new wire test is implied.
 16. **Implemented and passing (Q1 local checks)**: relay-only config conflicts and circuit addresses fail closed, direct application dials are rejected, a real local relay accepts reservations and observes an alice-to-bob circuit, and both clients report circuit-only listeners with relayed connectivity.
 17. **Implemented and passing (Q5 local checks)**: SOCKS5 targets convert without local DNS, unsupported targets fail before dialing, direct listeners and fallback are refused, and a fake proxy receives `example.onion` as a domain CONNECT target. Real proxy/Tor verification and DNS/IPv6 leak tests remain external.
 18. **Implemented and passing (Q2 local checks)**: MLS application plaintext pads into fixed buckets, exact-fit and boundary cases select the expected bucket, and malformed tag/length/tail inputs fail closed before plaintext is returned.
-19. **Implemented and passing (historical Q3/Q4 v3/PQ checks, current v4 checks in section 13)**: the current v4 group-keyed MAC and wrapped-body checks fail closed on zero/ambiguous routes and tampering, stable fields are recovered only from the MLS-protected inner frame, PQ setup v5 accepts only `0x0051`, and the pinned-suite KeyPackage/Welcome round trips run locally. Current results are recorded in `SECURITY_TESTS.md` section 13; legacy v2/v3 signed-envelope authorship remains adversarial evidence only.
+19. **Implemented and passing (historical Q3/Q4 v3/PQ checks, current v4 checks in section 14)**: the current v4 group-keyed MAC and wrapped-body checks fail closed on zero/ambiguous routes and tampering, stable fields are recovered only from the MLS-protected inner frame, PQ setup v5 accepts only `0x0051`, and the pinned-suite KeyPackage/Welcome round trips run locally. Current results are recorded in `SECURITY_TESTS.md` section 14; legacy v2/v3 signed-envelope authorship remains adversarial evidence only.

@@ -1,7 +1,7 @@
 # Security Final Report
 
 - Date: 2026-11-28
-- Scope: local, uncommitted worktree based on `HEAD 522017f52bb0ce69e9f2b10fc1f208492fcd5570`. Current source and the locally executed gates in `SECURITY_TESTS.md` section 13 are authoritative; older documents that name `34968e4`, `1b17ef7`, `SCHEMA_V5`/`V6`, seven fuzz targets, or old test counts are historical.
+- Scope: local, uncommitted worktree based on `HEAD 12b59dbd14ac7a8f2b94467fe3470b4ba3d461f0`. Current source, `docs/TOR_INTEGRATION.md`, and the locally executed gates in `SECURITY_TESTS.md` section 14 are authoritative; older documents that name `522017f`, `34968e4`, `1b17ef7`, `SCHEMA_V5`/`V6`, seven fuzz targets, `ManagedTor` as rejected, no onion service, or old test counts are historical.
 - Evidence boundary: local source review, locally executed Rust tests, local static checks, local advisory/SBOM commands, and official public documentation for Signal/Session comparisons. No CI run, commit, push, PR, review, merge, release, external audit, two-machine trial, packet capture, visual GUI inspection, signed artifact, build attestation, or production-readiness verification is claimed.
 
 ## 1. Executive conclusion
@@ -11,13 +11,13 @@ The roadmap phases 0–9 were completed as source-backed engineering work with e
 - A public-only, persistent trusted-contact workflow now exists with mutual Ed25519/ML-DSA application-signature transcripts, SHA-256 transcript binding, and an out-of-band SAS comparison. A valid proof or certificate never promotes trust by itself.
 - Production application frames use v4 random route tags and group-keyed MAC-based route selection, with fail-closed rejection of malformed, wrong-MAC, cross-conversation, and ambiguous routes.
 - MLS remains the group encryption layer on the pinned hybrid ciphersuite `0x0051` (`MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65`). Key refresh is explicit and bounded, not automatic and not a post-compromise-security guarantee.
-- Transport modes are honest: `ExternalSocks5` is the fail-closed default, `TorRequired` is a legacy alias, `ManagedTor` is rejected, and no anonymity claim is made. Managed Tor/onion integration is deferred by ADR-0015.
+- Transport modes are explicit: `ExternalSocks5` is the fail-closed library default, `TorRequired` is an unverified legacy alias, `Direct` is an explicit non-anonymous opt-in, and `ManagedTor` is a real embedded Arti route with a persistent v3 onion service selected by default for fresh GUI installs. No production-grade anonymity claim is made; see ADR-0016 and `docs/TOR_INTEGRATION.md`.
 - The encrypted vault has Argon2id, XChaCha20-Poly1305, profile/conversation-bound AAD, HMAC blind indexes, schema-v7 trusted contacts, and Unix parent-chain/database-sidecar symlink rejection. Whole-vault-plus-anchor restore, Windows reparse points, and compromised-endpoint access remain outside its protection.
 - PQ pins are derived only from verified trusted-contact records; changed pins fail closed until explicit re-verification. PQ transport is opt-in and still anchored by classical `PeerId`s.
 - The offline queue is local, bounded, ciphertext-only, locally expired, and deleted only after a verified MLS receipt. There is no server mailbox and no delivery while both endpoints are offline.
 - Three new fuzz targets and ten workflow targets exist; SBOMs were regenerated deterministically. `cargo-fuzz`, signed releases, build provenance, reproducibility evidence, and long fuzz campaigns remain unavailable locally.
 
-No claim of Tor/onion anonymity, full metadata confidentiality, traffic-analysis resistance, default full post-quantum identity, automatic forward secrecy/PCS, legal identity authentication, full rollback protection, external audit, CI success, or production readiness follows from this work.
+No claim of Tor/onion anonymity or production readiness follows from this work. The managed Tor implementation uses real Arti APIs and reports real status values, but no real bootstrap, onion publication, two-machine reachability, packet capture, or external review was performed. Tor use remains visible to the ISP/local network, entry guards see the source IP, traffic correlation and stable-onion correlation remain possible, Tor is not end-to-end encryption, and endpoint compromise plus timing/volume analysis remain in scope. No full metadata confidentiality, traffic-analysis resistance, default full post-quantum identity, automatic forward secrecy/PCS, legal identity authentication, full rollback protection, external audit, CI success, or production readiness follows either.
 
 ## 2. Threat model and decision boundaries
 
@@ -26,13 +26,13 @@ No claim of Tor/onion anonymity, full metadata confidentiality, traffic-analysis
 - A malicious relay, proxy, discovery source, or peer that supplies malformed frames, stale proofs, wrong-role keys, cross-conversation frames, or ambiguous route tags.
 - A local attacker who can read vault files, observe symlink-swapped database paths, restore an old database without a matching anchor, or feed legacy records with hostile expiry values.
 - A certificate/proxy/connection event being incorrectly interpreted as contact trust or anonymity.
-- A compromised or misconfigured SOCKS5 proxy, an unavailable `ManagedTor` mode, and UI status labels that overclaim route privacy.
+- A compromised or misconfigured SOCKS5 proxy, an Arti bootstrap/onion-service failure presented as readiness, and UI status labels that overclaim route privacy.
 - Dependency/advisory drift and stale SBOM artifacts.
 
 ### Out of scope or explicitly deferred
 
 - A fully compromised endpoint, OS, memory reader, or coercive user-interface observer.
-- Tor bootstrap, onion-service lifecycle, rendezvous handling, strict `.onion` validation, DNS/IPv6 leak testing, and packet capture (ADR-0015).
+- Real-network Tor bootstrap, onion descriptor publication and two-instance reachability, DNS/IPv6 leak testing, packet capture, and maturity/production evaluation of Arti onion services (ADR-0016). Source-level parsing, state-machine, and binding tests exist but do not establish these properties.
 - Server-side mailbox delivery, mandatory central infrastructure, and malicious mailbox simulations.
 - Signed release identity, key rotation, build provenance, reproducible builds, installer verification, and external security review (`docs/RELEASE_SECURITY_GAPS.md`).
 - Traffic shaping: batching, randomized scheduling, idle padding, and cover traffic were reviewed and deliberately not implemented (`docs/METADATA_VISIBILITY.md`).
@@ -65,9 +65,9 @@ No claim of Tor/onion anonymity, full metadata confidentiality, traffic-analysis
 
 ### 3.5 IP anonymity
 
-**Implemented.** `TransportPrivacyMode::{Direct, ExternalSocks5, TorRequired, ManagedTor}` separates explicit direct routing, user-supplied external SOCKS5, a legacy alias, and a rejected reserved mode. Proxy mode has no direct listener, no direct fallback, and no QUIC/UDP route. Validation requires a proxy address and disables mDNS/AutoNAT/DCUtR in proxy mode. `ManagedTor` fails closed with an explicit error.
+**Implemented.** `TransportPrivacyMode::{Direct, ExternalSocks5, TorRequired, ManagedTor}` separates explicit direct routing, user-supplied external SOCKS5, a legacy unverified alias, and embedded Arti. External proxy mode has no direct listener, no direct fallback, and no QUIC/UDP route; validation requires a proxy address and disables mDNS/AutoNAT/DCUtR. Managed Tor uses pinned `arti-client 0.48.0` without experimental features: nonblocking client creation, real bootstrap events and status, a persistent application-private keystore, an Arti-managed v3 onion service, and only `/onion3/<v3-address>:<port>/p2p/<peer-id>` destinations. Strict validation rejects external proxies, direct TCP/QUIC/DNS/mDNS/Kad/AutoNAT/DCUtR/relay configuration, and startup errors disable networking. Outbound onion binding is verified with an ML-DSA-65 signature over the `HsId`, `PeerId`, nonce, and validity window; reachability never changes contact trust.
 
-**Limits.** The application cannot verify that an external proxy is Tor. There is no onion service, bootstrap state, keystore, rendezvous handling, or `.onion` validation. No DNS/IPv6 leak test, packet capture, or two-machine route verification was performed. `ExternalSocks5` may hide a source IP from a direct peer as a policy effect only; proxy operators and network observers still see routing metadata.
+**Limits.** The application cannot verify that an external SOCKS5 proxy is Tor. Managed Tor has real Arti status and binding tests, but no real bootstrap, onion publication, two-instance onion connection, DNS/IPv6 leak test, packet capture, or production maturity evaluation was performed. The ISP/local network can see Tor use; entry guards can see the source IP; traffic correlation, stable-onion correlation, endpoint compromise, and timing/volume analysis remain possible. Arti onion services are maturity-limited. `ExternalSocks5` may hide a source IP from a direct peer as a policy effect only; proxy operators and network observers still see routing metadata.
 
 ### 3.6 Metadata protection
 
@@ -95,32 +95,30 @@ No claim of Tor/onion anonymity, full metadata confidentiality, traffic-analysis
 
 ### 3.10 Engineering maturity
 
-**Implemented.** Workspace formatting, diagnostics, check, clippy, serialized tests, desktop GUI/native features, fuzz workspace check/clippy, root/fuzz advisories, and deterministic SBOM regeneration were run locally. The security workflow defines diagnostic and advisory jobs, pins `cargo-audit 0.23.0`, `cargo-deny 0.22.1`, and `cargo-fuzz 0.13.2`, verifies committed SBOM baselines, and derives its fuzz smoke from all ten declared targets. CI scope limits are recorded in `docs/CI_LIMITATIONS.md`.
+**Implemented.** Current-tree formatting, diff hygiene, workspace check/clippy, focused network/desktop tests, full workspace tests, and deterministic root SBOM regeneration were run locally. Earlier trees also passed diagnostics, serialized tests, desktop GUI/native features, fuzz workspace check/clippy, and root/fuzz advisories; those older results remain historical and are not evidence for this Arti workstream. The security workflow defines diagnostic and advisory jobs, pins `cargo-audit 0.23.0`, `cargo-deny 0.22.1`, and `cargo-fuzz 0.13.2`, verifies committed SBOM baselines, and derives its fuzz smoke from all ten declared targets. CI scope limits are recorded in `docs/CI_LIMITATIONS.md`.
 
 **Limits.** `cargo-fuzz` is unavailable locally; no fuzz campaign or corpus evidence is claimed. The workflow fuzz smoke is only 30 seconds per target. No current CI result is available for this dirty tree. Signed artifacts, build provenance, reproducible builds, key rotation, external review, and production-readiness evidence are absent.
 
 ## 4. Exact local gate evidence
 
-The authoritative, command-by-command record is `SECURITY_TESTS.md` section 13. Summary results from the current worktree:
+The authoritative, command-by-command record is `SECURITY_TESTS.md` section 14. Summary results from the current worktree:
 
 | Gate | Result |
 | --- | --- |
-| Formatting, diff hygiene, diagnostics | Passed; diagnostic guard checked 75 Rust sources. |
-| Workspace check and clippy | Passed with `--offline --locked --all-targets -- -D warnings`. |
-| Fuzz workspace check and clippy | Passed for all ten targets; `cargo-fuzz` unavailable. |
-| Identity library | 74 passed, 0 failed. |
-| Network library | 62 passed, 0 failed. |
-| Chat library | 82 passed, 0 failed in the final workspace aggregate; no separate standalone rerun after the final GUI assertion fix. |
-| Messaging library | 27 passed, 0 failed. |
-| Desktop GUI feature | 24 passed, 0 failed. |
-| Desktop native feature | Check, clippy, and build passed; no visual inspection. |
-| Targeted trust/offline/v4/refresh gates | Trust integration 2/0; v4 malformed headers 1/0; v4 receive gate 1/0; ambiguous route 1/0; key refresh 2/0; offline integration 2/0; PQ pin and offline helper tests passed. |
-| Fuzz boundary coverage | `scripts/list_fuzz_targets.py` passed with all ten declared targets and required codec/trust/at-rest boundaries. |
-| Workflow definition | YAML parse passed; the workflow pins audit/deny/fuzz tool versions, checks committed SBOM baselines, and derives fuzz smoke from all declared targets. No CI execution is claimed. |
-| Root advisories | 713 dependencies scanned; 0 vulnerabilities; 5 allowed unmaintained warnings; deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
-| Fuzz advisories | 489 dependencies scanned; 0 vulnerabilities; 2 allowed unmaintained warnings; deny ended `advisories ok, bans ok, licenses ok, sources ok`. |
-| SBOM baselines and determinism | Regeneration byte-matched committed `sbom/root.spdx.json` and `sbom/fuzz.spdx.json` and a second regeneration; root lock SHA-256 `e3d1117924e2183740d309a6f3f6a49ecd31b1c8b61ab01432de1594e15b5a11`; fuzz lock SHA-256 `8857a0034651772d93b2d745f9351ae50d59e5aa5fea0baa53c1221d3757588f`. |
-| Full workspace aggregate | 442 passed, 0 failed across 28 non-empty suites; chat 104, core 4, crypto 9, desktop 21, files 21, groups 30, identity 77, messaging 30, network 82, security 11, storage 53; 0 doc-tests. |
+| Formatting and diff hygiene | `cargo fmt --all` and `git diff --check` passed; earlier diagnostics/GUI-feature/native/fuzz/audit/deny results remain historical for older trees. |
+| Workspace check and clippy | `cargo check --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings` passed after fixing two advisory lints in the new Arti code. |
+| Network library | `cargo test -p p2p-network --lib`: 80 passed, 0 failed, 1 ignored (the opt-in real-network Arti test), including inbound onion-stream admission under a bounded no-IP budget. |
+| Desktop library | `cargo test -p p2p-desktop --lib`: 23 passed, 0 failed, including Arti/onion status, non-anonymity, and route-aware discovery assertions. |
+| Root SBOM determinism | 747 packages, 3065 relationships, `Cargo.lock` SHA-256 `832efe9a34611f2f341910866caf874f3ff3063642a5d2590da3b32078fc1fa8`, `sbom/root.spdx.json` SHA-256 `db019455c65682957125c4f8f98ff3d74b74211398982a275f24333bd90af18a`; a second generation was byte-identical. The fuzz SBOM was not regenerated. |
+| Full workspace aggregate | `cargo test --workspace`: 466 passed, 0 failed, 1 ignored across 28 non-empty suites, one empty desktop main binary, and 11 empty doc-test targets; chat 104, core 4, crypto 9, desktop 23, files 21, groups 30, identity 81, messaging 30, network 100, security 11, storage 53. |
+| Not claimed | No current CI, commit, release, GUI-feature, native-feature, fuzz build/campaign, `cargo audit`, `cargo deny`, real-Tor bootstrap, onion publication, two-machine onion, leak, packet-capture, external-review, or production-readiness result. |
+
+A read-only source review after the first complete aggregate found that IP-less
+inbound onion events were dropped by the pre-authentication wrapper. That path
+was fixed with a bounded no-observed-IP bucket and two unit tests; the review
+also led to the bounded onion-binding deadline, route-aware discovery controls,
+and fail-closed data-directory resolution. No real Tor stream, bootstrap,
+publication, or two-machine onion reachability was tested.
 
 These gates demonstrate local build/test/static consistency only. They do not prove runtime anonymity, external interoperability on two machines, absence of all vulnerabilities, or production safety.
 
@@ -145,7 +143,7 @@ For this project, scores are capped by the absence of external review, current C
 | Identity authentication | 3/5 | 4/5 | 3/5 | This project has mutual SAS and persistent public-only records, but first use is TOFU-like and SAS does not prove personhood. Signal safety numbers require out-of-band comparison and changes must be manually approved; Signal support explicitly says this does not verify identity. Session Account IDs are Ed25519-derived and pseudonymous, with address-based encryption; no human identity proof is established. |
 | Forward secrecy | 3/5 | 5/5 | 1/5 | This project has MLS epochs and explicit refresh, not automatic rotation or PCS. Signal's Double Ratchet is explicitly designed for forward secrecy and self-healing. Session's current protocol documentation says V2 plans to re-implement PFS, implying the deployed V1 design does not provide it. |
 | Post-quantum protection | 3/5 | 4/5 | 1/5 | This project has PQ MLS suite, mandatory PQ admission, and opt-in pinned transport, but classical `PeerId` anchoring remains. Signal publishes PQXDH. Session V2 plans post-quantum cryptography and is still in development. |
-| IP anonymity | 1/5 | 2/5 | 4/5 | This project has external SOCKS5 policy and rejects managed Tor; proxy identity is unverified. Signal's sealed sender reduces what the service learns about senders but is not an onion/anonymity system. Session documents default onion requests specifically to protect IP addresses, while noting the protocol is limited. No packet capture was performed for any product. |
+| IP anonymity | 2/5 | 2/5 | 4/5 | This project has embedded Arti managed Tor with real status and binding gates, but no real-network bootstrap/publication test, leak test, packet capture, maturity evaluation, or external review; external SOCKS5 remains unverified. Signal's sealed sender reduces what the service learns about senders but is not an onion/anonymity system. Session documents default onion requests specifically to protect IP addresses, while noting the protocol is limited. No packet capture was performed for any product. |
 | Metadata protection | 2/5 | 3/5 | 4/5 | This project removes stable v4 outer tags and fails closed, but timing/size/volume/peer remain visible and no cover traffic exists. Signal's sealed sender and documented data-minimization reduce service-side metadata, but delivery/contact metadata and phone-number identifiers remain. Session documents minimal metadata and onion routing, but message timestamps, expiry, namespace, recipient Account ID, and swarm routing are visible in the protocol description. |
 | Pseudonymity | 3/5 | 2/5 | 5/5 | This project uses stable `PeerId`s and encrypted local labels. Signal accounts are phone-number based. Session explicitly documents Ed25519 Account IDs with no phone/email requirement and new key pairs generated on-device. |
 | Local storage security | 3/5 | 3/5 | 2/5 | This project has Argon2id/XChaCha20-Poly1305/AAD/blind indexes/symlink checks but no full-vault rollback or secure erasure guarantee. Signal/Session local storage implementations were not source-reviewed; the evidence-limited score reflects public architectural awareness rather than verified code. Session's local-storage specifics were not established by the reviewed official pages. |
@@ -165,14 +163,14 @@ For this project, scores are capped by the absence of external review, current C
 | --- | --- | --- |
 | 0 — source-first audit | Resolved | Roadmap created after source-first inspection of the dirty worktree at `HEAD 522017f...`. |
 | 1 — identity/trust | Resolved with limits | Persistent encrypted trust records, mutual SAS flow, trust policy, GUI wiring, and verified-pin source. |
-| 2 — route honesty | Partial by design | External SOCKS5 default, managed Tor rejected, no direct fallback in proxy mode; managed Tor/onion deferred. |
+| 2 — route honesty | Implemented with unverified runtime evidence | Embedded Arti managed Tor with real bootstrap/onion status and strict fail-closed validation; fresh GUI default is managed Tor, library default remains fail-closed `ExternalSocks5`. No real-network, leak, packet-capture, maturity, or anonymity proof. |
 | 3 — metadata review | Resolved as review | v4 adversarial tests and observer inventory; no traffic-shaping features added. |
 | 4 — key age/refresh | Resolved with limits | Bounded local scheduling API and persistence; explicit refresh only. |
 | 5 — storage hardening | Resolved with limits | Unix symlink/parent-chain and sidecar checks; Windows and whole-vault rollback remain open. |
 | 6 — PQ pins | Resolved with limits | Verified-contact-only pins and fail-closed changed-pin lifecycle; no default full-PQ transport identity. |
 | 7 — offline delivery | Resolved with limits | Local queue expiry and verified-receipt deletion; no mailbox. |
 | 8 — supply chain/release | Partial | Ten fuzz targets, deterministic SBOMs, local audit/deny; no signing, provenance, reproducibility, or fuzz campaign. |
-| 9 — full regression | Resolved locally | All available local gates recorded in `SECURITY_TESTS.md` section 13; no CI/external claim. |
+| 9 — full regression | Resolved locally | All available local gates recorded in `SECURITY_TESTS.md` section 14; no CI/external claim. |
 
 ## 8. Sources used for external comparison
 

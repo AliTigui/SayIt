@@ -43,6 +43,11 @@ pub const CONTROL_PROTOCOL: &str = "/p2p-messenger/control/1";
 /// replace libp2p Noise/TLS PeerId authentication.
 pub const PQ_AUTH_PROTOCOL: &str = "/p2p-messenger/pq-auth/1";
 
+/// Managed-Tor-only proof that the dialed onion identity is bound to the
+/// PeerId admitted by PQ authentication. It is presented only after PQ
+/// admission and never promotes contact trust.
+pub const ONION_BINDING_PROTOCOL: &str = "/p2p-messenger/onion-binding/1";
+
 /// Canonical framed codec for the v1 protocols.
 ///
 /// Wire format: `u32 big-endian length || payload`. Empty and oversized frames

@@ -56,6 +56,22 @@ libp2p = { version = "=0.57.1", default-features = false, features = [
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tokio-socks = { version = "=0.5.3", default-features = false, features = ["tokio", "futures-io"] }
 tokio-util = { version = "0.7", features = ["compat"] }
+futures = "0.3"
+# Pinned upstream Arti stack. Experimental API/configuration features are
+# deliberately excluded; onion-service-service became non-experimental in 1.2.0.
+arti-client = { version = "=0.48.0", default-features = false, features = [
+  "tokio",
+  "native-tls",
+  "onion-service-client",
+  "onion-service-service",
+] }
+tor-hsservice = "=0.48.0"
+tor-hscrypto = "=0.48.0"
+tor-rtcompat = { version = "=0.48.0", default-features = false, features = ["tokio", "native-tls"] }
+tor-cell = "=0.48.0"
+tor-config = "=0.48.0"
+fs-mistrust = "=0.16.1"
+safelog = "=0.10.1"
 libp2p-identity = { version = "0.3.1", features = ["ed25519", "rand", "peerid"] }
 libp2p-request-response = "=0.30.0"
 openmls = "=0.10.0-rc.1"
@@ -66,7 +82,10 @@ ml-kem = { version = "=0.3.4", features = ["getrandom", "zeroize"] }
 argon2 = "0.6"
 hkdf = "0.13"
 hmac = "0.13"
-rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+# Arti 0.48's tor-dirmgr requires rusqlite >=0.36,<0.41. Only one package in
+# a dependency graph may link libsqlite3-sys, so the vault uses the same
+# exact rusqlite version as Arti rather than a second incompatible copy.
+rusqlite = { version = "=0.40.0", default-features = false, features = ["bundled"] }
 aead = { version = "0.6", features = ["alloc"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 sha2 = "0.11"

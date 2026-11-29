@@ -9,7 +9,7 @@ use p2p_chat::{
 };
 use p2p_core::AppInfo;
 use p2p_network::{
-    DialPolicy, NetworkConfig, NetworkPrivacyStatus, RelayMode, TransportPrivacyMode,
+    DialPolicy, NetworkConfig, NetworkPrivacyStatus, RelayMode, TorStatus, TransportPrivacyMode,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +63,9 @@ pub enum VaultState {
     },
 }
 
-/// User-editable network settings. The default requires a user-supplied SOCKS5
-/// proxy; direct transport is an explicit opt-in. Every other field is off or
+/// User-editable network settings. A fresh install defaults to the embedded
+/// Arti Tor client with a v3 onion service; direct transport and external
+/// SOCKS5 are explicit opt-ins. Every optional discovery/relay field is off or
 /// empty by default. These are local configuration values, not observed
 /// capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +98,7 @@ impl NetworkOptions {
 impl Default for NetworkOptions {
     fn default() -> Self {
         Self {
-            transport_mode: TransportPrivacyMode::ExternalSocks5,
+            transport_mode: TransportPrivacyMode::ManagedTor,
             socks5_proxy: String::new(),
             enable_identify: false,
             enable_ping: false,
@@ -150,6 +151,21 @@ impl NetworkOptions {
         if !self.transport_mode.uses_external_socks5() && socks5_proxy.is_some() {
             return Err("SOCKS5 proxy requires an external SOCKS5 route mode".to_owned());
         }
+        if self.transport_mode.is_managed_tor()
+            && (self.enable_mdns
+                || self.enable_kad
+                || self.enable_autonat
+                || self.enable_dcutr
+                || !self.kad_bootstrap_peers.trim().is_empty()
+                || !self.relay_servers.trim().is_empty()
+                || self.relay_mode != RelayMode::Off
+                || self.dial_policy == DialPolicy::RelayOnly)
+        {
+            return Err(
+                "managed Tor disables direct discovery, relays, AutoNAT, DCUtR and relay-only routing"
+                    .to_owned(),
+            );
+        }
         if self.transport_mode.uses_external_socks5()
             && (self.enable_mdns || self.enable_autonat || self.enable_dcutr)
         {
@@ -201,6 +217,13 @@ impl NetworkOptions {
             ..NetworkConfig::default()
         })
     }
+
+    /// Whether direct discovery controls are permitted by the selected route.
+    /// Privacy-preserving routes reject these settings at validation, so the UI
+    /// must not invite the user to enable them.
+    pub fn supports_direct_discovery(&self) -> bool {
+        !self.transport_mode.uses_external_socks5() && !self.transport_mode.is_managed_tor()
+    }
 }
 
 /// Public network observations passed from the real Swarm worker. The GUI
@@ -211,6 +234,8 @@ pub struct NetworkInfo {
     pub listen_addresses: Vec<String>,
     pub connected_peers: usize,
     pub privacy: NetworkPrivacyStatus,
+    /// Arti-derived status when the managed Tor route is active.
+    pub tor: Option<TorStatus>,
 }
 
 /// Short, visible copy for the file affordance. The native build opens an OS
@@ -232,7 +257,7 @@ pub fn file_send_summary() -> &'static str {
 /// Detailed network wording is opt-in so the default screen stays calm. All
 /// values remain off/empty unless the user changes them explicitly.
 pub fn network_settings_details() -> &'static str {
-    "The transport route defaults to external SOCKS5 and fails closed until you enter a proxy address; optional discovery and relays are off and address lists are empty by default. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. An external SOCKS5 route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. It also cannot act as a relay server because it has no listener. AutoNAT, mDNS and DCUtR are disabled with external SOCKS5 routes. Managed Tor/onion services are not integrated in this build and fail closed if selected. MLS v3 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but relays and proxies still observe IP, timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. There is no Tor/I2P/mixnet, anonymity, or complete metadata privacy claim. Settings apply when the network worker starts: lock and unlock the vault after changing them."
+    "A fresh install uses the embedded Arti Tor client with a persistent v3 onion service; startup fails closed and networking stays off if Arti cannot initialize. Direct TCP/QUIC, external SOCKS5, relays, discovery, AutoNAT and DCUtR are explicit opt-ins. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. An external SOCKS5 route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. In managed Tor mode all dials and listeners are Arti onion streams only; there is no SOCKS5 fallback. Bootstrapping and onion publication are reported from real Arti status APIs, not simulated. Tor limitations remain: the ISP/local network sees Tor use, entry guards see your source IP, traffic correlation is possible, a stable onion identity is correlatable, Tor is not end-to-end encryption, endpoints can be compromised, and timing/volume analysis remains. Arti onion services are maturity-limited and this is not a production anonymity claim. MLS v3 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but the network still observes timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. Settings apply when the network worker starts: lock and unlock the vault after changing them."
 }
 
 fn channel_group_label(status: ChannelGroupStatus) -> String {
@@ -430,7 +455,29 @@ pub fn security_rows(
         ),
     };
 
-    vec![
+    let tor_status = network.and_then(|info| info.tor.as_ref());
+    let anonymity = if privacy.transport_mode.is_managed_tor() {
+        match tor_status {
+            Some(tor) => format!(
+                "Embedded Arti v3 onion service: bootstrap {}% (ready: {}, blocked: {}), onion state {}, descriptor {}. The ISP/local network sees Tor use, entry guards see your source IP, traffic correlation is possible, a stable onion identity is correlatable, Tor is not end-to-end encryption, endpoint compromise and timing/volume analysis remain. Arti onion services are maturity-limited; this is not a production anonymity claim.",
+                tor.bootstrap_percent,
+                enabled(tor.bootstrap_ready),
+                enabled(tor.bootstrap_blocked),
+                tor.onion_state,
+                if tor.onion_published {
+                    "published"
+                } else {
+                    "not published"
+                },
+            ),
+            None => "Embedded Arti Tor selected; no Arti status has been observed yet".to_owned(),
+        }
+    } else {
+        "No managed Tor, onion service, I2P, or mixnet in this route; an external SOCKS5 proxy is policy only, may hide IP from a direct peer, but Tor identity and reachability are not established, and peers or relays can observe timing, volume, and coarse size metadata"
+            .to_owned()
+    };
+
+    let mut rows = vec![
         StatusRow {
             label: "Connection",
             value: connection,
@@ -556,10 +603,40 @@ pub fn security_rows(
         },
         StatusRow {
             label: "Anonymity",
-            value: "No managed Tor, onion service, I2P, or mixnet in this build; an external SOCKS5 proxy is policy only, may hide IP from a direct peer, but Tor identity and reachability are not established, and peers or relays can observe timing, volume, and coarse size metadata"
-                .to_owned(),
+            value: anonymity,
         },
-    ]
+    ];
+    if let Some(tor) = tor_status {
+        rows.push(StatusRow {
+            label: "Tor bootstrap",
+            value: format!(
+                "{}% from Arti bootstrap status · ready {} · blocked {}",
+                tor.bootstrap_percent,
+                enabled(tor.bootstrap_ready),
+                enabled(tor.bootstrap_blocked)
+            ),
+        });
+        rows.push(StatusRow {
+            label: "Onion service",
+            value: format!(
+                "state {} · descriptor {}",
+                tor.onion_state,
+                if tor.onion_published {
+                    "published"
+                } else {
+                    "not published"
+                }
+            ),
+        });
+        rows.push(StatusRow {
+            label: "Local onion address",
+            value: tor
+                .onion_address
+                .clone()
+                .unwrap_or_else(|| "Not published by Arti yet; no address is invented".to_owned()),
+        });
+    }
+    rows
 }
 
 /// Public-only trust status derived from locally stored contact records. No
@@ -667,6 +744,7 @@ mod tests {
             listen_addresses: vec!["/ip4/127.0.0.1/tcp/4001".to_owned()],
             connected_peers,
             privacy: NetworkPrivacyStatus::default(),
+            tor: None,
         }
     }
 
@@ -1034,11 +1112,41 @@ mod tests {
     }
 
     #[test]
-    fn network_options_default_fails_closed_until_a_proxy_is_configured() {
-        let error = NetworkOptions::default()
+    fn network_options_default_uses_embedded_tor_and_no_direct_fallback() {
+        let config = NetworkOptions::default()
             .to_config()
-            .expect_err("default must not fall back to a direct route");
-        assert!(error.contains("direct fallback is disabled"));
+            .expect("fresh install uses embedded Arti Tor");
+        assert_eq!(config.transport_mode, TransportPrivacyMode::ManagedTor);
+        assert!(config.socks5_proxy.is_none());
+        assert!(config.tor.onion_service_enabled);
+        assert!(!config.enable_mdns);
+        assert!(!config.enable_kad);
+        assert!(!config.enable_autonat);
+        assert!(!config.enable_dcutr);
+        assert_eq!(config.relay_mode, RelayMode::Off);
+        assert!(config.kad_bootstrap_peers.is_empty());
+        assert!(config.relay_servers.is_empty());
+    }
+
+    #[test]
+    fn discovery_controls_follow_the_selected_route() {
+        let external = NetworkOptions {
+            transport_mode: TransportPrivacyMode::ExternalSocks5,
+            ..NetworkOptions::default()
+        };
+
+        assert!(
+            !NetworkOptions::default().supports_direct_discovery(),
+            "managed Tor rejects direct discovery"
+        );
+        assert!(
+            !external.supports_direct_discovery(),
+            "external SOCKS5 rejects direct discovery"
+        );
+        assert!(
+            NetworkOptions::direct().supports_direct_discovery(),
+            "explicit direct route permits direct discovery controls"
+        );
     }
 
     #[test]
@@ -1269,6 +1377,42 @@ mod tests {
     }
 
     #[test]
+    fn tor_rows_show_real_arti_status_and_never_claim_anonymity() {
+        let mut network = network_info(0);
+        network.privacy.transport_mode = TransportPrivacyMode::ManagedTor;
+        network.tor = Some(TorStatus {
+            bootstrap_percent: 64,
+            bootstrap_ready: false,
+            bootstrap_blocked: true,
+            onion_state: "DegradedReachable".to_owned(),
+            onion_published: true,
+            onion_address: Some("example.onion".to_owned()),
+            local_hsid: None,
+        });
+        let rows = security_rows(&VaultState::Unlocked(unlocked_info()), Some(&network), None);
+        assert_eq!(rows.len(), 33);
+        let value = |label: &'static str| {
+            rows.iter()
+                .find(|row| row.label == label)
+                .unwrap_or_else(|| panic!("missing row {label}"))
+                .value
+                .clone()
+        };
+        assert!(value("Transport mode").contains("Embedded Arti Tor"));
+        assert!(!value("Transport mode").contains("Tor not verified"));
+        assert!(value("Anonymity").contains("bootstrap 64%"));
+        assert!(value("Anonymity").contains("ready: off"));
+        assert!(value("Anonymity").contains("blocked: on"));
+        assert!(value("Anonymity").contains("onion state DegradedReachable"));
+        assert!(value("Anonymity").contains("descriptor published"));
+        assert!(value("Anonymity").contains("traffic correlation is possible"));
+        assert!(value("Anonymity").contains("not a production anonymity claim"));
+        assert!(value("Tor bootstrap").contains("64% from Arti bootstrap status"));
+        assert!(value("Onion service").contains("state DegradedReachable"));
+        assert_eq!(value("Local onion address"), "example.onion");
+    }
+
+    #[test]
     fn file_picker_copy_does_not_ask_for_a_manual_path() {
         let hint = file_picker_hint();
         assert!(!hint.contains("path"));
@@ -1350,10 +1494,11 @@ mod tests {
     #[test]
     fn network_details_keep_the_bounded_non_claims() {
         let details = network_settings_details();
-        assert!(details.contains("off and address lists are empty by default"));
+        assert!(details.contains("explicit opt-ins"));
         assert!(details.contains("advisory only"));
         assert!(details.contains("relay"));
-        assert!(details.contains("no Tor/I2P/mixnet"));
+        assert!(details.contains("maturity-limited"));
+        assert!(details.contains("not a production anonymity claim"));
         assert!(details.contains("MLS v3 hides sender"));
         assert!(
             details.contains("Wire bytes carry no transferable long-term-key authorship proof")

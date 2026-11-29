@@ -1,9 +1,11 @@
 # Metadata visibility and v4 route review
 
-- Date: 2026-11-28
-- Scope: local source review of `P2P4` application frames and configured routes.
-- Evidence boundary: local source and tests only. No packet capture, real Tor,
-  two-machine observation, CI, or external privacy audit.
+- Date: 2026-11-29
+- Scope: local source review of `P2P4` application frames, configured routes,
+  and the new embedded Arti `0.48.0` managed Tor route.
+- Evidence boundary: local source and tests only. No packet capture, real Tor
+  bootstrap/onion publication, two-machine observation, CI, or external privacy
+  audit. See `docs/TOR_INTEGRATION.md`.
 
 ## What is outside the encrypted payload
 
@@ -58,9 +60,9 @@ Local adversarial tests added for this review:
 | --- | --- | --- |
 | Direct peer | Source IP/port, connection timing, direction, request sizes, v4 outer fields, and classical transport identity. | No application plaintext, group ID, channel ID, or stable v4 tag from the outer frame. |
 | User-configured relay | Source IP and PeerId, relay reservation/circuit events, timing, direction, and coarse sizes; relayed file transfer is refused. | Relay is not trusted with application keys; relay use is not anonymity. |
-| External SOCKS5 operator | Destination handed to the proxy, timing, direction, volume, and encrypted stream sizes. DNS names are passed to the proxy for `/dns4`/`/dns6` targets, not resolved locally. | Tor identity, non-logging behavior, reachability, and anonymity are not established. `ExternalSocks5` is the fail-closed default and `TorRequired` is only a legacy alias. |
-| Tor guard / onion service | No managed Tor or onion service exists in this build; `ManagedTor` is reserved and rejected by validation (ADR-0015). | No guard, rendezvous, onion-address, bootstrap, or packet-level evidence exists. |
-| Network observer / ISP | Destination address or proxy address, timing, direction, volume, coarse body buckets, and connection lifetime. | No stable v4 route tag; no plaintext or application identifiers from the outer frame. |
+| External SOCKS5 operator | Destination handed to the proxy, timing, direction, volume, and encrypted stream sizes. DNS names are passed to the proxy for `/dns4`/`/dns6` targets, not resolved locally. | Tor identity, non-logging behavior, reachability, and anonymity are not established. `ExternalSocks5` is the fail-closed library default and `TorRequired` is only a legacy alias. |
+| Tor guard / onion service | Managed Tor uses embedded Arti with real bootstrap/onion-service status, an application-private v3 onion identity, and a signed `HsId`/`PeerId` binding. A guard can observe the source IP; the onion service and rendezvous infrastructure can observe circuit-side metadata and the public onion address. | No real bootstrap/publication, two-machine reachability, packet-level leak test, traffic-correlation measurement, production maturity evidence, or anonymity claim. Status values are Arti-derived, not proof of privacy. |
+| Network observer / ISP | Use of Tor in managed mode, or destination/proxy address in other modes; timing, direction, volume, coarse body buckets, and connection lifetime. | No stable v4 route tag; no plaintext or application identifiers from the outer frame. Tor hides the destination address from a simple network observer but does not hide Tor use. |
 | Local endpoint / compromised OS | Decrypted memory, vault files, UI state, and any local observation. | Not protected by transport or MLS hardening; out of scope for network metadata controls. |
 
 ## Traffic-shaping options reviewed
@@ -80,8 +82,11 @@ Local adversarial tests added for this review:
 ## Claim boundary
 
 The v4 design removes stable tag linkability and fails closed on malformed,
-unauthenticated, and ambiguous routes. It does **not** provide full metadata
-confidentiality, traffic-analysis resistance, unlinkability, IP anonymity, Tor
-verification, cover traffic, or protection against a compromised endpoint.
-Relays, proxies, direct peers, and network observers still see metadata listed
-above.
+unauthenticated, and ambiguous routes. Embedded Arti adds a Tor route with real
+status and a signed onion binding, but local tests do not establish real
+bootstrap, onion publication, leak freedom, or anonymity. The design does
+**not** provide full metadata confidentiality, traffic-analysis resistance,
+unlinkability, production-grade IP anonymity, cover traffic, or protection
+against a compromised endpoint. Tor guards, onion infrastructure, relays,
+proxies, direct peers, and network observers still see metadata listed above;
+stable onion identities are correlatable.
