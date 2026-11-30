@@ -31,15 +31,17 @@ fresh output and with a second regeneration.
 Package counts, relationship counts, and `Cargo.lock` SHA-256 digests quoted in
 older milestone/security records are historical results where presented as
 final. The current uncommitted root graph was regenerated on 2026-11-29 with
-**749 packages, 3093 relationships**, `Cargo.lock` SHA-256
-`4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378`, and
+**749 packages, 3094 relationships**, `Cargo.lock` SHA-256
+`4868ea553a049bd9fbb6b58de2a2c74941d4d355162b4b9018bcc484f67e7950`, and
 `sbom/root.spdx.json` SHA-256
-`37f3d7462bea7875775ecadd39a19e0ce76d98628de841a692afe4908548a2db`. The fuzz
-graph has **751 packages, 3069 relationships**, `fuzz/Cargo.lock` SHA-256
-`1b30387460af9390632e3e83bc15e99fd9bc9f144d8b0aa0be210b0376537cd0`, and
+`4e2bcc3fb770b0b91405fb2cc8c611f7f57d054b25409c6c1f7ea65575388bda`. The fuzz
+graph has **751 packages, 3070 relationships**, `fuzz/Cargo.lock` SHA-256
+`45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870`, and
 `sbom/fuzz.spdx.json` SHA-256
-`a2d46882d69038b4daf52a3c8a22c8118102f4219f113e042844c2d07a87a5f1`. A second
-generation of each was byte-identical. Exact current gates are recorded in
+`bc28d67785168f02698730780622183d4ca8d69b71e27864111b1698f5eeddc1`. A second
+generation of each was byte-identical. The fuzz lock required an offline
+`cargo metadata` refresh before generation because the direct `hkdf` dependency
+changed the fuzz graph. Exact current gates are recorded in
 `SECURITY_TESTS.md` section 17; no current CI baseline comparison is claimed.
 
 ## What is recorded

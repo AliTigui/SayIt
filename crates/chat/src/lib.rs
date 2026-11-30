@@ -38,7 +38,8 @@ pub use p2p_groups::{
     CIPHERSUITE_ID, CommitOutcome, GroupError as GroupCryptoError, GroupOperation,
 };
 pub use p2p_identity::{
-    ContactTrustState, TrustChangeReason, TrustedContactRecord, VerificationSummary,
+    ContactTrustState, PairwiseIdentityRecord, PairwiseIdentityState, PairwiseRelationshipId,
+    TrustChangeReason, TrustedContactRecord, VerificationSummary,
 };
 pub use p2p_security::{
     FileFormat, FileScanner, MAX_RELEASE_BYTES, MAX_RELEASE_CHUNKS, MAX_RELEASE_NAME_BYTES,
@@ -134,6 +135,8 @@ pub enum ChatError {
     InvalidPeerId(String),
     #[error("encrypted trusted contact store operation failed: {0}")]
     TrustedContact(String),
+    #[error("pairwise identity operation failed: {0}")]
+    PairwiseIdentity(String),
     #[error("contact verification failed: {0}")]
     Verification(&'static str),
     #[error("contact is not verified out of band")]

@@ -15,6 +15,8 @@ mod delegation;
 mod envelope;
 mod fingerprint;
 mod onion;
+mod pairwise;
+mod pairwise_route;
 mod pq;
 mod proof;
 mod roles;
@@ -37,6 +39,14 @@ pub use onion::{
     MAX_ONION_BINDING_BYTES, MAX_ONION_ROTATION_BYTES, OnionBindingProof, OnionRotationProof,
     decode_onion_binding_proof, decode_onion_rotation_proof, encode_onion_binding_proof,
     encode_onion_rotation_proof,
+};
+pub use pairwise::{
+    MAX_PAIRWISE_IDENTITY_RECORD_BYTES, PAIRWISE_BINDING_DOMAIN, PAIRWISE_CONTEXT_DOMAIN,
+    PairwiseIdentityRecord, PairwiseIdentityState, PairwiseRelationshipId,
+};
+pub use pairwise_route::{
+    MAX_PAIRWISE_ROUTE_RECORD_BYTES, PAIRWISE_ROUTE_BINDING_DOMAIN, PairwiseRouteRecord,
+    PairwiseRouteState,
 };
 pub use pq::{
     MAX_PQ_IDENTITY_PROOF_BYTES, PQ_PROOF_VERSION, PQ_PROOF_VERSION as PQ_SIGNATURE_VERSION,
@@ -65,6 +75,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libp2p_identity::{KeyType, Keypair, PeerId, PublicKey};
 use thiserror::Error;
+#[cfg(test)]
+use zeroize::Zeroizing;
 
 use bundle::IdentityBundle;
 
@@ -110,6 +122,12 @@ pub enum IdentityError {
     InvalidTrustedContact(String),
     #[error("onion binding is invalid: {0}")]
     InvalidOnionBinding(String),
+    #[error("pairwise identity record is invalid: {0}")]
+    InvalidPairwiseIdentity(String),
+    #[error("pairwise identity is revoked")]
+    PairwiseRevoked,
+    #[error("pairwise identity generation is stale or downgraded")]
+    PairwiseDowngrade,
     #[error("contact verification payload is invalid: {0}")]
     InvalidVerification(String),
     #[error("contact verification failed: {0}")]
@@ -272,6 +290,46 @@ impl Identity {
         let mut nonce = [0u8; onion::NONCE_BYTES];
         getrandom::fill(&mut nonce).map_err(|_| IdentityError::Randomness)?;
         self.sign_onion_rotation(previous_hsid, next_hsid, generation, nonce, now)
+    }
+
+    /// Local-only access to the root secret for redaction tests. Never exposed
+    /// through a public API; production derivation happens inside
+    /// [`Self::derive_pairwise`].
+    #[cfg(test)]
+    pub(crate) fn root_secret_bytes(&self) -> Result<Zeroizing<[u8; 32]>, IdentityError> {
+        self.bundle.root_secret()
+    }
+
+    /// Derive a relationship-specific identity from the local root secret.
+    ///
+    /// The returned proof chain is rooted in a derived key, not this account's
+    /// global root key. The relationship id, generation, and local PeerId are
+    /// domain-separated HKDF context, so two contacts receive unrelated public
+    /// credentials and cannot recover the root key from the public material.
+    pub fn derive_pairwise(
+        &self,
+        relationship_id: &PairwiseRelationshipId,
+        generation: u64,
+        now: u64,
+    ) -> Result<Self, IdentityError> {
+        if generation == 0 {
+            return Err(IdentityError::InvalidPairwiseIdentity(
+                "pairwise generation starts at one".to_owned(),
+            ));
+        }
+        let root_secret = self.bundle.root_secret()?;
+        let mut context = Vec::with_capacity(
+            PAIRWISE_CONTEXT_DOMAIN.len() + 16 + 8 + self.peer_id.to_bytes().len(),
+        );
+        context.extend_from_slice(PAIRWISE_CONTEXT_DOMAIN);
+        context.extend_from_slice(relationship_id.as_bytes());
+        context.extend_from_slice(&generation.to_le_bytes());
+        context.extend_from_slice(&self.peer_id.to_bytes());
+        Self::from_bundle(IdentityBundle::derive_pairwise(
+            &root_secret,
+            &context,
+            now,
+        )?)
     }
 
     /// Signed public certificate for one role.

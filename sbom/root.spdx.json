@@ -1,7 +1,7 @@
 {
   "SPDXID": "SPDXRef-DOCUMENT",
   "creationInfo": {
-    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: 4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378. Creation time is fixed for reproducibility.",
+    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: 4868ea553a049bd9fbb6b58de2a2c74941d4d355162b4b9018bcc484f67e7950. Creation time is fixed for reproducibility.",
     "created": "1970-01-01T00:00:00Z",
     "creators": [
       "Organization: p2p-messenger",
@@ -23,7 +23,7 @@
     "SPDXRef-Package-p2p-security-0.1.0-3a027c8667",
     "SPDXRef-Package-p2p-storage-0.1.0-cb0858d911"
   ],
-  "documentNamespace": "urn:spdx:p2p-messenger:root:4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378",
+  "documentNamespace": "urn:spdx:p2p-messenger:root:4868ea553a049bd9fbb6b58de2a2c74941d4d355162b4b9018bcc484f67e7950",
   "name": "root",
   "packages": [
     {
@@ -26300,6 +26300,11 @@
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-getrandom-0.3.4-a9074e82aa",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-p2p-identity-0.1.0-bb72b24dcd"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-hkdf-0.13.0-f0604226c3",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-p2p-identity-0.1.0-bb72b24dcd"
     },

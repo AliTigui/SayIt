@@ -6,7 +6,9 @@
 
 use std::fmt;
 
+use hkdf::Hkdf;
 use libp2p_identity::{Keypair, ed25519};
+use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::pq::{PqSeed, public_key};
@@ -20,8 +22,58 @@ const BUNDLE_VERSION: u8 = 2;
 const LEGACY_BUNDLE_VERSION: u8 = 1;
 const ROLE_KEY_LEN: usize = 64;
 const MAX_TRANSPORT_KEY_BYTES: usize = 512;
+const PAIRWISE_DERIVATION_DOMAIN: &[u8] = b"p2p-messenger/pairwise/root-secret/v1";
 /// Upper bound for one encoded identity bundle.
 pub const MAX_IDENTITY_BUNDLE_BYTES: usize = 128 * 1024;
+
+/// HKDF-SHA256 expansion used only for locally derived pairwise credentials.
+/// The root secret is an IKM; relationship context and role labels are separate
+/// inputs so no pairwise role reuses material from another relationship.
+fn pairwise_derive_bytes(
+    root_secret: &[u8; 32],
+    context: &[u8],
+    label: &[u8],
+    len: usize,
+) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
+    let mut info =
+        Vec::with_capacity(PAIRWISE_DERIVATION_DOMAIN.len() + 4 + context.len() + 4 + label.len());
+    info.extend_from_slice(PAIRWISE_DERIVATION_DOMAIN);
+    info.extend_from_slice(&(context.len() as u32).to_le_bytes());
+    info.extend_from_slice(context);
+    info.extend_from_slice(&(label.len() as u32).to_le_bytes());
+    info.extend_from_slice(label);
+
+    let hkdf = Hkdf::<Sha256>::new(Some(context), root_secret);
+    let mut output = Zeroizing::new(vec![0u8; len]);
+    hkdf.expand(&info, &mut output[..])
+        .map_err(|_| IdentityError::Crypto("pairwise HKDF output length is invalid".to_owned()))?;
+    Ok(output)
+}
+
+fn pairwise_ed25519_key(
+    root_secret: &[u8; 32],
+    context: &[u8],
+    label: &[u8],
+) -> Result<ed25519::Keypair, IdentityError> {
+    let material = pairwise_derive_bytes(root_secret, context, label, 32)?;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&material[..]);
+    let secret = ed25519::SecretKey::try_from_bytes(&mut seed[..]).map_err(|_| {
+        IdentityError::InvalidIdentityProof("derived Ed25519 seed is invalid".to_owned())
+    })?;
+    Ok(ed25519::Keypair::from(secret))
+}
+
+fn pairwise_pq_seed(
+    root_secret: &[u8; 32],
+    context: &[u8],
+    label: &[u8],
+) -> Result<PqSeed, IdentityError> {
+    let material = pairwise_derive_bytes(root_secret, context, label, crate::PQ_SEED_BYTES)?;
+    let mut seed = Zeroizing::new([0u8; crate::PQ_SEED_BYTES]);
+    seed.copy_from_slice(&material[..]);
+    Ok(seed)
+}
 
 /// Private keys and public certificates for one local identity.
 #[derive(Clone)]
@@ -147,6 +199,139 @@ impl IdentityBundle {
             pq_seeds,
             pq_proof,
         })
+    }
+
+    /// Derive a complete, relationship-specific identity from the local root
+    /// secret. The derived proof chain contains only derived roots; the global
+    /// account root public key is never included and cannot be recovered from
+    /// the resulting public material.
+    pub(crate) fn derive_pairwise(
+        root_secret: &[u8; 32],
+        context: &[u8],
+        now: u64,
+    ) -> Result<Self, IdentityError> {
+        let root = pairwise_ed25519_key(root_secret, context, b"root")?;
+        let device = pairwise_ed25519_key(root_secret, context, b"device")?;
+        let mls = pairwise_ed25519_key(root_secret, context, b"mls")?;
+        let application = pairwise_ed25519_key(root_secret, context, b"application")?;
+        let file = pairwise_ed25519_key(root_secret, context, b"file")?;
+        let transport: Keypair = pairwise_ed25519_key(root_secret, context, b"transport")?.into();
+
+        let device_id_material = pairwise_derive_bytes(root_secret, context, b"device-id", 16)?;
+        let mut device_id = [0u8; 16];
+        device_id.copy_from_slice(&device_id_material[..]);
+
+        let expires = now.saturating_add(DEFAULT_CERT_VALIDITY_SECONDS);
+        let root_key = root.public().to_bytes();
+        let device_key = device.public().to_bytes();
+
+        let root_cert = IdentityCertificate::new_signed(
+            IdentityRole::Root,
+            device_id,
+            root_key,
+            now,
+            expires,
+            root_key,
+            &root,
+        )?;
+        let device_cert = IdentityCertificate::new_signed(
+            IdentityRole::Device,
+            device_id,
+            device_key,
+            now,
+            expires,
+            root_key,
+            &root,
+        )?;
+        let transport_cert = IdentityCertificate::new_signed(
+            IdentityRole::Transport,
+            device_id,
+            raw_transport_public_bytes(&transport)?,
+            now,
+            expires,
+            device_key,
+            &device,
+        )?;
+        let mls_cert = IdentityCertificate::new_signed(
+            IdentityRole::Mls,
+            device_id,
+            mls.public().to_bytes(),
+            now,
+            expires,
+            device_key,
+            &device,
+        )?;
+        let application_cert = IdentityCertificate::new_signed(
+            IdentityRole::Application,
+            device_id,
+            application.public().to_bytes(),
+            now,
+            expires,
+            device_key,
+            &device,
+        )?;
+        let file_cert = IdentityCertificate::new_signed(
+            IdentityRole::File,
+            device_id,
+            file.public().to_bytes(),
+            now,
+            expires,
+            device_key,
+            &device,
+        )?;
+        let proof = IdentityProof::new(
+            root_key,
+            root_cert,
+            device_cert,
+            transport_cert,
+            mls_cert,
+            application_cert,
+            file_cert,
+            Vec::new(),
+        )?;
+        proof.validate_at(now)?;
+
+        let pq_seeds = PqSeeds {
+            root: pairwise_pq_seed(root_secret, context, b"pq-root")?,
+            device: pairwise_pq_seed(root_secret, context, b"pq-device")?,
+            mls: pairwise_pq_seed(root_secret, context, b"pq-mls")?,
+            application: pairwise_pq_seed(root_secret, context, b"pq-application")?,
+            file: pairwise_pq_seed(root_secret, context, b"pq-file")?,
+        };
+        let pq_proof = Box::new(PqIdentityProof::new(
+            &transport.public().to_peer_id(),
+            now,
+            &pq_seeds,
+        )?);
+        pq_proof.validate_at(&transport.public().to_peer_id(), now)?;
+
+        Ok(Self {
+            transport,
+            root,
+            device,
+            mls,
+            application,
+            file,
+            proof,
+            pq_seeds,
+            pq_proof,
+        })
+    }
+
+    /// Borrow the root secret only for local, domain-separated pairwise
+    /// derivation. This buffer zeroizes on drop and is never serialized in a
+    /// contact payload, proof, record, or diagnostic event.
+    pub(crate) fn root_secret(&self) -> Result<Zeroizing<[u8; 32]>, IdentityError> {
+        let secret = self.root.secret();
+        let bytes: &[u8] = secret.as_ref();
+        let mut out = Zeroizing::new([0u8; 32]);
+        if bytes.len() != out.len() {
+            return Err(IdentityError::InvalidIdentityProof(
+                "root secret has an unexpected length".to_owned(),
+            ));
+        }
+        out.copy_from_slice(bytes);
+        Ok(out)
     }
 
     pub(crate) fn proof(&self) -> &IdentityProof {

@@ -1,7 +1,7 @@
 # Embedded Arti managed Tor integration
 
 - Date: 2026-11-29
-- Worktree: uncommitted on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`.
+- Worktree: uncommitted on `HEAD 17f927a46ff3fd75b47cf7e6eabc498a9a89e2dd`.
 - Authority: current source and locally executed gates. Earlier documents that
   call `ManagedTor` reserved, rejected, or unavailable describe historical trees
   and are superseded by this document.

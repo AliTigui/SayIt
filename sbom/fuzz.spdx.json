@@ -1,7 +1,7 @@
 {
   "SPDXID": "SPDXRef-DOCUMENT",
   "creationInfo": {
-    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: 1b30387460af9390632e3e83bc15e99fd9bc9f144d8b0aa0be210b0376537cd0. Creation time is fixed for reproducibility.",
+    "comment": "Deterministic SBOM from cargo metadata --locked. Cargo.lock SHA-256: 45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870. Creation time is fixed for reproducibility.",
     "created": "1970-01-01T00:00:00Z",
     "creators": [
       "Organization: p2p-messenger",
@@ -12,7 +12,7 @@
   "documentDescribes": [
     "SPDXRef-Package-p2p-fuzz-0.0.0-7b963b6f63"
   ],
-  "documentNamespace": "urn:spdx:p2p-messenger:fuzz:1b30387460af9390632e3e83bc15e99fd9bc9f144d8b0aa0be210b0376537cd0",
+  "documentNamespace": "urn:spdx:p2p-messenger:fuzz:45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870",
   "name": "fuzz",
   "packages": [
     {
@@ -26259,6 +26259,11 @@
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-getrandom-0.3.4-a9074e82aa",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-Package-p2p-identity-0.1.0-856d707130"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-hkdf-0.13.0-f0604226c3",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-Package-p2p-identity-0.1.0-856d707130"
     },

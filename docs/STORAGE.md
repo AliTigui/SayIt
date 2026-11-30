@@ -1,15 +1,15 @@
 # Local Storage Design
 
-> **Current worktree note (2026-11-29):** The current uncommitted work is based on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31`. Earlier work raised vault and identity-export Argon2id defaults to 96 MiB/t=4/p=1, rewraps weak vault KDF parameters on successful unlock, upgrades weak parameters on password change, and restricts SQLite `.db`/`-wal`/`-shm` permissions. The current work adds Arti state and onion-service keystore directories under an application-private `p2p-messenger/tor` root with `fs-mistrust` permission checks; private onion keys are never logged or exported. These are at-rest changes only and do not defend against a fully compromised endpoint. Earlier 64 MiB/t=3/p=1 and P2P3/v3 statements below are historical.
+> **Current worktree note (2026-11-29, updated 2026-11-30):** The current uncommitted work is based on `HEAD 17f927a46ff3fd75b47cf7e6eabc498a9a89e2dd`. Earlier work raised vault and identity-export Argon2id defaults to 96 MiB/t=4/p=1, rewraps weak vault KDF parameters on successful unlock, upgrades weak parameters on password change, and restricts SQLite `.db`/`-wal`/`-shm` permissions. Arti state and onion-service keystore directories are under an application-private `p2p-messenger/tor` root with `fs-mistrust` permission checks; private onion keys are never logged or exported. The current pairwise work adds schema V9 encrypted credential rows and schema V10 encrypted pairwise-route metadata described in sections 6a and 6b. These are at-rest changes only and do not defend against a fully compromised endpoint. Earlier 64 MiB/t=3/p=1, P2P3/v3, and older HEAD statements below are historical.
 
-Status: **Milestone 3 implemented and tested** for the profile vault (now schema v5); message envelopes were added in Milestone 5, Milestone 7 adds a filesystem-only ciphertext quarantine, Milestone 8 adds the validation/scan/approval/release gate, an encrypted attachment store, and explicit deletion policies, Milestone 9 adds multi-member MLS group management without persistence, and Milestone 10 adds logical channels inside the existing MLS conversations without persistence. A post-M13 increment adds schema v4's encrypted, chained digest log and vault anchor for already authenticated setup/group-control frames; it preserves decisions only. ADR-0014 Phase 1 adds schema-v5 encrypted opaque MLS-value storage, Phase 2 extends the local anchor with authoritative per-group MLS watermarks, Phase 3 adds a staged, transactionally flushed OpenMLS `StorageProvider` adapter, and Phase 4 wires vault-backed MLS group restore, encrypted channel policy, bounded pending operations, receipt expectations, and offline queued ciphertext into the controller and GUI with fail-closed validation. The Phase 4 hardening pass adds identity/cross-profile rejection, removed-peer state pruning, and durable exact-retry outcomes for byte-identical group commits and Welcomes. Decrypted-message restore remains an explicit follow-up. Remaining database tables below are design targets for later milestones.
+Status: **Milestone 3 implemented and tested** for the profile vault (now schema V10); message envelopes were added in Milestone 5, Milestone 7 adds a filesystem-only ciphertext quarantine, Milestone 8 adds the validation/scan/approval/release gate, an encrypted attachment store, and explicit deletion policies, Milestone 9 adds multi-member MLS group management without persistence, and Milestone 10 adds logical channels inside the existing MLS conversations without persistence. A post-M13 increment adds schema v4's encrypted, chained digest log and vault anchor for already authenticated setup/group-control frames; it preserves decisions only. ADR-0014 Phase 1 adds schema-v5 encrypted opaque MLS-value storage, Phase 2 extends the local anchor with authoritative per-group MLS watermarks, Phase 3 adds a staged, transactionally flushed OpenMLS `StorageProvider` adapter, and Phase 4 wires vault-backed MLS group restore, encrypted channel policy, bounded pending operations, receipt expectations, and offline queued ciphertext into the controller and GUI with fail-closed validation. The Phase 4 hardening pass adds identity/cross-profile rejection, removed-peer state pruning, and durable exact-retry outcomes for byte-identical group commits and Welcomes. Decrypted-message restore remains an explicit follow-up. Remaining database tables below are design targets for later milestones.
 
 ## Implementation status (Milestones 3, 5, 7, 8, 9, 10, post-M13 control log, and ADR-0014 Phases 1–4)
 
-Implemented crates: `crates/crypto` (Argon2id, XChaCha20-Poly1305, HKDF-SHA256, HMAC blind indexes) and `crates/storage` (`Vault`, `Session`, transactional migrations through schema version 7).
+Implemented crates: `crates/crypto` (Argon2id, XChaCha20-Poly1305, HKDF-SHA256, HMAC blind indexes) and `crates/storage` (`Vault`, `Session`, transactional migrations through schema version V10).
 
 - `crates/storage/src/lib.rs`: WAL, `secure_delete = ON`, `temp_store = MEMORY`, `foreign_keys = ON`, `busy_timeout = 5000`; bundled SQLite; 0700 directory and 0600 database file on Unix.
-- Tables currently created: `profile`, `settings`, `messages`, `attachments`, `control_log`, `control_state`, `mls_groups`, `mls_state`, `trusted_contacts` (schema v7), and `migrations`. Standalone conversation, membership, channel, and receipt tables remain design targets; joined group policy and bounded pending state are stored as opaque authenticated MLS-state values, not plaintext columns. The control tables are described in section 5 and the ADR-0014 state, anchor, provider, and application restore path in section 6.
+- Tables currently created: `profile`, `settings`, `messages`, `attachments`, `control_log`, `control_state`, `mls_groups`, `mls_state`, `trusted_contacts` (v7), `contact_onion_routes` and `local_onion_rotation` (v8), `pairwise_identities` (V9), `pairwise_routes` (V10), and `migrations`. Standalone conversation, membership, channel, and receipt tables remain design targets; joined group policy and bounded pending state are stored as opaque authenticated MLS-state values, not plaintext columns. The control tables are described in section 5, the ADR-0014 state, anchor, provider, and application restore path in section 6, pairwise credentials in section 6a, and pairwise-route metadata in section 6b.
 - `profile` stores only ciphertext for the username and identity, a random KDF salt, versioned KDF parameters, the wrapped master key, per-purpose HKDF salts, and a coarse creation timestamp. The password is never stored, logged, or passed to the UI view model.
 - The master key is random 32 bytes from the OS CSPRNG. Argon2id derives the KEK with current defaults 96 MiB/t=4/p=1; XChaCha20-Poly1305 wraps the master key with AAD binding profile id, salt, KDF id, and parameters. Weak vault parameters are atomically rewrapped on a successful unlock, and password change upgrades weak parameters without downgrading stronger ones. HKDF derives `storage/db`, `storage/identity`, `storage/attachments`, `storage/search-index`, `storage/backup`, and `storage/blind-index` subkeys. SQLite `.db`, `-wal`, and `-shm` file permissions are restricted on supported platforms.
 - `settings` uses an HMAC blind index for the key and AEAD ciphertext for the value.
@@ -91,6 +91,95 @@ ADR-0014 Phase 1 adds bounded, encrypted CRUD for **opaque** OpenMLS provider va
 - Phase 4 stores the application policy for one joined conversation as an authenticated version-2 JSON snapshot encrypted through `store_mls_state` under the compatibility label `p2p.app.conversation/v1` and the group blind index. It contains conversation status, display peer, admin, members, channels with names/creators/members/revisions/last-frame pointers, active channel, MLS epoch, next sequence, bounded pending-operation detail, receipt expectations, non-delivered outgoing states, and queued ciphertext envelopes. Legacy version-1 records remain readable; a v1 pending flag fails startup because it has no authenticated payload. All functional labels and keys remain inside authenticated ciphertext; no conversation identifier, channel identifier, name, peer list, queued envelope, or receipt expectation is a plaintext column. On controller startup with a vault `Session`, every persisted group must have this metadata; missing, version-mismatched, oversized, or inconsistent state fails startup. Only `Joined` conversations are restored; setup/failed records stay encrypted but are skipped. Group membership is cross-checked against the loaded MLS group, the default `general` channel must exist, channel creators/members must be group members, and an unknown active channel fails restore.
 - Restore validates the record epoch against loaded MLS state, the conversation ID and peer/member identities, receipt peer membership, pending-operation transaction/member/target consistency, and, for legacy pre-v3 queued records, each envelope's signature, conversation/message binding, epoch, sequence, and message kind. That is historical envelope evidence; production application wire is v4 (`P2P4`), whose fresh random route tag, group-keyed exporter MAC, and MLS-protected inner frame carry the current binding, so v2/v3 signatures are not the canonical current proof. Bounds are 64 receipt expectations, 16 offline queue entries, 8 KiB per queued envelope, and 16 KiB for pending commit/Welcome material. Restored outgoing states are limited to `Queued`/`SentToPeer`; no restore path creates `Delivered`, and decrypted message text is never written to or restored from the vault. A GUI restore failure is a real `VaultState::Failed`; no joined status is fabricated. See `docs/DECISIONS/ADR-0014-encrypted-mls-state-persistence.md` for the phased design and non-claims.
 - Phase 4 hardening rejects a vault/controller or KeyPackage identity that does not own the persisted local identity, keeps the reserved `P2PMLSGLOBALROOT` provider bucket out of `mls_group_ids()`, prunes receipt/queue bindings for removed members, and stores encrypted per-request outcomes keyed by peer, conversation, transaction, target, and payload. A byte-identical group-commit or group-Welcome retry after restart receives the stored ack without re-applying the epoch transition; arbitrary control frames are still governed by the authenticated control log and are not generally replayable.
+
+## 6a. Pairwise identity credentials (schema V9)
+
+Phase 1 core adds one additive `pairwise_identities` table. It stores private,
+relationship-specific `Identity` bundles produced by
+`Identity::derive_pairwise`; these records are **not** public contact payloads
+and are never sent on the wire by this phase.
+
+- Row shape: `blind_index BLOB PRIMARY KEY`, `ciphertext BLOB`, `state INTEGER
+  (0 Active, 1 Superseded, 2 Revoked)`, `generation INTEGER > 0`, and
+  `updated_at INTEGER`. One random `PairwiseRelationshipId` owns one row; an
+  explicit rotation replaces that row's generation rather than retaining a
+  history of pairwise bundles.
+- The blind index is HMAC-SHA256 over a domain-separated label plus the 16-byte
+  relationship id, under the existing `Purpose::BlindIndex` subkey. It is
+  distinct from trusted-contact and onion-route index domains.
+- The complete pairwise record is XChaCha20-Poly1305 ciphertext under the
+  dedicated `Purpose::Identity` subkey with profile-bound AAD labelled
+  `p2p-messenger/pairwise-identity/v1`. Plaintext state and generation columns
+  are only local indexes; decode requires them to match the authenticated
+  values inside the encrypted record.
+- `store_pairwise_identity` decodes and validates an existing row, rejects a
+  lower generation or a same-generation state rollback, enforces a 256-record
+  cap for new relationships, then encrypts and upserts the row in one SQLite
+  transaction. `revoke()` and `supersede()` re-sign the binding state with the
+  pairwise `Application` role; raw SQL state tampering fails decryption-time
+  validation.
+- `pairwise_identity` and `pairwise_identities` fail closed on damaged,
+  relocated, or mismatched rows. `active_pairwise_identity(peer)` returns only
+  the highest-generation `Active` record for that contact. `delete_pairwise_identity`
+  is an explicit local action with no trust, route, or transport side effect.
+- Tests in `crates/storage/tests/vault.rs` cover restart, raw database scans for
+  global identity sentinels, ciphertext/state/generation tamper rejection,
+  generation/state downgrade rejection, and the 256-record cap. Controller tests
+  additionally cover create/rotate/revoke/delete, restart persistence, and
+  unchanged `ContactTrustState`.
+
+Limitations: derived certificates inherit the existing 30-day validity window
+and expired records fail validation; blind indexes still expose
+equality/frequency to someone with the subkey; a whole-vault-plus-anchor
+rollback is not locally detectable; and this table does not provide remote
+mailbox delivery, per-contact routing, or wire-level unlinkability. See `docs/PSEUDONYMITY_ROADMAP.md` and
+`docs/KNOWN_SECURITY_LIMITATIONS.md`.
+
+## 6b. Pairwise route metadata (schema V10)
+
+Phase 2 groundwork adds one additive `pairwise_routes` table for **signed
+metadata only**. A `PairwiseRouteRecord` binds an Arti-generated nickname, HSID,
+and `.onion` address to one active pairwise credential with that credential's
+`Application` role. It does not configure Arti, start a service, publish a
+descriptor, prove reachability, or change trust.
+
+- Row shape: `blind_index BLOB PRIMARY KEY`, `ciphertext BLOB`, `state INTEGER
+  (0 Active, 1 Superseded, 2 Revoked)`, `generation INTEGER > 0`, and
+  `updated_at INTEGER`. One `PairwiseRelationshipId` owns one row; an explicit
+  successor generation replaces that row rather than retaining a history.
+- The blind index is HMAC-SHA256 over the distinct domain
+  `p2p-messenger/pairwise-route-id/v1` plus the 16-byte relationship id. The
+  ciphertext uses the existing `Purpose::Identity` subkey with the distinct
+  profile-bound AAD `p2p-messenger/pairwise-route/v1`, extended by generation
+  and state. V7/V8/V9 indexes, AADs, keys, and rows are unchanged.
+- `store_pairwise_route` requires an active matching pairwise credential,
+  verifies the pairwise `Application` binding, decodes any existing row, rejects
+  lower generation or same-generation state rollback, enforces a 256-record cap
+  for new relationships, and upserts in one SQLite transaction. Raw SQL state
+  or generation tampering fails authentication on read.
+- `pairwise_route` and `pairwise_routes` verify the signed record against its
+  stored credential and fail closed on damaged, relocated, or mismatched rows.
+  Revoked records remain readable for explicit management but never pass active
+  lookup.
+- Strict helpers `select_active_pairwise_identity`,
+  `select_active_pairwise_identity_by_transport`, and
+  `active_pairwise_route_for_transport` reject ambiguity, future-dated records,
+  expired or revoked credentials, and mismatched transports. The Phase 1
+  highest-generation `active_pairwise_identity` helper is unchanged.
+- Controller translation APIs map an authenticated pairwise transport `PeerId`
+  back to the logical contact record before existing trust, SAS, MLS, PQ, and
+  frame checks. This preserves continuity; it is not a new authentication or
+  trust promotion path.
+- Tests cover encrypted round trip, restart, raw database sentinel scans,
+  state/generation tamper rejection, explicit generation/state downgrade,
+  cap enforcement, ambiguous/future record rejection, and unchanged
+  `ContactTrustState`.
+
+Limitations: an Arti-generated service identity is not a pairwise-derived onion
+key; a signed route row is not proof of a live descriptor or reachable service.
+No per-relationship swarm, remote mailbox, mixnet, cover traffic, bitwise
+unlinkability, or traffic-analysis resistance is implemented. See
+`docs/PSEUDONYMITY_ROADMAP.md` and `docs/architecture/PHASE2_COMPATIBILITY_MAPPING.md`.
 
 ## 7. Backups and recovery
 

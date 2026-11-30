@@ -26,7 +26,10 @@ use p2p_crypto::{
 };
 use p2p_identity::{
     ContactOnionRoute, Identity, IdentityError, LocalOnionRotation, MAX_CONTACT_ONION_ROUTE_BYTES,
-    MAX_LOCAL_ONION_ROTATION_BYTES, MAX_TRUSTED_CONTACT_RECORD_BYTES, TrustedContactRecord,
+    MAX_LOCAL_ONION_ROTATION_BYTES, MAX_PAIRWISE_IDENTITY_RECORD_BYTES,
+    MAX_PAIRWISE_ROUTE_RECORD_BYTES, MAX_TRUSTED_CONTACT_RECORD_BYTES, PairwiseIdentityRecord,
+    PairwiseIdentityState, PairwiseRelationshipId, PairwiseRouteRecord, PairwiseRouteState,
+    TrustedContactRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -56,9 +59,19 @@ const TRUSTED_CONTACT_AAD: &[u8] = b"p2p-messenger/trusted-contact/v1";
 const ONION_ROUTE_INDEX: &[u8] = b"p2p-messenger/onion-route-id/v1";
 const ONION_ROUTE_AAD: &[u8] = b"p2p-messenger/onion-route/v1";
 const LOCAL_ONION_ROTATION_AAD: &[u8] = b"p2p-messenger/local-onion-rotation/v1";
+const PAIRWISE_IDENTITY_INDEX: &[u8] = b"p2p-messenger/pairwise-identity-id/v1";
+const PAIRWISE_IDENTITY_AAD: &[u8] = b"p2p-messenger/pairwise-identity/v1";
+const PAIRWISE_ROUTE_INDEX: &[u8] = b"p2p-messenger/pairwise-route-id/v1";
+const PAIRWISE_ROUTE_AAD: &[u8] = b"p2p-messenger/pairwise-route/v1";
 /// Bounded number of locally stored contact records. This prevents a hostile
 /// import loop from filling the vault with encrypted public proofs.
 pub const MAX_TRUSTED_CONTACTS: usize = 256;
+/// Bounded number of pairwise credentials. A relationship id is one row, so a
+/// rotated generation replaces rather than duplicates that row.
+pub const MAX_PAIRWISE_IDENTITIES: usize = 256;
+/// Bounded number of pairwise route bindings. One relationship id is one row,
+/// so an explicit successor replaces rather than duplicates that row.
+pub const MAX_PAIRWISE_ROUTES: usize = 256;
 /// One MiB wire envelope plus framing overhead. Oversized rows are rejected
 /// before they reach SQLite.
 const MAX_STORED_MESSAGE_BYTES: usize = 1024 * 1024 + 1024;
@@ -109,6 +122,20 @@ pub enum StorageError {
     TrustedContactIntegrity(String),
     #[error("trusted contact store is full")]
     TrustedContactFull,
+    #[error("encrypted pairwise identity record is invalid: {0}")]
+    PairwiseIdentityIntegrity(String),
+    #[error("pairwise identity store is full")]
+    PairwiseIdentityFull,
+    #[error("pairwise identity generation or state would be downgraded")]
+    PairwiseIdentityDowngrade,
+    #[error("encrypted pairwise route record is invalid: {0}")]
+    PairwiseRouteIntegrity(String),
+    #[error("pairwise route store is full")]
+    PairwiseRouteFull,
+    #[error("pairwise route generation or state would be downgraded")]
+    PairwiseRouteDowngrade,
+    #[error("multiple active pairwise records match one selector")]
+    PairwiseAmbiguous,
     #[error("filesystem error: {0}")]
     Io(#[from] io::Error),
     #[error("cryptographic error: {0}")]
@@ -780,6 +807,484 @@ impl Session {
         Ok(Some(rotation))
     }
 
+    fn pairwise_identity_blind_index(&self, id: &PairwiseRelationshipId) -> Vec<u8> {
+        let mut input = PAIRWISE_IDENTITY_INDEX.to_vec();
+        input.extend_from_slice(id.as_bytes());
+        self.subkeys.blind_index(&input).to_vec()
+    }
+
+    fn pairwise_identity_aad(&self) -> Vec<u8> {
+        tagged_aad(PAIRWISE_IDENTITY_AAD, &self.profile_id)
+    }
+
+    fn decode_pairwise_identity(
+        &self,
+        blind_index: &[u8],
+        ciphertext: &[u8],
+        state: i64,
+        generation: i64,
+    ) -> Result<PairwiseIdentityRecord, StorageError> {
+        let plaintext = decrypt_bytes(
+            &self.subkeys.derive(Purpose::Identity),
+            ciphertext,
+            &self.pairwise_identity_aad(),
+        )?;
+        let record = PairwiseIdentityRecord::from_bytes(&plaintext)
+            .map_err(|error| StorageError::PairwiseIdentityIntegrity(error.to_string()))?;
+        let expected_index = self.pairwise_identity_blind_index(record.relationship_id());
+        if blind_index != expected_index
+            || i64::from(record.state() as u8) != state
+            || record.generation().min(i64::MAX as u64) as i64 != generation
+        {
+            return Err(StorageError::PairwiseIdentityIntegrity(
+                "pairwise identity is bound to another blind index, state, or generation"
+                    .to_owned(),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Persist a private pairwise credential. The complete derived bundle is
+    /// encrypted with the dedicated `Purpose::Identity` key and a distinct AAD;
+    /// the blind index is also domain-separated from contact and route records.
+    /// Storing an older generation or a same-generation state rollback fails
+    /// closed.
+    pub fn store_pairwise_identity(
+        &self,
+        record: &PairwiseIdentityRecord,
+    ) -> Result<(), StorageError> {
+        let bytes = record
+            .to_bytes()
+            .map_err(|error| StorageError::PairwiseIdentityIntegrity(error.to_string()))?;
+        if bytes.len() > MAX_PAIRWISE_IDENTITY_RECORD_BYTES {
+            return Err(StorageError::PairwiseIdentityIntegrity(
+                "pairwise identity exceeds storage bound".to_owned(),
+            ));
+        }
+        let blind_index = self.pairwise_identity_blind_index(record.relationship_id());
+        let updated_at = now_seconds()?;
+        // Serialize read-check-write so two sessions cannot race a stale
+        // generation or an illegal state transition past the downgrade guard.
+        let transaction = self.conn.unchecked_transaction()?;
+        let existing: Option<(Vec<u8>, i64, i64)> = transaction
+            .query_row(
+                "SELECT ciphertext, state, generation FROM pairwise_identities
+                 WHERE blind_index = ?1",
+                params![blind_index],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+
+        let mut is_new = true;
+        if let Some((ciphertext, state, generation)) = existing {
+            is_new = false;
+            let stored =
+                self.decode_pairwise_identity(&blind_index, &ciphertext, state, generation)?;
+            if record.generation() < stored.generation()
+                || (record.generation() == stored.generation()
+                    && (record.state() as u8) < (stored.state() as u8))
+            {
+                return Err(StorageError::PairwiseIdentityDowngrade);
+            }
+        }
+        if is_new {
+            let count: i64 =
+                transaction.query_row("SELECT COUNT(*) FROM pairwise_identities", [], |row| {
+                    row.get(0)
+                })?;
+            if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_PAIRWISE_IDENTITIES {
+                return Err(StorageError::PairwiseIdentityFull);
+            }
+        }
+
+        let ciphertext = encrypt_bytes(
+            &self.subkeys.derive(Purpose::Identity),
+            &bytes,
+            &self.pairwise_identity_aad(),
+        )?;
+        transaction.execute(
+            "INSERT INTO pairwise_identities (blind_index, ciphertext, state, generation, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(blind_index) DO UPDATE SET
+                 ciphertext = excluded.ciphertext,
+                 state = excluded.state,
+                 generation = excluded.generation,
+                 updated_at = excluded.updated_at",
+            params![
+                blind_index,
+                ciphertext,
+                record.state() as u8,
+                record.generation().min(i64::MAX as u64) as i64,
+                updated_at,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Read one pairwise credential by its random relationship id. Damaged or
+    /// relocated rows fail closed instead of becoming unverified credentials.
+    pub fn pairwise_identity(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<Option<PairwiseIdentityRecord>, StorageError> {
+        let blind_index = self.pairwise_identity_blind_index(id);
+        let row: Option<(Vec<u8>, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT ciphertext, state, generation FROM pairwise_identities
+                 WHERE blind_index = ?1",
+                params![blind_index],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        match row {
+            None => Ok(None),
+            Some((ciphertext, state, generation)) => {
+                let record =
+                    self.decode_pairwise_identity(&blind_index, &ciphertext, state, generation)?;
+                if record.relationship_id() != id {
+                    return Err(StorageError::PairwiseIdentityIntegrity(
+                        "pairwise identity is bound to another relationship".to_owned(),
+                    ));
+                }
+                Ok(Some(record))
+            }
+        }
+    }
+
+    /// Read all pairwise credentials in last-update order.
+    pub fn pairwise_identities(&self) -> Result<Vec<PairwiseIdentityRecord>, StorageError> {
+        let mut statement = self.conn.prepare(
+            "SELECT blind_index, ciphertext, state, generation FROM pairwise_identities
+             ORDER BY updated_at, blind_index",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (blind_index, ciphertext, state, generation) = row?;
+            records.push(self.decode_pairwise_identity(
+                &blind_index,
+                &ciphertext,
+                state,
+                generation,
+            )?);
+        }
+        Ok(records)
+    }
+
+    /// Find the active pairwise credential for one peer, if one exists. If a
+    /// peer has multiple active generations, the highest generation wins;
+    /// revoked or superseded records are never returned by this lookup.
+    pub fn active_pairwise_identity(
+        &self,
+        peer: &PeerId,
+    ) -> Result<Option<PairwiseIdentityRecord>, StorageError> {
+        let mut candidates = self.pairwise_identities()?;
+        candidates.retain(|record| {
+            record.peer() == *peer && record.state() == p2p_identity::PairwiseIdentityState::Active
+        });
+        candidates.sort_by_key(PairwiseIdentityRecord::generation);
+        Ok(candidates.pop())
+    }
+
+    /// Strict Phase 2 selector for one logical contact. Invalid active records
+    /// and ambiguous matches fail closed instead of silently selecting a
+    /// generation. The Phase 1 highest-generation helper above is unchanged.
+    pub fn select_active_pairwise_identity(
+        &self,
+        peer: &PeerId,
+        now: u64,
+    ) -> Result<Option<PairwiseIdentityRecord>, StorageError> {
+        self.select_active_pairwise_identity_by(now, |record| record.peer() == *peer)
+    }
+
+    /// Strict transport-to-logical translation input. The returned record keeps
+    /// the relationship id, generation, logical peer, and pairwise transport
+    /// peer so callers can apply existing trust/MLS/frame verification.
+    pub fn select_active_pairwise_identity_by_transport(
+        &self,
+        transport: &PeerId,
+        now: u64,
+    ) -> Result<Option<PairwiseIdentityRecord>, StorageError> {
+        self.select_active_pairwise_identity_by(now, |record| record.pairwise_peer() == *transport)
+    }
+
+    fn select_active_pairwise_identity_by<F>(
+        &self,
+        now: u64,
+        predicate: F,
+    ) -> Result<Option<PairwiseIdentityRecord>, StorageError>
+    where
+        F: Fn(&PairwiseIdentityRecord) -> bool,
+    {
+        let mut matches = Vec::new();
+        for record in self.pairwise_identities()? {
+            if !predicate(&record) || record.state() != PairwiseIdentityState::Active {
+                continue;
+            }
+            record.validate_active_at(now)?;
+            if record.pairwise_peer() == record.peer() {
+                return Err(StorageError::PairwiseIdentityIntegrity(
+                    "pairwise transport peer equals the logical contact".to_owned(),
+                ));
+            }
+            matches.push(record);
+        }
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.pop()),
+            _ => Err(StorageError::PairwiseAmbiguous),
+        }
+    }
+
+    /// Explicitly delete one relationship's credential. No rotation or route
+    /// state is inferred from deletion.
+    pub fn delete_pairwise_identity(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<(), StorageError> {
+        let blind_index = self.pairwise_identity_blind_index(id);
+        self.conn.execute(
+            "DELETE FROM pairwise_identities WHERE blind_index = ?1",
+            params![blind_index],
+        )?;
+        Ok(())
+    }
+
+    fn pairwise_route_blind_index(&self, id: &PairwiseRelationshipId) -> Vec<u8> {
+        let mut input = PAIRWISE_ROUTE_INDEX.to_vec();
+        input.extend_from_slice(id.as_bytes());
+        self.subkeys.blind_index(&input).to_vec()
+    }
+
+    fn pairwise_route_aad(&self, generation: u64, state: u8) -> Vec<u8> {
+        let mut aad = tagged_aad(PAIRWISE_ROUTE_AAD, &self.profile_id);
+        aad.extend_from_slice(&generation.to_le_bytes());
+        aad.push(state);
+        aad
+    }
+
+    fn decode_pairwise_route(
+        &self,
+        blind_index: &[u8],
+        ciphertext: &[u8],
+        state: i64,
+        generation: i64,
+    ) -> Result<PairwiseRouteRecord, StorageError> {
+        let generation = u64::try_from(generation).map_err(|_| {
+            StorageError::PairwiseRouteIntegrity("invalid pairwise route generation".to_owned())
+        })?;
+        let state = u8::try_from(state).map_err(|_| {
+            StorageError::PairwiseRouteIntegrity("invalid pairwise route state".to_owned())
+        })?;
+        let plaintext = decrypt_bytes(
+            &self.subkeys.derive(Purpose::Identity),
+            ciphertext,
+            &self.pairwise_route_aad(generation, state),
+        )?;
+        let record = PairwiseRouteRecord::from_bytes(&plaintext)
+            .map_err(|error| StorageError::PairwiseRouteIntegrity(error.to_string()))?;
+        if blind_index != self.pairwise_route_blind_index(record.relationship_id())
+            || record.generation() != generation
+            || record.state() as u8 != state
+        {
+            return Err(StorageError::PairwiseRouteIntegrity(
+                "pairwise route is bound to another blind index, state, or generation".to_owned(),
+            ));
+        }
+        Ok(record)
+    }
+
+    fn pairwise_route_credential(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<PairwiseIdentityRecord, StorageError> {
+        self.pairwise_identity(id)?.ok_or_else(|| {
+            StorageError::PairwiseRouteIntegrity(
+                "pairwise route has no matching relationship credential".to_owned(),
+            )
+        })
+    }
+
+    /// Persist one pairwise onion-route binding. The route must be signed by
+    /// the active pairwise credential for the same relationship and generation.
+    /// V7/V8/V9 domains are untouched; this uses a new blind-index/AAD domain
+    /// with the existing `Purpose::Identity` key.
+    pub fn store_pairwise_route(
+        &self,
+        route: &PairwiseRouteRecord,
+        credential: &PairwiseIdentityRecord,
+        now: u64,
+    ) -> Result<(), StorageError> {
+        credential.validate_active_at(now)?;
+        route.validate_with_identity(credential, now)?;
+        let bytes = route
+            .to_bytes()
+            .map_err(|error| StorageError::PairwiseRouteIntegrity(error.to_string()))?;
+        if bytes.len() > MAX_PAIRWISE_ROUTE_RECORD_BYTES {
+            return Err(StorageError::PairwiseRouteIntegrity(
+                "pairwise route exceeds storage bound".to_owned(),
+            ));
+        }
+        let blind_index = self.pairwise_route_blind_index(route.relationship_id());
+        let updated_at = now_seconds()?;
+        let transaction = self.conn.unchecked_transaction()?;
+        let existing: Option<(Vec<u8>, i64, i64)> = transaction
+            .query_row(
+                "SELECT ciphertext, state, generation FROM pairwise_routes
+                 WHERE blind_index = ?1",
+                params![blind_index],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+
+        let mut is_new = true;
+        if let Some((ciphertext, state, generation)) = existing {
+            is_new = false;
+            let stored =
+                self.decode_pairwise_route(&blind_index, &ciphertext, state, generation)?;
+            if route.generation() < stored.generation()
+                || (route.generation() == stored.generation()
+                    && (route.state() as u8) < (stored.state() as u8))
+            {
+                return Err(StorageError::PairwiseRouteDowngrade);
+            }
+        }
+        if is_new {
+            let count: i64 =
+                transaction
+                    .query_row("SELECT COUNT(*) FROM pairwise_routes", [], |row| row.get(0))?;
+            if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_PAIRWISE_ROUTES {
+                return Err(StorageError::PairwiseRouteFull);
+            }
+        }
+
+        let ciphertext = encrypt_bytes(
+            &self.subkeys.derive(Purpose::Identity),
+            &bytes,
+            &self.pairwise_route_aad(route.generation(), route.state() as u8),
+        )?;
+        transaction.execute(
+            "INSERT INTO pairwise_routes (blind_index, ciphertext, state, generation, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(blind_index) DO UPDATE SET
+                 ciphertext = excluded.ciphertext,
+                 state = excluded.state,
+                 generation = excluded.generation,
+                 updated_at = excluded.updated_at",
+            params![
+                blind_index,
+                ciphertext,
+                route.state() as u8,
+                route.generation().min(i64::MAX as u64) as i64,
+                updated_at,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Read one pairwise route binding. Signature and credential checks fail
+    /// closed; revoked routes can still be read but never returned by the
+    /// active transport lookup below.
+    pub fn pairwise_route(
+        &self,
+        id: &PairwiseRelationshipId,
+        now: u64,
+    ) -> Result<Option<PairwiseRouteRecord>, StorageError> {
+        let blind_index = self.pairwise_route_blind_index(id);
+        let row: Option<(Vec<u8>, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT ciphertext, state, generation FROM pairwise_routes WHERE blind_index = ?1",
+                params![blind_index],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        match row {
+            None => Ok(None),
+            Some((ciphertext, state, generation)) => {
+                let route =
+                    self.decode_pairwise_route(&blind_index, &ciphertext, state, generation)?;
+                if route.relationship_id() != id {
+                    return Err(StorageError::PairwiseRouteIntegrity(
+                        "pairwise route is bound to another relationship".to_owned(),
+                    ));
+                }
+                let credential = self.pairwise_route_credential(id)?;
+                route.validate_with_identity(&credential, now)?;
+                Ok(Some(route))
+            }
+        }
+    }
+
+    /// Read all pairwise route bindings in last-update order.
+    pub fn pairwise_routes(&self, now: u64) -> Result<Vec<PairwiseRouteRecord>, StorageError> {
+        let mut statement = self.conn.prepare(
+            "SELECT blind_index, ciphertext, state, generation FROM pairwise_routes
+             ORDER BY updated_at, blind_index",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (blind_index, ciphertext, state, generation) = row?;
+            let route = self.decode_pairwise_route(&blind_index, &ciphertext, state, generation)?;
+            let credential = self.pairwise_route_credential(route.relationship_id())?;
+            route.validate_with_identity(&credential, now)?;
+            records.push(route);
+        }
+        Ok(records)
+    }
+
+    /// Strict transport-to-logical route lookup. An authenticated pairwise
+    /// transport peer maps to exactly one active signed route or fails closed.
+    pub fn active_pairwise_route_for_transport(
+        &self,
+        transport: &PeerId,
+        now: u64,
+    ) -> Result<Option<PairwiseRouteRecord>, StorageError> {
+        let mut matches = Vec::new();
+        for route in self.pairwise_routes(now)? {
+            if route.pairwise_peer() != *transport || route.state() != PairwiseRouteState::Active {
+                continue;
+            }
+            let credential = self.pairwise_route_credential(route.relationship_id())?;
+            route.validate_active_with_identity(&credential, now)?;
+            matches.push(route);
+        }
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.pop()),
+            _ => Err(StorageError::PairwiseAmbiguous),
+        }
+    }
+
+    /// Explicitly delete one pairwise route binding. No credential state is
+    /// inferred from deletion.
+    pub fn delete_pairwise_route(&self, id: &PairwiseRelationshipId) -> Result<(), StorageError> {
+        let blind_index = self.pairwise_route_blind_index(id);
+        self.conn.execute(
+            "DELETE FROM pairwise_routes WHERE blind_index = ?1",
+            params![blind_index],
+        )?;
+        Ok(())
+    }
+
     /// Persist one opaque message envelope. The caller supplies only bytes it
     /// has already authenticated at the application layer; this method stores
     /// them as XChaCha20-Poly1305 ciphertext with blind indexes for lookup.
@@ -1185,8 +1690,35 @@ CREATE TABLE local_onion_rotation (
 );
 ";
 
+/// Encrypted pairwise credentials. This table is additive: existing trusted
+/// contacts, routes, and MLS groups remain readable. The state and generation
+/// columns are local indexes only; authoritative values live in ciphertext.
+const SCHEMA_V9: &str = "
+CREATE TABLE pairwise_identities (
+    blind_index BLOB PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    state INTEGER NOT NULL CHECK (state BETWEEN 0 AND 2),
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    updated_at INTEGER NOT NULL
+);
+";
+
+/// Encrypted pairwise onion-route bindings. This is additive: V7/V8/V9 rows,
+/// blind indexes, AADs, and keys are not modified. One relationship id is one
+/// row; an explicit successor generation replaces that row.
+const SCHEMA_V10: &str = "
+CREATE TABLE pairwise_routes (
+    blind_index BLOB PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    state INTEGER NOT NULL CHECK (state BETWEEN 0 AND 2),
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    updated_at INTEGER NOT NULL
+);
+";
+
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+    SCHEMA_V9, SCHEMA_V10,
 ];
 
 fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {

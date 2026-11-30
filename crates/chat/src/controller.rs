@@ -19,6 +19,7 @@ use p2p_groups::{
 };
 use p2p_identity::{
     ContactOnionRoute, ContactPayload, ContactTrustState, Identity, LocalOnionRotation,
+    PairwiseIdentityRecord, PairwiseIdentityState, PairwiseRelationshipId, PairwiseRouteRecord,
     TrustChangeReason, TrustedContactRecord, VerificationOffer, VerificationSummary,
     decode_onion_binding_proof, decode_onion_rotation_proof, decode_verification_offer,
     decode_verification_response, encode_onion_binding_proof, encode_onion_rotation_proof,
@@ -2342,6 +2343,189 @@ impl MessengerController {
             Some(storage) => Ok(storage.trusted_contacts()?),
             None => Ok(Vec::new()),
         }
+    }
+
+    fn pairwise_storage(&self) -> Result<&Session, ChatError> {
+        self.storage
+            .as_ref()
+            .ok_or_else(|| ChatError::PairwiseIdentity("vault required".to_owned()))
+    }
+
+    /// Explicitly derive a new pairwise credential for one peer. This is an
+    /// identity-local operation only: it does not change contact trust state,
+    /// SAS history, MLS membership, onion routes, or the transport `PeerId`.
+    /// An existing active credential must be rotated or revoked explicitly.
+    pub fn create_pairwise_identity(
+        &self,
+        peer: PeerId,
+    ) -> Result<PairwiseIdentityRecord, ChatError> {
+        if peer == self.identity.peer_id() {
+            return Err(ChatError::PairwiseIdentity(
+                "cannot derive a pairwise identity for yourself".to_owned(),
+            ));
+        }
+        let storage = self.pairwise_storage()?;
+        if storage.active_pairwise_identity(&peer)?.is_some() {
+            return Err(ChatError::PairwiseIdentity(
+                "peer already has an active pairwise identity; rotate or revoke it explicitly"
+                    .to_owned(),
+            ));
+        }
+        let record = PairwiseIdentityRecord::new_random(&self.identity, peer, unix_time_seconds())?;
+        storage.store_pairwise_identity(&record)?;
+        Ok(record)
+    }
+
+    /// Snapshot of one pairwise credential by relationship id.
+    pub fn pairwise_identity(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<Option<PairwiseIdentityRecord>, ChatError> {
+        Ok(self.pairwise_storage()?.pairwise_identity(id)?)
+    }
+
+    /// Snapshot of all pairwise credentials, including revoked and superseded
+    /// generations. Callers must inspect `state()` before authenticating.
+    pub fn pairwise_identities(&self) -> Result<Vec<PairwiseIdentityRecord>, ChatError> {
+        Ok(self.pairwise_storage()?.pairwise_identities()?)
+    }
+
+    /// Snapshot of the active pairwise credential for one peer, if any.
+    pub fn active_pairwise_identity(
+        &self,
+        peer: PeerId,
+    ) -> Result<Option<PairwiseIdentityRecord>, ChatError> {
+        Ok(self.pairwise_storage()?.active_pairwise_identity(&peer)?)
+    }
+
+    /// Explicitly rotate one relationship to its next generation. No retry,
+    /// reconnect, restart, bootstrap failure, or transport error rotates a
+    /// credential implicitly.
+    pub fn rotate_pairwise_identity(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<PairwiseIdentityRecord, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let current = storage.pairwise_identity(id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
+        current.validate_active_at(unix_time_seconds())?;
+        let next = current.rotate(&self.identity, unix_time_seconds())?;
+        storage.store_pairwise_identity(&next)?;
+        Ok(next)
+    }
+
+    /// Explicitly revoke one generation. A revoked credential can never be
+    /// reactivated or rotated in place.
+    pub fn revoke_pairwise_identity(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<PairwiseIdentityRecord, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let current = storage.pairwise_identity(id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
+        if current.state() == PairwiseIdentityState::Revoked {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise identity is already revoked".to_owned(),
+            ));
+        }
+        let revoked = current.revoke()?;
+        storage.store_pairwise_identity(&revoked)?;
+        Ok(revoked)
+    }
+
+    /// Explicitly delete one relationship's stored credential. This is not a
+    /// trust change and never selects a fallback identity.
+    pub fn delete_pairwise_identity(&self, id: &PairwiseRelationshipId) -> Result<(), ChatError> {
+        let storage = self.pairwise_storage()?;
+        if storage.pairwise_identity(id)?.is_none() {
+            return Err(ChatError::PairwiseIdentity(
+                "unknown pairwise relationship".to_owned(),
+            ));
+        }
+        storage.delete_pairwise_identity(id)?;
+        Ok(())
+    }
+
+    /// Bind an Arti-generated service identity to one active pairwise
+    /// credential. This stores signed metadata only; it does not start Arti,
+    /// publish a descriptor, change trust/SAS/MLS state, or claim reachability.
+    pub fn create_pairwise_route(
+        &self,
+        id: &PairwiseRelationshipId,
+        service_nickname: String,
+        hsid: [u8; 32],
+        onion_address: String,
+        continuity_pin: Option<[u8; 32]>,
+    ) -> Result<PairwiseRouteRecord, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        let credential = storage.pairwise_identity(id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
+        let route = PairwiseRouteRecord::new(
+            &credential,
+            service_nickname,
+            hsid,
+            onion_address,
+            continuity_pin,
+            now,
+        )?;
+        storage.store_pairwise_route(&route, &credential, now)?;
+        Ok(route)
+    }
+
+    /// Read one signed pairwise route binding.
+    pub fn pairwise_route(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<Option<PairwiseRouteRecord>, ChatError> {
+        Ok(self
+            .pairwise_storage()?
+            .pairwise_route(id, unix_time_seconds())?)
+    }
+
+    /// Snapshot all pairwise route bindings, including revoked ones.
+    pub fn pairwise_routes(&self) -> Result<Vec<PairwiseRouteRecord>, ChatError> {
+        Ok(self
+            .pairwise_storage()?
+            .pairwise_routes(unix_time_seconds())?)
+    }
+
+    /// Strict active route lookup from an authenticated pairwise transport
+    /// `PeerId` to the full signed record containing the logical contact peer.
+    pub fn active_pairwise_route_for_transport(
+        &self,
+        transport: PeerId,
+    ) -> Result<Option<PairwiseRouteRecord>, ChatError> {
+        Ok(self
+            .pairwise_storage()?
+            .active_pairwise_route_for_transport(&transport, unix_time_seconds())?)
+    }
+
+    /// Translate an authenticated pairwise transport `PeerId` to its logical
+    /// contact record before applying existing trust/SAS/MLS/frame checks.
+    /// Ambiguous, stale, revoked, or mismatched records fail closed.
+    pub fn translate_pairwise_transport_peer(
+        &self,
+        transport: PeerId,
+    ) -> Result<Option<PairwiseIdentityRecord>, ChatError> {
+        Ok(self
+            .pairwise_storage()?
+            .select_active_pairwise_identity_by_transport(&transport, unix_time_seconds())?)
+    }
+
+    /// Logical contact `PeerId` for an authenticated pairwise transport peer.
+    /// This preserves the existing global contact identity for trust and wire
+    /// continuity; it is not a transport identity replacement.
+    pub fn logical_peer_for_pairwise_transport(
+        &self,
+        transport: PeerId,
+    ) -> Result<Option<PeerId>, ChatError> {
+        Ok(self
+            .translate_pairwise_transport_peer(transport)?
+            .map(|record| record.peer()))
     }
 
     /// Local trust state for a peer. No connection or discovery event can
@@ -8842,6 +9026,180 @@ mod tests {
             MessengerController::start_with_control_log(&wrong, NetworkConfig::direct(), storage)
                 .expect_err("wrong vault identity must fail startup");
         assert!(matches!(error, ChatError::ControlLogIdentityMismatch));
+    }
+
+    #[test]
+    fn pairwise_identity_lifecycle_survives_restart_without_changing_trust() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let (identity, vault, session) = vault_session(directory.path());
+        let peer = Identity::generate().expect("peer");
+        let controller = MessengerController::start_with_control_log(
+            &identity,
+            NetworkConfig::direct(),
+            session,
+        )
+        .expect("controller");
+
+        assert!(
+            controller
+                .create_pairwise_identity(identity.peer_id())
+                .is_err()
+        );
+        let first = controller
+            .create_pairwise_identity(peer.peer_id())
+            .expect("create pairwise identity");
+        assert!(controller.create_pairwise_identity(peer.peer_id()).is_err());
+        assert_eq!(first.state(), PairwiseIdentityState::Active);
+        assert_eq!(
+            controller
+                .contact_trust_state(peer.peer_id())
+                .expect("trust state"),
+            ContactTrustState::Unverified
+        );
+
+        let second = controller
+            .rotate_pairwise_identity(first.relationship_id())
+            .expect("rotate pairwise identity");
+        assert_eq!(second.generation(), first.generation() + 1);
+        assert_ne!(second.pairwise_peer(), first.pairwise_peer());
+
+        let revoked = controller
+            .revoke_pairwise_identity(second.relationship_id())
+            .expect("revoke pairwise identity");
+        assert_eq!(revoked.state(), PairwiseIdentityState::Revoked);
+        assert!(
+            controller
+                .active_pairwise_identity(peer.peer_id())
+                .expect("active lookup")
+                .is_none()
+        );
+        assert!(
+            controller
+                .rotate_pairwise_identity(first.relationship_id())
+                .is_err()
+        );
+        assert_eq!(
+            controller
+                .contact_trust_state(peer.peer_id())
+                .expect("trust state"),
+            ContactTrustState::Unverified
+        );
+
+        drop(controller);
+        let restored_storage = vault.unlock("phase4-password").expect("unlock vault");
+        let restored = MessengerController::start_with_control_log(
+            &identity,
+            NetworkConfig::direct(),
+            restored_storage,
+        )
+        .expect("restored controller");
+        let persisted = restored
+            .pairwise_identity(first.relationship_id())
+            .expect("read persisted")
+            .expect("persisted record");
+        assert_eq!(persisted.state(), PairwiseIdentityState::Revoked);
+        assert_eq!(persisted.pairwise_peer(), revoked.pairwise_peer());
+        assert_eq!(restored.pairwise_identities().expect("list").len(), 1);
+        restored
+            .delete_pairwise_identity(first.relationship_id())
+            .expect("delete pairwise identity");
+        assert!(
+            restored
+                .pairwise_identities()
+                .expect("list after delete")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn pairwise_route_translation_preserves_logical_identity_and_trust() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let (identity, _vault, session) = vault_session(directory.path());
+        let peer = Identity::generate().expect("peer");
+        let controller = MessengerController::start_with_control_log(
+            &identity,
+            NetworkConfig::direct(),
+            session,
+        )
+        .expect("controller");
+        let credential = controller
+            .create_pairwise_identity(peer.peer_id())
+            .expect("create pairwise identity");
+        assert_eq!(
+            controller
+                .contact_trust_state(peer.peer_id())
+                .expect("trust state"),
+            ContactTrustState::Unverified
+        );
+
+        let alphabet = b"abcdefghijklmnopqrstuvwxyz234567";
+        let mut onion_address = String::with_capacity(62);
+        for index in 0..56 {
+            onion_address.push(alphabet[index % alphabet.len()] as char);
+        }
+        onion_address.push_str(".onion");
+        let route = controller
+            .create_pairwise_route(
+                credential.relationship_id(),
+                "pairwise-route".to_owned(),
+                [40u8; 32],
+                onion_address,
+                Some([41u8; 32]),
+            )
+            .expect("create pairwise route");
+        assert_eq!(route.peer(), peer.peer_id());
+        assert_eq!(route.pairwise_peer(), credential.pairwise_peer());
+        assert_eq!(
+            controller
+                .pairwise_route(credential.relationship_id())
+                .expect("read route"),
+            Some(route.clone())
+        );
+
+        let translated = controller
+            .translate_pairwise_transport_peer(route.pairwise_peer())
+            .expect("translate transport")
+            .expect("mapped credential");
+        assert_eq!(translated.peer(), peer.peer_id());
+        assert_eq!(translated.relationship_id(), credential.relationship_id());
+        assert_eq!(
+            controller
+                .logical_peer_for_pairwise_transport(route.pairwise_peer())
+                .expect("logical peer"),
+            Some(peer.peer_id())
+        );
+        let active_route = controller
+            .active_pairwise_route_for_transport(route.pairwise_peer())
+            .expect("active route")
+            .expect("active route exists");
+        assert_eq!(active_route.relationship_id(), credential.relationship_id());
+        assert_eq!(
+            controller
+                .contact_trust_state(peer.peer_id())
+                .expect("trust state"),
+            ContactTrustState::Unverified
+        );
+
+        controller
+            .revoke_pairwise_identity(credential.relationship_id())
+            .expect("revoke pairwise identity");
+        assert!(
+            controller
+                .translate_pairwise_transport_peer(route.pairwise_peer())
+                .expect("translate revoked transport")
+                .is_none()
+        );
+        assert!(
+            controller
+                .active_pairwise_route_for_transport(route.pairwise_peer())
+                .is_err()
+        );
+        assert_eq!(
+            controller
+                .contact_trust_state(peer.peer_id())
+                .expect("trust state"),
+            ContactTrustState::Unverified
+        );
     }
 
     #[test]

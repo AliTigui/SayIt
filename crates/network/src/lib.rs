@@ -48,12 +48,13 @@ use libp2p_request_response as request_response;
 use libp2p_request_response::{
     InboundRequestId, OutboundRequestId, ProtocolSupport, ResponseChannel,
 };
-use p2p_identity::{Identity, unix_time_seconds};
+use p2p_identity::{Identity, PairwiseRelationshipId, unix_time_seconds};
 use thiserror::Error;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::sync::watch;
 
 mod onion_binding;
+mod pairwise_transport;
 mod pending_admission;
 mod pq_auth;
 mod pq_transport;
@@ -137,6 +138,12 @@ pub enum NetworkError {
     InvalidAddress(String),
     #[error("invalid network configuration: {0}")]
     InvalidConfig(String),
+    #[error("pairwise transport credential is invalid: {0}")]
+    InvalidPairwiseTransport(String),
+    #[error("pairwise transport credential is revoked")]
+    PairwiseTransportRevoked,
+    #[error("pairwise transport credential is superseded or downgraded")]
+    PairwiseTransportDowngrade,
     #[error("network worker is not running")]
     Stopped,
     #[error("dial request could not be queued: {0}")]
@@ -584,6 +591,29 @@ impl std::fmt::Display for ControlResponseId {
         write!(f, "ctrl-resp-{}", self.0)
     }
 }
+
+/// Internal correlation namespace for worker request/response state.
+///
+/// The single-swarm worker uses [`RequestOwner::Global`], so public request and
+/// response IDs keep their existing values. A future pairwise-swarm worker can
+/// isolate identical raw IDs by relationship and generation. This is only a
+/// routing-key boundary: it does not create a swarm, change trust, or claim
+/// anonymity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RequestOwner {
+    Global,
+    // Reserved for the Phase 2 multi-swarm worker; exercised by unit tests
+    // until swarms are keyed by relationship.
+    #[allow(dead_code)]
+    Pairwise {
+        relationship_id: PairwiseRelationshipId,
+        generation: u64,
+    },
+}
+
+type RequestKey<Id> = (RequestOwner, Id);
+type PendingResponses<Id> =
+    HashMap<RequestKey<Id>, (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>)>;
 
 /// Transport observations for the message protocol. These events deliberately
 /// do not claim message delivery or application-level acceptance.
@@ -1048,38 +1078,46 @@ enum Command {
         expected: PeerId,
     },
     SendMessage {
+        owner: RequestOwner,
         id: MessageRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
     },
     RespondMessage {
+        owner: RequestOwner,
         id: MessageResponseId,
         bytes: Vec<u8>,
     },
     SendSetup {
+        owner: RequestOwner,
         id: SetupRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
     },
     RespondSetup {
+        owner: RequestOwner,
         id: SetupResponseId,
         bytes: Vec<u8>,
     },
     SendFile {
+        owner: RequestOwner,
         id: FileRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
     },
     RespondFile {
+        owner: RequestOwner,
         id: FileResponseId,
         bytes: Vec<u8>,
     },
     SendControl {
+        owner: RequestOwner,
         id: ControlRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
     },
     RespondControl {
+        owner: RequestOwner,
         id: ControlResponseId,
         bytes: Vec<u8>,
     },
@@ -1371,7 +1409,12 @@ impl Network {
         validate_message_bytes(&bytes)?;
         let id = MessageRequestId(self.next_request_id.fetch_add(1, Ordering::Relaxed));
         self.commands
-            .try_send(Command::SendMessage { id, peer, bytes })
+            .try_send(Command::SendMessage {
+                owner: RequestOwner::Global,
+                id,
+                peer,
+                bytes,
+            })
             .map_err(|error| NetworkError::Message(error.to_string()))?;
         Ok(id)
     }
@@ -1385,7 +1428,11 @@ impl Network {
     ) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
         self.commands
-            .try_send(Command::RespondMessage { id, bytes })
+            .try_send(Command::RespondMessage {
+                owner: RequestOwner::Global,
+                id,
+                bytes,
+            })
             .map_err(|error| NetworkError::Message(error.to_string()))
     }
 
@@ -1395,7 +1442,12 @@ impl Network {
         validate_message_bytes(&bytes)?;
         let id = SetupRequestId(self.next_setup_request_id.fetch_add(1, Ordering::Relaxed));
         self.commands
-            .try_send(Command::SendSetup { id, peer, bytes })
+            .try_send(Command::SendSetup {
+                owner: RequestOwner::Global,
+                id,
+                peer,
+                bytes,
+            })
             .map_err(|error| NetworkError::Message(error.to_string()))?;
         Ok(id)
     }
@@ -1409,7 +1461,11 @@ impl Network {
     ) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
         self.commands
-            .try_send(Command::RespondSetup { id, bytes })
+            .try_send(Command::RespondSetup {
+                owner: RequestOwner::Global,
+                id,
+                bytes,
+            })
             .map_err(|error| NetworkError::Message(error.to_string()))
     }
 
@@ -1427,7 +1483,12 @@ impl Network {
         validate_message_bytes(&bytes)?;
         let id = FileRequestId(self.next_file_request_id.fetch_add(1, Ordering::Relaxed));
         self.commands
-            .try_send(Command::SendFile { id, peer, bytes })
+            .try_send(Command::SendFile {
+                owner: RequestOwner::Global,
+                id,
+                peer,
+                bytes,
+            })
             .map_err(|error| NetworkError::File(error.to_string()))?;
         Ok(id)
     }
@@ -1437,7 +1498,11 @@ impl Network {
     pub fn respond_to_file(&self, id: FileResponseId, bytes: Vec<u8>) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
         self.commands
-            .try_send(Command::RespondFile { id, bytes })
+            .try_send(Command::RespondFile {
+                owner: RequestOwner::Global,
+                id,
+                bytes,
+            })
             .map_err(|error| NetworkError::File(error.to_string()))
     }
 
@@ -1452,7 +1517,12 @@ impl Network {
         validate_message_bytes(&bytes)?;
         let id = ControlRequestId(self.next_control_request_id.fetch_add(1, Ordering::Relaxed));
         self.commands
-            .try_send(Command::SendControl { id, peer, bytes })
+            .try_send(Command::SendControl {
+                owner: RequestOwner::Global,
+                id,
+                peer,
+                bytes,
+            })
             .map_err(|error| NetworkError::Control(error.to_string()))?;
         Ok(id)
     }
@@ -1466,7 +1536,11 @@ impl Network {
     ) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
         self.commands
-            .try_send(Command::RespondControl { id, bytes })
+            .try_send(Command::RespondControl {
+                owner: RequestOwner::Global,
+                id,
+                bytes,
+            })
             .map_err(|error| NetworkError::Control(error.to_string()))
     }
 
@@ -2210,42 +2284,39 @@ fn run_worker(
         let mut relayed_connections: HashSet<ConnectionId> = HashSet::new();
         let mut relayed_peers: HashMap<PeerId, usize> = HashMap::new();
         let mut next_response_id = 1u64;
-        let mut outbound_ids: HashMap<MessageRequestId, OutboundRequestId> = HashMap::new();
-        let mut outbound_by_swarm: HashMap<OutboundRequestId, MessageRequestId> = HashMap::new();
-        let mut pending_responses: HashMap<
-            MessageResponseId,
-            (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-        > = HashMap::new();
-        let mut inbound_by_swarm: HashMap<InboundRequestId, MessageResponseId> = HashMap::new();
+        let mut outbound_ids: HashMap<RequestKey<MessageRequestId>, OutboundRequestId> =
+            HashMap::new();
+        let mut outbound_by_swarm: HashMap<RequestKey<OutboundRequestId>, MessageRequestId> =
+            HashMap::new();
+        let mut pending_responses: PendingResponses<MessageResponseId> = HashMap::new();
+        let mut inbound_by_swarm: HashMap<RequestKey<InboundRequestId>, MessageResponseId> =
+            HashMap::new();
 
         let mut next_setup_response_id = 1u64;
-        let mut setup_outbound_ids: HashMap<SetupRequestId, OutboundRequestId> = HashMap::new();
-        let mut setup_outbound_by_swarm: HashMap<OutboundRequestId, SetupRequestId> =
+        let mut setup_outbound_ids: HashMap<RequestKey<SetupRequestId>, OutboundRequestId> =
             HashMap::new();
-        let mut pending_setup_responses: HashMap<
-            SetupResponseId,
-            (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-        > = HashMap::new();
-        let mut setup_inbound_by_swarm: HashMap<InboundRequestId, SetupResponseId> = HashMap::new();
+        let mut setup_outbound_by_swarm: HashMap<RequestKey<OutboundRequestId>, SetupRequestId> =
+            HashMap::new();
+        let mut pending_setup_responses: PendingResponses<SetupResponseId> = HashMap::new();
+        let mut setup_inbound_by_swarm: HashMap<RequestKey<InboundRequestId>, SetupResponseId> =
+            HashMap::new();
 
         let mut next_file_response_id = 1u64;
-        let mut file_outbound_ids: HashMap<FileRequestId, OutboundRequestId> = HashMap::new();
-        let mut file_outbound_by_swarm: HashMap<OutboundRequestId, FileRequestId> = HashMap::new();
-        let mut pending_file_responses: HashMap<
-            FileResponseId,
-            (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-        > = HashMap::new();
-        let mut file_inbound_by_swarm: HashMap<InboundRequestId, FileResponseId> = HashMap::new();
+        let mut file_outbound_ids: HashMap<RequestKey<FileRequestId>, OutboundRequestId> =
+            HashMap::new();
+        let mut file_outbound_by_swarm: HashMap<RequestKey<OutboundRequestId>, FileRequestId> =
+            HashMap::new();
+        let mut pending_file_responses: PendingResponses<FileResponseId> = HashMap::new();
+        let mut file_inbound_by_swarm: HashMap<RequestKey<InboundRequestId>, FileResponseId> =
+            HashMap::new();
 
         let mut next_control_response_id = 1u64;
-        let mut control_outbound_ids: HashMap<ControlRequestId, OutboundRequestId> = HashMap::new();
-        let mut control_outbound_by_swarm: HashMap<OutboundRequestId, ControlRequestId> =
+        let mut control_outbound_ids: HashMap<RequestKey<ControlRequestId>, OutboundRequestId> =
             HashMap::new();
-        let mut pending_control_responses: HashMap<
-            ControlResponseId,
-            (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-        > = HashMap::new();
-        let mut control_inbound_by_swarm: HashMap<InboundRequestId, ControlResponseId> =
+        let mut control_outbound_by_swarm: HashMap<RequestKey<OutboundRequestId>, ControlRequestId> =
+            HashMap::new();
+        let mut pending_control_responses: PendingResponses<ControlResponseId> = HashMap::new();
+        let mut control_inbound_by_swarm: HashMap<RequestKey<InboundRequestId>, ControlResponseId> =
             HashMap::new();
 
         // Optional peer-facing observations are queued here until PQ admission
@@ -2731,6 +2802,7 @@ fn run_worker(
                                 continue;
                             }
                             handle_message_event(
+                                RequestOwner::Global,
                                 event,
                                 &mut next_response_id,
                                 &mut outbound_ids,
@@ -2788,6 +2860,7 @@ fn run_worker(
                                 continue;
                             }
                             handle_setup_event(
+                                RequestOwner::Global,
                                 event,
                                 &mut next_setup_response_id,
                                 &mut setup_outbound_ids,
@@ -2845,6 +2918,7 @@ fn run_worker(
                                 continue;
                             }
                             handle_file_event(
+                                RequestOwner::Global,
                                 event,
                                 &relayed_peers,
                                 &mut next_file_response_id,
@@ -2903,6 +2977,7 @@ fn run_worker(
                                 continue;
                             }
                             handle_control_event(
+                                RequestOwner::Global,
                                 event,
                                 &mut next_control_response_id,
                                 &mut control_outbound_ids,
@@ -3166,7 +3241,7 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendMessage { id, peer, bytes }) => {
+                        Some(Command::SendMessage { owner, id, peer, bytes }) => {
                             if !connected.contains(&peer) {
                                 emit_message(&message_events, MessageEvent::Failed {
                                     request_id: Some(id),
@@ -3187,17 +3262,17 @@ fn run_worker(
                             }
                             let swarm_id =
                                 swarm.behaviour_mut().messages.send_request(&peer, bytes);
-                            outbound_ids.insert(id, swarm_id);
-                            outbound_by_swarm.insert(swarm_id, id);
+                            outbound_ids.insert((owner, id), swarm_id);
+                            outbound_by_swarm.insert((owner, swarm_id), id);
                             emit_message(&message_events, MessageEvent::SentToPeer {
                                 request_id: id,
                                 peer,
                             });
                         }
-                        Some(Command::RespondMessage { id, bytes }) => {
-                            match pending_responses.remove(&id) {
+                        Some(Command::RespondMessage { owner, id, bytes }) => {
+                            match pending_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
-                                    inbound_by_swarm.remove(&inbound_id);
+                                    inbound_by_swarm.remove(&(owner, inbound_id));
                                     if swarm
                                         .behaviour_mut()
                                         .messages
@@ -3222,7 +3297,7 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendSetup { id, peer, bytes }) => {
+                        Some(Command::SendSetup { owner, id, peer, bytes }) => {
                             if !connected.contains(&peer) {
                                 emit_setup(&setup_events, SetupEvent::Failed {
                                     request_id: Some(id),
@@ -3243,17 +3318,17 @@ fn run_worker(
                             }
                             let swarm_id =
                                 swarm.behaviour_mut().setup.send_request(&peer, bytes);
-                            setup_outbound_ids.insert(id, swarm_id);
-                            setup_outbound_by_swarm.insert(swarm_id, id);
+                            setup_outbound_ids.insert((owner, id), swarm_id);
+                            setup_outbound_by_swarm.insert((owner, swarm_id), id);
                             emit_setup(&setup_events, SetupEvent::SentToPeer {
                                 request_id: id,
                                 peer,
                             });
                         }
-                        Some(Command::RespondSetup { id, bytes }) => {
-                            match pending_setup_responses.remove(&id) {
+                        Some(Command::RespondSetup { owner, id, bytes }) => {
+                            match pending_setup_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
-                                    setup_inbound_by_swarm.remove(&inbound_id);
+                                    setup_inbound_by_swarm.remove(&(owner, inbound_id));
                                     if swarm
                                         .behaviour_mut()
                                         .setup
@@ -3278,7 +3353,7 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendFile { id, peer, bytes }) => {
+                        Some(Command::SendFile { owner, id, peer, bytes }) => {
                             if !connected.contains(&peer) {
                                 emit_file(&file_events, FileEvent::Failed {
                                     request_id: Some(id),
@@ -3317,17 +3392,17 @@ fn run_worker(
                             }
                             let swarm_id =
                                 swarm.behaviour_mut().files.send_request(&peer, bytes);
-                            file_outbound_ids.insert(id, swarm_id);
-                            file_outbound_by_swarm.insert(swarm_id, id);
+                            file_outbound_ids.insert((owner, id), swarm_id);
+                            file_outbound_by_swarm.insert((owner, swarm_id), id);
                             emit_file(&file_events, FileEvent::SentToPeer {
                                 request_id: id,
                                 peer,
                             });
                         }
-                        Some(Command::RespondFile { id, bytes }) => {
-                            match pending_file_responses.remove(&id) {
+                        Some(Command::RespondFile { owner, id, bytes }) => {
+                            match pending_file_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
-                                    file_inbound_by_swarm.remove(&inbound_id);
+                                    file_inbound_by_swarm.remove(&(owner, inbound_id));
                                     if swarm
                                         .behaviour_mut()
                                         .files
@@ -3352,7 +3427,7 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendControl { id, peer, bytes }) => {
+                        Some(Command::SendControl { owner, id, peer, bytes }) => {
                             if !connected.contains(&peer) {
                                 emit_control(&control_events, ControlEvent::Failed {
                                     request_id: Some(id),
@@ -3373,17 +3448,17 @@ fn run_worker(
                             }
                             let swarm_id =
                                 swarm.behaviour_mut().control.send_request(&peer, bytes);
-                            control_outbound_ids.insert(id, swarm_id);
-                            control_outbound_by_swarm.insert(swarm_id, id);
+                            control_outbound_ids.insert((owner, id), swarm_id);
+                            control_outbound_by_swarm.insert((owner, swarm_id), id);
                             emit_control(&control_events, ControlEvent::SentToPeer {
                                 request_id: id,
                                 peer,
                             });
                         }
-                        Some(Command::RespondControl { id, bytes }) => {
-                            match pending_control_responses.remove(&id) {
+                        Some(Command::RespondControl { owner, id, bytes }) => {
+                            match pending_control_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
-                                    control_inbound_by_swarm.remove(&inbound_id);
+                                    control_inbound_by_swarm.remove(&(owner, inbound_id));
                                     if swarm
                                         .behaviour_mut()
                                         .control
@@ -3698,15 +3773,13 @@ fn build_swarm(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_message_event(
+    owner: RequestOwner,
     event: request_response::Event<Vec<u8>, Vec<u8>>,
     next_response_id: &mut u64,
-    outbound_ids: &mut HashMap<MessageRequestId, OutboundRequestId>,
-    outbound_by_swarm: &mut HashMap<OutboundRequestId, MessageRequestId>,
-    pending_responses: &mut HashMap<
-        MessageResponseId,
-        (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-    >,
-    inbound_by_swarm: &mut HashMap<InboundRequestId, MessageResponseId>,
+    outbound_ids: &mut HashMap<RequestKey<MessageRequestId>, OutboundRequestId>,
+    outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, MessageRequestId>,
+    pending_responses: &mut PendingResponses<MessageResponseId>,
+    inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, MessageResponseId>,
     events: &tokio_mpsc::Sender<MessageEvent>,
 ) {
     match event {
@@ -3719,8 +3792,8 @@ fn handle_message_event(
                 let raw = *next_response_id;
                 *next_response_id = next_response_id.checked_add(1).unwrap_or(1);
                 let response_id = MessageResponseId(raw);
-                pending_responses.insert(response_id, (peer, request_id, channel));
-                inbound_by_swarm.insert(request_id, response_id);
+                pending_responses.insert((owner, response_id), (peer, request_id, channel));
+                inbound_by_swarm.insert((owner, request_id), response_id);
                 emit_message(
                     events,
                     MessageEvent::RequestReceived {
@@ -3734,8 +3807,8 @@ fn handle_message_event(
                 request_id,
                 response,
             } => {
-                if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                    outbound_ids.remove(&id);
+                if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                    outbound_ids.remove(&(owner, id));
                     emit_message(
                         events,
                         MessageEvent::ResponseReceived {
@@ -3753,8 +3826,8 @@ fn handle_message_event(
             error,
             ..
         } => {
-            if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                outbound_ids.remove(&id);
+            if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                outbound_ids.remove(&(owner, id));
                 emit_message(
                     events,
                     MessageEvent::Failed {
@@ -3772,8 +3845,8 @@ fn handle_message_event(
             error,
             ..
         } => {
-            if let Some(id) = inbound_by_swarm.remove(&request_id) {
-                pending_responses.remove(&id);
+            if let Some(id) = inbound_by_swarm.remove(&(owner, request_id)) {
+                pending_responses.remove(&(owner, id));
                 emit_message(
                     events,
                     MessageEvent::Failed {
@@ -3791,15 +3864,13 @@ fn handle_message_event(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_setup_event(
+    owner: RequestOwner,
     event: request_response::Event<Vec<u8>, Vec<u8>>,
     next_response_id: &mut u64,
-    outbound_ids: &mut HashMap<SetupRequestId, OutboundRequestId>,
-    outbound_by_swarm: &mut HashMap<OutboundRequestId, SetupRequestId>,
-    pending_responses: &mut HashMap<
-        SetupResponseId,
-        (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-    >,
-    inbound_by_swarm: &mut HashMap<InboundRequestId, SetupResponseId>,
+    outbound_ids: &mut HashMap<RequestKey<SetupRequestId>, OutboundRequestId>,
+    outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, SetupRequestId>,
+    pending_responses: &mut PendingResponses<SetupResponseId>,
+    inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, SetupResponseId>,
     events: &tokio_mpsc::Sender<SetupEvent>,
 ) {
     match event {
@@ -3812,8 +3883,8 @@ fn handle_setup_event(
                 let raw = *next_response_id;
                 *next_response_id = next_response_id.checked_add(1).unwrap_or(1);
                 let response_id = SetupResponseId(raw);
-                pending_responses.insert(response_id, (peer, request_id, channel));
-                inbound_by_swarm.insert(request_id, response_id);
+                pending_responses.insert((owner, response_id), (peer, request_id, channel));
+                inbound_by_swarm.insert((owner, request_id), response_id);
                 emit_setup(
                     events,
                     SetupEvent::RequestReceived {
@@ -3827,8 +3898,8 @@ fn handle_setup_event(
                 request_id,
                 response,
             } => {
-                if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                    outbound_ids.remove(&id);
+                if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                    outbound_ids.remove(&(owner, id));
                     emit_setup(
                         events,
                         SetupEvent::ResponseReceived {
@@ -3846,8 +3917,8 @@ fn handle_setup_event(
             error,
             ..
         } => {
-            if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                outbound_ids.remove(&id);
+            if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                outbound_ids.remove(&(owner, id));
                 emit_setup(
                     events,
                     SetupEvent::Failed {
@@ -3865,8 +3936,8 @@ fn handle_setup_event(
             error,
             ..
         } => {
-            if let Some(id) = inbound_by_swarm.remove(&request_id) {
-                pending_responses.remove(&id);
+            if let Some(id) = inbound_by_swarm.remove(&(owner, request_id)) {
+                pending_responses.remove(&(owner, id));
                 emit_setup(
                     events,
                     SetupEvent::Failed {
@@ -3919,16 +3990,14 @@ fn file_request_policy_response_id(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_file_event(
+    owner: RequestOwner,
     event: request_response::Event<Vec<u8>, Vec<u8>>,
     relayed_peers: &HashMap<PeerId, usize>,
     next_response_id: &mut u64,
-    outbound_ids: &mut HashMap<FileRequestId, OutboundRequestId>,
-    outbound_by_swarm: &mut HashMap<OutboundRequestId, FileRequestId>,
-    pending_responses: &mut HashMap<
-        FileResponseId,
-        (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-    >,
-    inbound_by_swarm: &mut HashMap<InboundRequestId, FileResponseId>,
+    outbound_ids: &mut HashMap<RequestKey<FileRequestId>, OutboundRequestId>,
+    outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, FileRequestId>,
+    pending_responses: &mut PendingResponses<FileResponseId>,
+    inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, FileResponseId>,
     events: &tokio_mpsc::Sender<FileEvent>,
 ) {
     match event {
@@ -3948,8 +4017,8 @@ fn handle_file_event(
                     drop(channel);
                     return;
                 };
-                pending_responses.insert(response_id, (peer, request_id, channel));
-                inbound_by_swarm.insert(request_id, response_id);
+                pending_responses.insert((owner, response_id), (peer, request_id, channel));
+                inbound_by_swarm.insert((owner, request_id), response_id);
                 emit_file(
                     events,
                     FileEvent::RequestReceived {
@@ -3963,8 +4032,8 @@ fn handle_file_event(
                 request_id,
                 response,
             } => {
-                if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                    outbound_ids.remove(&id);
+                if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                    outbound_ids.remove(&(owner, id));
                     emit_file(
                         events,
                         FileEvent::ResponseReceived {
@@ -3982,8 +4051,8 @@ fn handle_file_event(
             error,
             ..
         } => {
-            if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                outbound_ids.remove(&id);
+            if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                outbound_ids.remove(&(owner, id));
                 emit_file(
                     events,
                     FileEvent::Failed {
@@ -4001,8 +4070,8 @@ fn handle_file_event(
             error,
             ..
         } => {
-            if let Some(id) = inbound_by_swarm.remove(&request_id) {
-                pending_responses.remove(&id);
+            if let Some(id) = inbound_by_swarm.remove(&(owner, request_id)) {
+                pending_responses.remove(&(owner, id));
                 emit_file(
                     events,
                     FileEvent::Failed {
@@ -4020,15 +4089,13 @@ fn handle_file_event(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_control_event(
+    owner: RequestOwner,
     event: request_response::Event<Vec<u8>, Vec<u8>>,
     next_response_id: &mut u64,
-    outbound_ids: &mut HashMap<ControlRequestId, OutboundRequestId>,
-    outbound_by_swarm: &mut HashMap<OutboundRequestId, ControlRequestId>,
-    pending_responses: &mut HashMap<
-        ControlResponseId,
-        (PeerId, InboundRequestId, ResponseChannel<Vec<u8>>),
-    >,
-    inbound_by_swarm: &mut HashMap<InboundRequestId, ControlResponseId>,
+    outbound_ids: &mut HashMap<RequestKey<ControlRequestId>, OutboundRequestId>,
+    outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, ControlRequestId>,
+    pending_responses: &mut PendingResponses<ControlResponseId>,
+    inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, ControlResponseId>,
     events: &tokio_mpsc::Sender<ControlEvent>,
 ) {
     match event {
@@ -4041,8 +4108,8 @@ fn handle_control_event(
                 let raw = *next_response_id;
                 *next_response_id = next_response_id.checked_add(1).unwrap_or(1);
                 let response_id = ControlResponseId(raw);
-                pending_responses.insert(response_id, (peer, request_id, channel));
-                inbound_by_swarm.insert(request_id, response_id);
+                pending_responses.insert((owner, response_id), (peer, request_id, channel));
+                inbound_by_swarm.insert((owner, request_id), response_id);
                 emit_control(
                     events,
                     ControlEvent::RequestReceived {
@@ -4056,8 +4123,8 @@ fn handle_control_event(
                 request_id,
                 response,
             } => {
-                if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                    outbound_ids.remove(&id);
+                if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                    outbound_ids.remove(&(owner, id));
                     emit_control(
                         events,
                         ControlEvent::ResponseReceived {
@@ -4075,8 +4142,8 @@ fn handle_control_event(
             error,
             ..
         } => {
-            if let Some(id) = outbound_by_swarm.remove(&request_id) {
-                outbound_ids.remove(&id);
+            if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
+                outbound_ids.remove(&(owner, id));
                 emit_control(
                     events,
                     ControlEvent::Failed {
@@ -4094,8 +4161,8 @@ fn handle_control_event(
             error,
             ..
         } => {
-            if let Some(id) = inbound_by_swarm.remove(&request_id) {
-                pending_responses.remove(&id);
+            if let Some(id) = inbound_by_swarm.remove(&(owner, request_id)) {
+                pending_responses.remove(&(owner, id));
                 emit_control(
                     events,
                     ControlEvent::Failed {
@@ -5525,5 +5592,59 @@ mod tests {
             ),
             "advisory observations without a peer must be emitted immediately"
         );
+    }
+
+    #[test]
+    fn request_owner_keys_do_not_collide_across_relationship_and_generation() {
+        let first_relationship = PairwiseRelationshipId::generate().expect("first relationship id");
+        let second_relationship =
+            PairwiseRelationshipId::generate().expect("second relationship id");
+        assert_ne!(first_relationship, second_relationship);
+
+        let first = RequestOwner::Pairwise {
+            relationship_id: first_relationship,
+            generation: 1,
+        };
+        let next_generation = RequestOwner::Pairwise {
+            relationship_id: first_relationship,
+            generation: 2,
+        };
+        let other_relationship = RequestOwner::Pairwise {
+            relationship_id: second_relationship,
+            generation: 1,
+        };
+        let global = RequestOwner::Global;
+
+        assert_ne!(first, next_generation);
+        assert_ne!(first, other_relationship);
+        assert_ne!(first, global);
+
+        let mut correlation: HashMap<RequestKey<u64>, &'static str> = HashMap::new();
+        assert!(correlation.insert((global, 7), "global").is_none());
+        assert!(correlation.insert((first, 7), "first").is_none());
+        assert!(
+            correlation
+                .insert((next_generation, 7), "next-generation")
+                .is_none()
+        );
+        assert!(
+            correlation
+                .insert((other_relationship, 7), "other-relationship")
+                .is_none()
+        );
+        assert_eq!(correlation.len(), 4);
+        assert_eq!(correlation.remove(&(first, 7)), Some("first"));
+        assert_eq!(correlation.remove(&(global, 7)), Some("global"));
+    }
+
+    #[test]
+    fn single_swarm_keeps_public_request_ids_and_global_namespace() {
+        let id = MessageRequestId(41);
+        assert_eq!(id.to_string(), "msg-req-41");
+        assert_eq!((RequestOwner::Global, id).1, id);
+
+        let mut outbound: HashMap<RequestKey<MessageRequestId>, u64> = HashMap::new();
+        outbound.insert((RequestOwner::Global, id), 9);
+        assert_eq!(outbound.remove(&(RequestOwner::Global, id)), Some(9));
     }
 }

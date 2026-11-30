@@ -1,6 +1,6 @@
 # Dependency Validation Record
 
-> **Current worktree note (2026-11-29):** The current uncommitted work is based on `HEAD 10d788891560e0eaad85d2dbfcc344a3af3c9c31` and adds a pinned upstream Arti `0.48.0` dependency set for embedded managed Tor; see the Arti section below. Library `NetworkConfig::default()` remains fail-closed `ExternalSocks5`, fresh GUI installs select `ManagedTor`, production frames use v4 (`P2P4`), and at-rest KDF defaults are 96 MiB/t=4/p=1. No custom cryptographic primitive or onion-routing protocol was added. A private-path ACL facade crate was added for Unix mode bits and Windows DACL hardening; its Windows behavior is not verified locally. Historical package counts and lockfile hashes below are not current evidence; the current root SBOM has 749 packages and 3093 relationships.
+> **Current worktree note (2026-11-29):** The current uncommitted work is based on `HEAD 17f927a46ff3fd75b47cf7e6eabc498a9a89e2dd` and adds a pinned upstream Arti `0.48.0` dependency set for embedded managed Tor; see the Arti section below. Library `NetworkConfig::default()` remains fail-closed `ExternalSocks5`, fresh GUI installs select `ManagedTor`, production frames use v4 (`P2P4`), and at-rest KDF defaults are 96 MiB/t=4/p=1. Phase 1 adds a direct `hkdf` dependency to `p2p-identity`; it composes library HKDF-SHA256 with the existing certificate/proof machinery and adds no custom primitive or onion-routing protocol. A private-path ACL facade crate was added for Unix mode bits and Windows DACL hardening; its Windows behavior is not verified locally. Historical package counts and lockfile hashes below are not current evidence; the current root SBOM baseline is regenerated in `SECURITY_TESTS.md` section 17.
 
 ## Pinned Arti managed Tor dependency decision (2026-11-29)
 
@@ -17,16 +17,19 @@ Managed Tor uses official upstream APIs only. The workspace pins:
 
 Arti 0.48.0 declares MSRV 1.92; the workspace declares `rust-version = "1.95"`
 and was built locally with Cargo/rustc 1.97.1. Source-first API findings are
-recorded in `docs/TOR_INTEGRATION.md`. The current locked graph, including the later private-path ACL facade, has a
-root SBOM of 749 packages and 3093 relationships, `Cargo.lock` SHA-256
-`4a026ff03ee01e125111a7a718d75415225cb6809c45b92820bb744007917378`, and
+recorded in `docs/TOR_INTEGRATION.md`. The current locked graph, including the
+private-path ACL facade and the direct `hkdf` dependency for Phase 1 pairwise
+keys, has a root SBOM of 749 packages and 3094 relationships, `Cargo.lock`
+SHA-256
+`4868ea553a049bd9fbb6b58de2a2c74941d4d355162b4b9018bcc484f67e7950`, and
 `sbom/root.spdx.json` SHA-256
-`37f3d7462bea7875775ecadd39a19e0ce76d98628de841a692afe4908548a2db`. The fuzz
-graph has 751 packages and 3069 relationships, `fuzz/Cargo.lock` SHA-256
-`1b30387460af9390632e3e83bc15e99fd9bc9f144d8b0aa0be210b0376537cd0`, and
+`4e2bcc3fb770b0b91405fb2cc8c611f7f57d054b25409c6c1f7ea65575388bda`. The fuzz
+graph has 751 packages and 3070 relationships, `fuzz/Cargo.lock` SHA-256
+`45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870`, and
 `sbom/fuzz.spdx.json` SHA-256
-`a2d46882d69038b4daf52a3c8a22c8118102f4219f113e042844c2d07a87a5f1`. Second
-generations were byte-identical. No current advisory/deny run is claimed here.
+`bc28d67785168f02698730780622183d4ca8d69b71e27864111b1698f5eeddc1`. Second
+generations were byte-identical. Current advisory/deny results fail and are
+recorded in `SECURITY_TESTS.md` section 17; they are not claimed as passing.
 
 The baseline was checked on **2026-11-25** using `cargo info`, `cargo search`, `cargo` resolution output, and published `Cargo.toml` feature tables in this workspace. Toolchain for that baseline: Rust 1.97.1, Cargo 1.97.1. Later Q3/Q4 dependency additions are recorded separately below and are local/uncommitted; no current package count, lockfile hash, or external verification result is asserted here. There is no Node.js/npm dependency in the application.
 
