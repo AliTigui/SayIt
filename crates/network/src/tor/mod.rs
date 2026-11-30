@@ -10,7 +10,38 @@ pub(crate) mod runtime;
 pub(crate) mod transport;
 
 pub use address::hsid_from_onion_address;
-pub use runtime::{ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle, TorBridgeMode};
+pub use runtime::{
+    ManagedOnionServiceConfig, ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle,
+    TorBridgeMode,
+};
+
+/// Per-onion-service status snapshot. The primary service is also reflected in
+/// the legacy single-service fields on [`TorStatus`] for compatibility.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TorServiceStatus {
+    /// Arti service nickname.
+    pub nickname: String,
+    /// Debug label from `OnionServiceStatus::state`.
+    pub onion_state: String,
+    /// True only for `Running` or `DegradedReachable` onion-service states.
+    pub onion_published: bool,
+    /// Local `.onion` address reported by the running Arti service.
+    pub onion_address: Option<String>,
+    /// Raw local hidden-service identity used for the signed binding.
+    pub local_hsid: Option<[u8; 32]>,
+}
+
+impl fmt::Debug for TorServiceStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TorServiceStatus")
+            .field("nickname", &self.nickname)
+            .field("onion_state", &self.onion_state)
+            .field("onion_published", &self.onion_published)
+            .field("onion_address", &"<redacted>")
+            .field("local_hsid", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
 
 /// User-visible Tor status. Every value is derived from an Arti status API.
 #[derive(Clone, PartialEq, Eq)]
@@ -30,6 +61,9 @@ pub struct TorStatus {
     /// Raw local hidden-service identity used for the signed binding. This is
     /// the public identity encoded in the `.onion` address, not a private key.
     pub local_hsid: Option<[u8; 32]>,
+    /// Per-service status snapshots. The primary service is also mirrored in
+    /// the legacy fields above for compatibility.
+    pub services: Vec<TorServiceStatus>,
 }
 
 impl fmt::Debug for TorStatus {
@@ -44,6 +78,7 @@ impl fmt::Debug for TorStatus {
             .field("onion_published", &self.onion_published)
             .field("onion_address", &"<redacted>")
             .field("local_hsid", &"<redacted>")
+            .field("services", &self.services)
             .finish_non_exhaustive()
     }
 }
@@ -58,6 +93,7 @@ impl Default for TorStatus {
             onion_published: false,
             onion_address: None,
             local_hsid: None,
+            services: Vec::new(),
         }
     }
 }

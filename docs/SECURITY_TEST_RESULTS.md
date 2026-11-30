@@ -41,7 +41,7 @@ The current local results are:
 
 | Gate | Result |
 | --- | --- |
-| Formatting, diff hygiene, workspace `check`/`clippy`, diagnostics | Pass; 89 Rust source files checked. Logs `/tmp/opencode/phase2-route-fmt.log`, `/tmp/opencode/phase2-route-diff-check.log`, `/tmp/opencode/phase2-route-workspace-check.log`, `/tmp/opencode/phase2-route-clippy.log`, and `/tmp/opencode/phase2-route-diagnostics.log`. |
+| Formatting, diff hygiene, workspace `check`/`clippy`, diagnostics | Pass; 89 Rust source files checked. Logs `/tmp/opencode/phase2-service-config-fmt-check.log`, `/tmp/opencode/phase2-service-config-workspace-check.log`, `/tmp/opencode/phase2-service-config-clippy-workspace.log`, and `/tmp/opencode/phase2-service-config-diagnostics.log`. |
 | Desktop `gui` and `native` check/clippy/build | Pass. No visual GUI or native-dialog execution is claimed. Log `/tmp/opencode/phase1-final-focused.log`. |
 | Identity library | 95 passed, 0 failed, 0 ignored, including pairwise derivation, root exclusion, cross-relationship separation, tampering, and rotation/revocation tests. |
 | Vault integration | 36 passed, 0 failed, 0 ignored, including schema-V9 pairwise encryption, restart, 256-record cap, and downgrade rejection. |
@@ -51,7 +51,11 @@ The current local results are:
 | Vault pairwise-route storage and strict selection | 4 passed, 0 failed, 0 ignored across two focused commands; encrypted round trip, restart, raw scan, tamper/downgrade, cap, ambiguity, and future-date tests. Log `/tmp/opencode/phase2-route-storage-focused.log`. |
 | Pairwise route translation | 1 passed, 0 failed, 0 ignored; logical contact and trust state remain unchanged. Log `/tmp/opencode/phase2-route-controller-focused.log`. |
 | Request owner correlation groundwork | 2 passed, 0 failed, 0 ignored; owner non-collision and unchanged global/public ID behavior. Log `/tmp/opencode/phase2-owner-focused.log`. |
-| Locked workspace aggregate | 525 passed, 0 failed, 1 ignored across 28 non-empty suite binaries and 42 total suite result blocks; `EXIT_STATUS=0`. Log `/tmp/opencode/phase2-route-workspace-tests.log`. |
+| Tor per-service config validation | 1 passed, 0 failed, 0 ignored; duplicates/invalid pin/bounds fail closed; additional services require explicit `allow_additional_services_groundwork=true`; opt-in validates. Log `/tmp/opencode/phase2-multisvc-net-lib.log`. |
+| Tor tagged demux lookup | 1 passed, 0 failed, 0 ignored; unknown and ambiguous service mappings fail closed. Log `/tmp/opencode/phase2-tor-demux-test.log`. |
+| Tor per-service status snapshot | 2 passed, 0 failed, 0 ignored; primary mirrors legacy fields; non-primary updates do not mirror legacy fields. Log `/tmp/opencode/phase2-multisvc-net-lib.log`. |
+| Network pairwise owner routing | 2 passed, 0 failed, 0 ignored; unregistered pairwise owner fails closed; registered owner routes only to its worker. Log `/tmp/opencode/phase2-impl-net-lib.log`. |
+| Locked workspace aggregate | 531 passed, 0 failed, 1 ignored across 28 non-empty suite binaries and 42 total suite result blocks; `EXIT_STATUS=0` on clean rerun. Logs `/tmp/opencode/phase2-impl-workspace-tests-rerun2.log` (clean), prior attempts with isolated-passing chat timeouts `/tmp/opencode/phase2-impl-workspace-tests.log`, `/tmp/opencode/phase2-impl-workspace-tests-rerun.log`, `/tmp/opencode/phase2-rerun-chat.log`, `/tmp/opencode/phase2-rerun-chat2.log`. |
 | Root SBOM | 749 packages, 3094 relationships; `Cargo.lock` SHA-256 `4868ea553a049bd9fbb6b58de2a2c74941d4d355162b4b9018bcc484f67e7950`; `sbom/root.spdx.json` SHA-256 `4e2bcc3fb770b0b91405fb2cc8c611f7f57d054b25409c6c1f7ea65575388bda`. Regeneration byte-identical. |
 | Fuzz SBOM | 751 packages, 3070 relationships; `fuzz/Cargo.lock` SHA-256 `45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870`; `sbom/fuzz.spdx.json` SHA-256 `bc28d67785168f02698730780622183d4ca8d69b71e27864111b1698f5eeddc1`. Regeneration byte-identical after an offline lock refresh. |
 | `cargo audit` | Fail: 3 vulnerabilities and 8 unmaintained warnings. Log `/tmp/opencode/phase1-audit.log`. |

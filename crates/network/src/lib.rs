@@ -54,7 +54,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use tokio::sync::watch;
 
 mod onion_binding;
-mod pairwise_transport;
+pub mod pairwise_transport;
 mod pending_admission;
 mod pq_auth;
 mod pq_transport;
@@ -66,10 +66,11 @@ mod tor;
 use pending_admission::PerIpPendingTransport;
 use pq_transport::PqNoiseConfig;
 
+pub use pairwise_transport::PairwiseTransportKeypair;
 pub use pq_transport::PqTransportConfig;
 pub use tor::{
-    ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle, TorBridgeMode, TorEvent,
-    TorStatus, hsid_from_onion_address,
+    ManagedOnionServiceConfig, ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle,
+    TorBridgeMode, TorEvent, TorStatus, hsid_from_onion_address,
 };
 
 pub use privacy::{
@@ -600,11 +601,8 @@ impl std::fmt::Display for ControlResponseId {
 /// routing-key boundary: it does not create a swarm, change trust, or claim
 /// anonymity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum RequestOwner {
+pub enum RequestOwner {
     Global,
-    // Reserved for the Phase 2 multi-swarm worker; exercised by unit tests
-    // until swarms are keyed by relationship.
-    #[allow(dead_code)]
     Pairwise {
         relationship_id: PairwiseRelationshipId,
         generation: u64,
@@ -1155,6 +1153,23 @@ pub struct Network {
     next_file_request_id: AtomicU64,
     next_control_request_id: AtomicU64,
     worker: Option<thread::JoinHandle<()>>,
+    pairwise_commands: HashMap<RequestOwner, tokio_mpsc::Sender<Command>>,
+    pairwise_workers: Vec<thread::JoinHandle<()>>,
+    worker_event_senders: WorkerEventSenders,
+}
+
+#[derive(Clone)]
+struct WorkerEventSenders {
+    events: tokio_mpsc::Sender<ConnectionState>,
+    message_events: tokio_mpsc::Sender<MessageEvent>,
+    setup_events: tokio_mpsc::Sender<SetupEvent>,
+    file_events: tokio_mpsc::Sender<FileEvent>,
+    control_events: tokio_mpsc::Sender<ControlEvent>,
+    discovery_events: tokio_mpsc::Sender<DiscoveryEvent>,
+    relay_events: tokio_mpsc::Sender<RelayEvent>,
+    nat_events: tokio_mpsc::Sender<NatEvent>,
+    identify_events: tokio_mpsc::Sender<IdentifyEvent>,
+    tor_events: tokio_mpsc::Sender<TorEvent>,
 }
 
 impl Network {
@@ -1244,6 +1259,19 @@ impl Network {
         let (tor_status_tx, tor_status_rx) = watch::channel(TorStatus::default());
         let (startup_tx, startup_rx) = mpsc::channel();
 
+        let worker_event_senders = WorkerEventSenders {
+            events: event_tx.clone(),
+            message_events: message_event_tx.clone(),
+            setup_events: setup_event_tx.clone(),
+            file_events: file_event_tx.clone(),
+            control_events: control_event_tx.clone(),
+            discovery_events: discovery_event_tx.clone(),
+            relay_events: relay_event_tx.clone(),
+            nat_events: nat_event_tx.clone(),
+            identify_events: identify_event_tx.clone(),
+            tor_events: tor_event_tx.clone(),
+        };
+
         let worker = thread::Builder::new()
             .name("p2p-network".to_owned())
             .spawn(move || {
@@ -1293,6 +1321,9 @@ impl Network {
                 next_file_request_id: AtomicU64::new(1),
                 next_control_request_id: AtomicU64::new(1),
                 worker: Some(worker),
+                pairwise_commands: HashMap::new(),
+                pairwise_workers: Vec::new(),
+                worker_event_senders,
             }),
             Ok(Startup::Error(reason)) => {
                 let _ = command_tx.try_send(Command::Shutdown);
@@ -1303,6 +1334,83 @@ impl Network {
                 let _ = worker.join();
                 Err(NetworkError::Runtime(
                     "network worker exited before reporting readiness".to_owned(),
+                ))
+            }
+        }
+    }
+
+    /// Phase 2 groundwork: register an additional worker for a pairwise owner.
+    /// The worker uses the supplied libp2p keypair (pairwise transport key) and
+    /// the supplied identity (used for PQ admission signing/proofs). This is not
+    /// a complete Phase 2 implementation: no automatic route selection, no
+    /// relationship-to-swarm lifecycle policy, and the caller is responsible for
+    /// constructing a safe `NetworkConfig` (Tor service isolation, pins, PQ
+    /// mapping). Fail-closed if the owner is already registered or if owner is
+    /// Global.
+    pub fn register_pairwise_worker(
+        &mut self,
+        owner: RequestOwner,
+        keypair: libp2p::identity::Keypair,
+        identity: Identity,
+        config: NetworkConfig,
+    ) -> Result<(), NetworkError> {
+        match owner {
+            RequestOwner::Global => {
+                return Err(NetworkError::InvalidConfig(
+                    "cannot register a worker for the Global owner".to_owned(),
+                ));
+            }
+            RequestOwner::Pairwise { .. } => {
+                if self.pairwise_commands.contains_key(&owner) {
+                    return Err(NetworkError::InvalidConfig(
+                        "pairwise worker already registered for this owner".to_owned(),
+                    ));
+                }
+            }
+        }
+        validate_config(&config)?;
+        let (command_tx, command_rx) = tokio_mpsc::channel(16);
+        let (startup_tx, startup_rx) = mpsc::channel::<Startup>();
+        let senders = self.worker_event_senders.clone();
+        let config_clone = config.clone();
+        let worker = thread::Builder::new()
+            .name("p2p-network-pairwise".to_owned())
+            .spawn(move || {
+                run_worker(
+                    keypair,
+                    identity,
+                    config_clone,
+                    command_rx,
+                    senders.events,
+                    senders.message_events,
+                    senders.setup_events,
+                    senders.file_events,
+                    senders.control_events,
+                    senders.discovery_events,
+                    senders.relay_events,
+                    senders.nat_events,
+                    senders.identify_events,
+                    senders.tor_events,
+                    watch::channel(TorStatus::default()).0, // Each pairwise worker gets its own status channel for now; events merged is harder.
+                    startup_tx,
+                );
+            })
+            .map_err(|error| NetworkError::Runtime(error.to_string()))?;
+        match startup_rx.recv() {
+            Ok(Startup::Ready) => {
+                self.pairwise_commands.insert(owner, command_tx);
+                self.pairwise_workers.push(worker);
+                Ok(())
+            }
+            Ok(Startup::Error(reason)) => {
+                let _ = command_tx.try_send(Command::Shutdown);
+                let _ = worker.join();
+                Err(NetworkError::Runtime(reason))
+            }
+            Err(_) => {
+                let _ = worker.join();
+                Err(NetworkError::Runtime(
+                    "pairwise worker exited before reporting readiness".to_owned(),
                 ))
             }
         }
@@ -1391,26 +1499,62 @@ impl Network {
     /// Drop every live connection and clear pending dial addresses. Listening
     /// continues. Callers that want a different peer must dial explicitly.
     pub fn disconnect_all(&mut self) -> Result<(), NetworkError> {
-        self.commands
-            .try_send(Command::DisconnectAll)
-            .map_err(|error| NetworkError::Dial(error.to_string()))?;
+        let mut first_error = None;
+        if let Err(error) = self.commands.try_send(Command::DisconnectAll) {
+            first_error = Some(NetworkError::Dial(error.to_string()));
+        }
+        for sender in self.pairwise_commands.values() {
+            if let Err(error) = sender.try_send(Command::DisconnectAll)
+                && first_error.is_none()
+            {
+                first_error = Some(NetworkError::Dial(error.to_string()));
+            }
+        }
         self.pending_addresses.clear();
+        if let Some(error) = first_error {
+            return Err(error);
+        }
         Ok(())
     }
 
     /// Hand an already-encoded envelope to the message protocol for one
     /// authenticated peer. The returned ID tracks the transport request only;
     /// it is not a delivery receipt.
+    fn command_sender_for_owner(
+        &self,
+        owner: RequestOwner,
+    ) -> Result<&tokio_mpsc::Sender<Command>, NetworkError> {
+        match owner {
+            RequestOwner::Global => Ok(&self.commands),
+            pairwise @ RequestOwner::Pairwise { .. } => {
+                self.pairwise_commands.get(&pairwise).ok_or_else(|| {
+                    NetworkError::Message(
+                        "unknown pairwise request owner; worker not registered".to_owned(),
+                    )
+                })
+            }
+        }
+    }
+
     pub fn send_message(
         &self,
         peer: PeerId,
         bytes: Vec<u8>,
     ) -> Result<MessageRequestId, NetworkError> {
+        self.send_message_with_owner(RequestOwner::Global, peer, bytes)
+    }
+
+    pub fn send_message_with_owner(
+        &self,
+        owner: RequestOwner,
+        peer: PeerId,
+        bytes: Vec<u8>,
+    ) -> Result<MessageRequestId, NetworkError> {
         validate_message_bytes(&bytes)?;
         let id = MessageRequestId(self.next_request_id.fetch_add(1, Ordering::Relaxed));
-        self.commands
+        self.command_sender_for_owner(owner)?
             .try_send(Command::SendMessage {
-                owner: RequestOwner::Global,
+                owner,
                 id,
                 peer,
                 bytes,
@@ -1426,24 +1570,38 @@ impl Network {
         id: MessageResponseId,
         bytes: Vec<u8>,
     ) -> Result<(), NetworkError> {
+        self.respond_to_message_with_owner(RequestOwner::Global, id, bytes)
+    }
+
+    pub fn respond_to_message_with_owner(
+        &self,
+        owner: RequestOwner,
+        id: MessageResponseId,
+        bytes: Vec<u8>,
+    ) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
-        self.commands
-            .try_send(Command::RespondMessage {
-                owner: RequestOwner::Global,
-                id,
-                bytes,
-            })
+        self.command_sender_for_owner(owner)?
+            .try_send(Command::RespondMessage { owner, id, bytes })
             .map_err(|error| NetworkError::Message(error.to_string()))
     }
 
     /// Hand a signed MLS setup frame to the setup protocol. The returned ID
     /// tracks the transport request only; it does not mean the peer joined.
     pub fn send_setup(&self, peer: PeerId, bytes: Vec<u8>) -> Result<SetupRequestId, NetworkError> {
+        self.send_setup_with_owner(RequestOwner::Global, peer, bytes)
+    }
+
+    pub fn send_setup_with_owner(
+        &self,
+        owner: RequestOwner,
+        peer: PeerId,
+        bytes: Vec<u8>,
+    ) -> Result<SetupRequestId, NetworkError> {
         validate_message_bytes(&bytes)?;
         let id = SetupRequestId(self.next_setup_request_id.fetch_add(1, Ordering::Relaxed));
-        self.commands
+        self.command_sender_for_owner(owner)?
             .try_send(Command::SendSetup {
-                owner: RequestOwner::Global,
+                owner,
                 id,
                 peer,
                 bytes,
@@ -1459,13 +1617,18 @@ impl Network {
         id: SetupResponseId,
         bytes: Vec<u8>,
     ) -> Result<(), NetworkError> {
+        self.respond_to_setup_with_owner(RequestOwner::Global, id, bytes)
+    }
+
+    pub fn respond_to_setup_with_owner(
+        &self,
+        owner: RequestOwner,
+        id: SetupResponseId,
+        bytes: Vec<u8>,
+    ) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
-        self.commands
-            .try_send(Command::RespondSetup {
-                owner: RequestOwner::Global,
-                id,
-                bytes,
-            })
+        self.command_sender_for_owner(owner)?
+            .try_send(Command::RespondSetup { owner, id, bytes })
             .map_err(|error| NetworkError::Message(error.to_string()))
     }
 
@@ -1480,11 +1643,20 @@ impl Network {
     /// conservatively disabled on observed relayed paths pending a dedicated
     /// relay-safe file-key/transport design.
     pub fn send_file(&self, peer: PeerId, bytes: Vec<u8>) -> Result<FileRequestId, NetworkError> {
+        self.send_file_with_owner(RequestOwner::Global, peer, bytes)
+    }
+
+    pub fn send_file_with_owner(
+        &self,
+        owner: RequestOwner,
+        peer: PeerId,
+        bytes: Vec<u8>,
+    ) -> Result<FileRequestId, NetworkError> {
         validate_message_bytes(&bytes)?;
         let id = FileRequestId(self.next_file_request_id.fetch_add(1, Ordering::Relaxed));
-        self.commands
+        self.command_sender_for_owner(owner)?
             .try_send(Command::SendFile {
-                owner: RequestOwner::Global,
+                owner,
                 id,
                 peer,
                 bytes,
@@ -1496,13 +1668,18 @@ impl Network {
     /// Send the application's response to a previously received file frame.
     /// Signature and peer verification must happen before this call.
     pub fn respond_to_file(&self, id: FileResponseId, bytes: Vec<u8>) -> Result<(), NetworkError> {
+        self.respond_to_file_with_owner(RequestOwner::Global, id, bytes)
+    }
+
+    pub fn respond_to_file_with_owner(
+        &self,
+        owner: RequestOwner,
+        id: FileResponseId,
+        bytes: Vec<u8>,
+    ) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
-        self.commands
-            .try_send(Command::RespondFile {
-                owner: RequestOwner::Global,
-                id,
-                bytes,
-            })
+        self.command_sender_for_owner(owner)?
+            .try_send(Command::RespondFile { owner, id, bytes })
             .map_err(|error| NetworkError::File(error.to_string()))
     }
 
@@ -1514,11 +1691,20 @@ impl Network {
         peer: PeerId,
         bytes: Vec<u8>,
     ) -> Result<ControlRequestId, NetworkError> {
+        self.send_control_with_owner(RequestOwner::Global, peer, bytes)
+    }
+
+    pub fn send_control_with_owner(
+        &self,
+        owner: RequestOwner,
+        peer: PeerId,
+        bytes: Vec<u8>,
+    ) -> Result<ControlRequestId, NetworkError> {
         validate_message_bytes(&bytes)?;
         let id = ControlRequestId(self.next_control_request_id.fetch_add(1, Ordering::Relaxed));
-        self.commands
+        self.command_sender_for_owner(owner)?
             .try_send(Command::SendControl {
-                owner: RequestOwner::Global,
+                owner,
                 id,
                 peer,
                 bytes,
@@ -1534,13 +1720,18 @@ impl Network {
         id: ControlResponseId,
         bytes: Vec<u8>,
     ) -> Result<(), NetworkError> {
+        self.respond_to_control_with_owner(RequestOwner::Global, id, bytes)
+    }
+
+    pub fn respond_to_control_with_owner(
+        &self,
+        owner: RequestOwner,
+        id: ControlResponseId,
+        bytes: Vec<u8>,
+    ) -> Result<(), NetworkError> {
         validate_message_bytes(&bytes)?;
-        self.commands
-            .try_send(Command::RespondControl {
-                owner: RequestOwner::Global,
-                id,
-                bytes,
-            })
+        self.command_sender_for_owner(owner)?
+            .try_send(Command::RespondControl { owner, id, bytes })
             .map_err(|error| NetworkError::Control(error.to_string()))
     }
 
@@ -1766,7 +1957,13 @@ impl Network {
 impl Drop for Network {
     fn drop(&mut self) {
         let _ = self.commands.try_send(Command::Shutdown);
+        for sender in self.pairwise_commands.values() {
+            let _ = sender.try_send(Command::Shutdown);
+        }
         if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        for worker in self.pairwise_workers.drain(..) {
             let _ = worker.join();
         }
     }
@@ -3571,86 +3768,91 @@ fn build_swarm(
     // direct route below. Managed Tor and external SOCKS5 never instantiate a
     // direct transport object, so no construction-time or retry path can reuse
     // one after a privacy-mode selection.
-    let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> = if config
-        .transport_mode
-        .is_managed_tor()
-    {
-        // Managed Tor registers exactly one Arti onion transport. It has
-        // no direct, proxy, relay, or discovery fallback.
-        let parts = tor_parts
-            .ok_or_else(|| "managed Tor transport handles were not initialized".to_owned())?;
-        tor::transport::build_tor_transport(parts.client, parts.inbound, keypair, identity, config)?
-    } else if config.transport_mode.uses_external_socks5() {
-        // Fail closed on a missing proxy in `validate_config`; never build
-        // a direct TCP fallback transport in external SOCKS5 route mode.
-        let proxy = config
-            .socks5_proxy
-            .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
-        if let Some(pq_config) = config.pq_transport.clone() {
-            let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-            PerIpPendingTransport::new(
-                socks5::Socks5OnlyTransport::new(proxy)
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(security)
-                    .multiplex(libp2p::yamux::Config::default())
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                config.max_connections_per_ip,
-            )
-            .boxed()
+    let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> =
+        if config.transport_mode.is_managed_tor() {
+            // Managed Tor registers exactly one Arti onion transport. It has
+            // no direct, proxy, relay, or discovery fallback.
+            let parts = tor_parts
+                .ok_or_else(|| "managed Tor transport handles were not initialized".to_owned())?;
+            tor::transport::build_tor_transport(
+                parts.client,
+                parts.inbound,
+                parts.service_addresses,
+                keypair,
+                identity,
+                config,
+            )?
+        } else if config.transport_mode.uses_external_socks5() {
+            // Fail closed on a missing proxy in `validate_config`; never build
+            // a direct TCP fallback transport in external SOCKS5 route mode.
+            let proxy = config
+                .socks5_proxy
+                .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
+            if let Some(pq_config) = config.pq_transport.clone() {
+                let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
+                PerIpPendingTransport::new(
+                    socks5::Socks5OnlyTransport::new(proxy)
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(security)
+                        .multiplex(libp2p::yamux::Config::default())
+                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                    config.max_connections_per_ip,
+                )
+                .boxed()
+            } else {
+                let noise_proxy =
+                    libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
+                PerIpPendingTransport::new(
+                    socks5::Socks5OnlyTransport::new(proxy)
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(noise_proxy)
+                        .multiplex(libp2p::yamux::Config::default())
+                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                    config.max_connections_per_ip,
+                )
+                .boxed()
+            }
         } else {
-            let noise_proxy =
-                libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-            PerIpPendingTransport::new(
-                socks5::Socks5OnlyTransport::new(proxy)
+            // The standard builder applies libp2p's connection limits only after
+            // the transport emits an inbound connection. Wrap direct transports so
+            // one source IP cannot occupy the whole pre-authentication budget with
+            // stalled sockets before authentication. Default QUIC uses the pinned
+            // libp2p-tls stack with X25519MLKEM768, but its PeerId authentication
+            // remains classical; pinned PQ mode omits QUIC.
+            if let Some(pq_config) = config.pq_transport.clone() {
+                let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
+                PerIpPendingTransport::new(
+                    libp2p::tcp::tokio::Transport::new(Default::default())
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(security)
+                        .multiplex(libp2p::yamux::Config::default())
+                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+                    config.max_connections_per_ip,
+                )
+                .boxed()
+            } else {
+                let noise_direct =
+                    libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
+                let tcp_transport = libp2p::tcp::tokio::Transport::new(Default::default())
                     .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(noise_proxy)
+                    .authenticate(noise_direct)
                     .multiplex(libp2p::yamux::Config::default())
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                config.max_connections_per_ip,
-            )
-            .boxed()
-        }
-    } else {
-        // The standard builder applies libp2p's connection limits only after
-        // the transport emits an inbound connection. Wrap direct transports so
-        // one source IP cannot occupy the whole pre-authentication budget with
-        // stalled sockets before authentication. Default QUIC uses the pinned
-        // libp2p-tls stack with X25519MLKEM768, but its PeerId authentication
-        // remains classical; pinned PQ mode omits QUIC.
-        if let Some(pq_config) = config.pq_transport.clone() {
-            let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-            PerIpPendingTransport::new(
-                libp2p::tcp::tokio::Transport::new(Default::default())
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(security)
-                    .multiplex(libp2p::yamux::Config::default())
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                config.max_connections_per_ip,
-            )
-            .boxed()
-        } else {
-            let noise_direct =
-                libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-            let tcp_transport = libp2p::tcp::tokio::Transport::new(Default::default())
-                .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                .authenticate(noise_direct)
-                .multiplex(libp2p::yamux::Config::default())
-                .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
-            let quic_transport =
-                libp2p::quic::tokio::Transport::new(libp2p::quic::Config::new(keypair))
                     .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
-            PerIpPendingTransport::new(
-                libp2p::core::transport::OrTransport::new(tcp_transport, quic_transport).map(
-                    |connection, _| match connection {
-                        libp2p::futures::future::Either::Left(connection)
-                        | libp2p::futures::future::Either::Right(connection) => connection,
-                    },
-                ),
-                config.max_connections_per_ip,
-            )
-            .boxed()
-        }
-    };
+                let quic_transport =
+                    libp2p::quic::tokio::Transport::new(libp2p::quic::Config::new(keypair))
+                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
+                PerIpPendingTransport::new(
+                    libp2p::core::transport::OrTransport::new(tcp_transport, quic_transport).map(
+                        |connection, _| match connection {
+                            libp2p::futures::future::Either::Left(connection)
+                            | libp2p::futures::future::Either::Right(connection) => connection,
+                        },
+                    ),
+                    config.max_connections_per_ip,
+                )
+                .boxed()
+            }
+        };
 
     let make_behaviour = |key: &libp2p::identity::Keypair,
                           relay_client: Option<relay::client::Behaviour>| {
@@ -5250,16 +5452,28 @@ mod tests {
     ) {
         let (commands, command_rx) = tokio_mpsc::channel(16);
         let (events, events_rx) = tokio_mpsc::channel(4);
-        let (_message_events, message_rx) = tokio_mpsc::channel(4);
-        let (_setup_events, setup_rx) = tokio_mpsc::channel(4);
-        let (_file_events, file_rx) = tokio_mpsc::channel(4);
-        let (_control_events, control_rx) = tokio_mpsc::channel(4);
-        let (_discovery_events, discovery_rx) = tokio_mpsc::channel(4);
-        let (_relay_events, relay_rx) = tokio_mpsc::channel(4);
-        let (_nat_events, nat_rx) = tokio_mpsc::channel(4);
-        let (_identify_events, identify_rx) = tokio_mpsc::channel(4);
-        let (_tor_events, tor_event_rx) = tokio_mpsc::channel(4);
+        let (message_events_tx, message_rx) = tokio_mpsc::channel(4);
+        let (setup_events_tx, setup_rx) = tokio_mpsc::channel(4);
+        let (file_events_tx, file_rx) = tokio_mpsc::channel(4);
+        let (control_events_tx, control_rx) = tokio_mpsc::channel(4);
+        let (discovery_events_tx, discovery_rx) = tokio_mpsc::channel(4);
+        let (relay_events_tx, relay_rx) = tokio_mpsc::channel(4);
+        let (nat_events_tx, nat_rx) = tokio_mpsc::channel(4);
+        let (identify_events_tx, identify_rx) = tokio_mpsc::channel(4);
+        let (tor_events_tx, tor_event_rx) = tokio_mpsc::channel(4);
         let (_tor_status_tx, tor_status_rx) = watch::channel(TorStatus::default());
+        let worker_event_senders = WorkerEventSenders {
+            events: events.clone(),
+            message_events: message_events_tx.clone(),
+            setup_events: setup_events_tx.clone(),
+            file_events: file_events_tx.clone(),
+            control_events: control_events_tx.clone(),
+            discovery_events: discovery_events_tx.clone(),
+            relay_events: relay_events_tx.clone(),
+            nat_events: nat_events_tx.clone(),
+            identify_events: identify_events_tx.clone(),
+            tor_events: tor_events_tx.clone(),
+        };
         let network = Network {
             commands,
             events: events_rx,
@@ -5284,6 +5498,9 @@ mod tests {
             next_file_request_id: AtomicU64::new(1),
             next_control_request_id: AtomicU64::new(1),
             worker: None,
+            pairwise_commands: HashMap::new(),
+            pairwise_workers: Vec::new(),
+            worker_event_senders,
         };
         (network, events, command_rx)
     }
@@ -5646,5 +5863,56 @@ mod tests {
         let mut outbound: HashMap<RequestKey<MessageRequestId>, u64> = HashMap::new();
         outbound.insert((RequestOwner::Global, id), 9);
         assert_eq!(outbound.remove(&(RequestOwner::Global, id)), Some(9));
+    }
+
+    #[test]
+    fn pairwise_owner_commands_fail_closed_without_registered_worker() {
+        let (network, _events, _command_rx) = network_with_test_channels();
+        let peer = generated_peer_id();
+        let owner = RequestOwner::Pairwise {
+            relationship_id: PairwiseRelationshipId::from_bytes(&[7u8; 16])
+                .expect("relationship id"),
+            generation: 1,
+        };
+        let err = network
+            .send_message_with_owner(owner, peer, vec![1, 2, 3])
+            .expect_err("unregistered pairwise owner must fail closed");
+        assert!(matches!(err, NetworkError::Message(_)));
+    }
+
+    #[test]
+    fn pairwise_owner_commands_route_to_registered_worker() {
+        let (mut network, _events, mut global_rx) = network_with_test_channels();
+        let peer = generated_peer_id();
+        let owner = RequestOwner::Pairwise {
+            relationship_id: PairwiseRelationshipId::from_bytes(&[9u8; 16])
+                .expect("relationship id"),
+            generation: 1,
+        };
+        let (pairwise_tx, mut pairwise_rx) = tokio_mpsc::channel(8);
+        network.pairwise_commands.insert(owner, pairwise_tx);
+
+        let id = network
+            .send_message_with_owner(owner, peer, vec![4, 5, 6])
+            .expect("registered pairwise owner should route");
+        let command = pairwise_rx.try_recv().expect("pairwise command");
+        match command {
+            Command::SendMessage {
+                owner: got_owner,
+                id: got_id,
+                peer: got_peer,
+                bytes,
+            } => {
+                assert_eq!(got_owner, owner);
+                assert_eq!(got_id, id);
+                assert_eq!(got_peer, peer);
+                assert_eq!(bytes, vec![4, 5, 6]);
+            }
+            _ => panic!("unexpected command variant"),
+        }
+        assert!(
+            global_rx.try_recv().is_err(),
+            "global worker must not receive pairwise command"
+        );
     }
 }

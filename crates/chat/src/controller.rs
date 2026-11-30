@@ -29,8 +29,8 @@ use p2p_identity::{
 use p2p_messaging::{DeliveryState, EnvelopeV4, MessageKind, ReceiptStatus, random_id};
 use p2p_network::{
     ConnectionState, FileEvent, FileRequestId, FileResponseId, MessageEvent, MessageRequestId,
-    Network, NetworkConfig, NetworkPrivacyStatus, PqTransportConfig, SetupEvent, SetupResponseId,
-    TorEvent, TorStatus, hsid_from_onion_address,
+    Network, NetworkConfig, NetworkPrivacyStatus, PqTransportConfig, RequestOwner, SetupEvent,
+    SetupResponseId, TorEvent, TorStatus, hsid_from_onion_address, PairwiseTransportKeypair,
 };
 use p2p_security::{ScanRequest, ScanStatus, SecurityConfig};
 use p2p_storage::{ControlRecordOutcome, GLOBAL_PROVIDER_GROUP, Session};
@@ -1467,6 +1467,11 @@ pub struct MessengerController {
     /// Monotonic throttle for due-key checks. Not persisted: key age itself is
     /// persisted in each encrypted conversation record.
     next_refresh_check: Option<Instant>,
+    /// Phase 2 groundwork: explicit opt-in. When false, all sends use Global.
+    pairwise_routing_enabled: bool,
+    /// Logical peer -> (request owner, pairwise transport peer). Only populated
+    /// for activated pairwise routes with a registered worker.
+    pairwise_route_owners: HashMap<PeerId, (RequestOwner, PeerId)>,
     last_error: Option<String>,
 }
 
@@ -2164,6 +2169,8 @@ impl MessengerController {
             trust_policy: ContactTrustPolicy::default(),
             key_refresh_policy: KeyRefreshPolicy::default(),
             next_refresh_check: None,
+            pairwise_routing_enabled: false,
+            pairwise_route_owners: HashMap::new(),
             last_error: None,
         })
     }
@@ -2491,6 +2498,108 @@ impl MessengerController {
         Ok(self
             .pairwise_storage()?
             .pairwise_routes(unix_time_seconds())?)
+    }
+
+    /// Explicit Phase 2 opt-in. Default false. Enabling does not itself create
+    /// workers or change routes; it only allows `resolve_pairwise_send` to use
+    /// activated pairwise workers.
+    pub fn set_pairwise_routing_enabled(&mut self, enabled: bool) {
+        self.pairwise_routing_enabled = enabled;
+        if !enabled {
+            self.pairwise_route_owners.clear();
+        }
+    }
+
+    pub fn pairwise_routing_enabled(&self) -> bool {
+        self.pairwise_routing_enabled
+    }
+
+    /// Controller-driven pairwise lifecycle: activate a stored pairwise route by
+    /// registering a pairwise worker and caching its owner mapping. Fail-closed:
+    /// requires opt-in, storage, active credential, active signed unexpired route,
+    /// and no duplicate owner registration. The caller supplies a safe
+    /// `NetworkConfig` for the worker (Tor/transport isolation, PQ pins, ports).
+    /// No pairwise-derived Arti HSID is generated here.
+    pub fn activate_pairwise_route(
+        &mut self,
+        relationship_id: &PairwiseRelationshipId,
+        worker_config: NetworkConfig,
+    ) -> Result<PairwiseRouteRecord, ChatError> {
+        if !self.pairwise_routing_enabled {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise routing is not enabled".to_owned(),
+            ));
+        }
+        let now = unix_time_seconds();
+        let storage = self.pairwise_storage()?;
+        let credential = storage
+            .pairwise_identity(relationship_id)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+            })?;
+        credential
+            .validate_active_at(now)
+            .map_err(|error| ChatError::PairwiseIdentity(error.to_string()))?;
+        let route = storage
+            .pairwise_route(relationship_id, now)?
+            .ok_or_else(|| ChatError::PairwiseIdentity("unknown pairwise route".to_owned()))?;
+        if route.state() != p2p_identity::PairwiseRouteState::Active {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise route is not active".to_owned(),
+            ));
+        }
+        if route.pairwise_peer() != credential.pairwise_peer() {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise route does not match the active credential".to_owned(),
+            ));
+        }
+
+        let owner = RequestOwner::Pairwise {
+            relationship_id: *relationship_id,
+            generation: credential.generation(),
+        };
+        let transport = PairwiseTransportKeypair::from_record_at(&credential, now)
+            .map_err(ChatError::Network)?;
+        let worker_identity = credential.identity().clone();
+        self.network
+            .register_pairwise_worker(
+                owner,
+                transport.keypair().clone(),
+                worker_identity,
+                worker_config,
+            )
+            .map_err(ChatError::Network)?;
+        self.pairwise_route_owners
+            .insert(route.peer(), (owner, route.pairwise_peer()));
+        Ok(route)
+    }
+
+    /// Remove a cached pairwise owner mapping. This does not stop the worker
+    /// (workers stop on Network drop); it only disables route selection.
+    pub fn deactivate_pairwise_route(&mut self, logical_peer: &PeerId) {
+        self.pairwise_route_owners.remove(logical_peer);
+    }
+
+    fn resolve_pairwise_send(&self, logical_peer: &PeerId) -> (RequestOwner, PeerId) {
+        if !self.pairwise_routing_enabled {
+            return (RequestOwner::Global, *logical_peer);
+        }
+        self.pairwise_route_owners
+            .get(logical_peer)
+            .copied()
+            .unwrap_or((RequestOwner::Global, *logical_peer))
+    }
+
+    fn logical_peer_for_transport(&self, transport: SwarmPeerId) -> Result<PeerId, ChatError> {
+        if let Some(storage) = self.storage.as_ref() {
+            if let Some(record) = storage.select_active_pairwise_identity_by_transport(
+                &transport,
+                unix_time_seconds(),
+            )? {
+                return Ok(record.peer());
+            }
+        }
+        identity_peer(transport)
     }
 
     /// Strict active route lookup from an authenticated pairwise transport
@@ -3017,13 +3126,13 @@ impl MessengerController {
                 ConnectionState::Connected { peers } => {
                     let observed: BTreeSet<PeerId> = peers
                         .into_iter()
-                        .filter_map(|peer| identity_peer(peer).ok())
+                        .filter_map(|peer| self.logical_peer_for_transport(peer).ok())
                         .collect();
                     self.connected_peers = observed.clone();
                     actions.extend(observed.into_iter().map(ConnectionAction::Connected));
                 }
                 ConnectionState::Disconnected { peer } => {
-                    if let Ok(peer) = identity_peer(peer) {
+                    if let Ok(peer) = self.logical_peer_for_transport(peer) {
                         self.connected_peers.remove(&peer);
                         actions.push(ConnectionAction::Disconnected(peer));
                     }
@@ -3031,7 +3140,7 @@ impl MessengerController {
                 ConnectionState::Failed {
                     peer: Some(peer), ..
                 } => {
-                    if let Ok(peer) = identity_peer(peer) {
+                    if let Ok(peer) = self.logical_peer_for_transport(peer) {
                         actions.push(ConnectionAction::DialFailed(peer));
                     }
                 }
@@ -4090,9 +4199,10 @@ impl MessengerController {
             return Err(ChatError::ConversationNotReady);
         }
 
+        let (owner, transport_peer) = self.resolve_pairwise_send(&item.peer);
         let request_id = self
             .network
-            .send_message(swarm_peer(&item.peer)?, item.envelope_bytes.clone())?;
+            .send_message_with_owner(owner, transport_peer, item.envelope_bytes.clone())?;
         let channel_route = (item.channel_id != DEFAULT_CHANNEL_ID).then_some(item.channel_id);
         let transition = match self.message_group_delivery_state(
             item.conversation_id,
@@ -4698,9 +4808,10 @@ impl MessengerController {
         let kind = OutgoingSetupKind::from_message(&message)?;
         let scope = message.channel_scope();
         let frame = SetupEnvelope::new(&self.identity, message)?;
+        let (owner, transport_peer) = self.resolve_pairwise_send(peer);
         let request_id = self
             .network
-            .send_setup(swarm_peer(peer)?, frame.to_bytes()?)?;
+            .send_setup_with_owner(owner, transport_peer, frame.to_bytes()?)?;
         self.outstanding_setup.insert(
             request_id,
             OutgoingSetup {
@@ -4725,10 +4836,11 @@ impl MessengerController {
     }
 
     fn decode_setup(
+        &self,
         swarm_peer: SwarmPeerId,
         bytes: &[u8],
     ) -> Result<(PeerId, SetupEnvelope), ChatError> {
-        let peer = identity_peer(swarm_peer)?;
+        let peer = self.logical_peer_for_transport(swarm_peer)?;
         let frame = SetupEnvelope::from_bytes(bytes)?;
         frame.require_pq()?;
         frame.verify(&peer)?;
@@ -5027,7 +5139,7 @@ impl MessengerController {
                 peer,
                 bytes,
             } => {
-                let (peer, frame) = Self::decode_setup(peer, &bytes)?;
+                let (peer, frame) = self.decode_setup(peer, &bytes)?;
                 // A non-repeatable group request that was already applied has a
                 // durable ack. Answer the exact retry without re-applying the
                 // epoch transition or asking the control log to record it again.
@@ -5057,7 +5169,7 @@ impl MessengerController {
             } => {
                 // Decode and verify before removing correlation state, so a
                 // malformed or replayed response cannot clear a live request.
-                let (peer, frame) = Self::decode_setup(peer, &bytes)?;
+                let (peer, frame) = self.decode_setup(peer, &bytes)?;
                 if !self.durable_control_allows(peer, &bytes, false)? {
                     return Ok(());
                 }
@@ -6739,7 +6851,10 @@ impl MessengerController {
             }
         };
         if let Some((bytes, kind)) = step {
-            let request_id = self.network.send_file(swarm_peer(&peer)?, bytes)?;
+            let (owner, transport_peer) = self.resolve_pairwise_send(&peer);
+            let request_id = self
+                .network
+                .send_file_with_owner(owner, transport_peer, bytes)?;
             self.file_requests.insert(request_id, kind);
         }
         Ok(())
@@ -7023,9 +7138,10 @@ impl MessengerController {
         let mut sent_error = None;
         for recipient in &recipients {
             if self.is_connected(recipient) {
+                let (owner, transport_peer) = self.resolve_pairwise_send(recipient);
                 match self
                     .network
-                    .send_message(swarm_peer(recipient)?, envelope_bytes.clone())
+                    .send_message_with_owner(owner, transport_peer, envelope_bytes.clone())
                 {
                     Ok(request_id) => {
                         self.outstanding_messages.insert(request_id, message_id);
@@ -7086,11 +7202,16 @@ impl MessengerController {
         swarm_peer: SwarmPeerId,
         bytes: &[u8],
     ) -> Result<(), ChatError> {
-        let peer = identity_peer(swarm_peer)?;
+        let peer = self.logical_peer_for_transport(swarm_peer)?;
+        let owner = self
+            .pairwise_route_owners
+            .get(&peer)
+            .map(|(owner, _)| *owner)
+            .unwrap_or(RequestOwner::Global);
         let receipt_bytes = self.receive_message(peer, bytes)?;
         if let Some(receipt_bytes) = receipt_bytes {
             self.network
-                .respond_to_message(response_id, receipt_bytes)?;
+                .respond_to_message_with_owner(owner, response_id, receipt_bytes)?;
         }
         Ok(())
     }
@@ -7336,7 +7457,7 @@ impl MessengerController {
         let Some(local_message_id) = self.outstanding_messages.remove(&request_id) else {
             return Ok(());
         };
-        let peer = identity_peer(swarm_peer)?;
+        let peer = self.logical_peer_for_transport(swarm_peer)?;
         // A response is only meaningful from a recipient we actually sent this
         // message to. Check before MLS decryption so an unexpected group member
         // cannot change local delivery state with a valid group receipt.

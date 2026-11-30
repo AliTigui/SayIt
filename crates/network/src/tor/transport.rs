@@ -5,6 +5,7 @@
 //! fed into the existing Noise/PQ, Yamux, and mandatory PQ-admission stack, so
 //! Tor changes the byte transport without changing application authentication.
 
+use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use tor_config::BoolOrAuto;
 use tor_rtcompat::PreferredRuntime;
 
 use super::address::parse_onion_peer_multiaddr;
+use super::runtime::TaggedOnionStream;
 use crate::{NetworkConfig, PerIpPendingTransport, PqNoiseConfig};
 
 type Client = TorClient<PreferredRuntime>;
@@ -69,22 +71,52 @@ fn onion_prefs() -> StreamPrefs {
     prefs
 }
 
-struct OnionTransport {
-    client: Arc<Client>,
-    inbound: Option<mpsc::Receiver<DataStream>>,
-    listener: Option<(ListenerId, Multiaddr)>,
+struct ListenerState {
+    addr: Multiaddr,
+    service_nickname: String,
     new_address_pending: bool,
 }
 
+struct OnionTransport {
+    client: Arc<Client>,
+    inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
+    service_addresses: HashMap<String, String>,
+    listeners: HashMap<ListenerId, ListenerState>,
+}
+
 impl OnionTransport {
-    fn new(client: Arc<Client>, inbound: Option<mpsc::Receiver<DataStream>>) -> Self {
+    fn new(
+        client: Arc<Client>,
+        inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
+        service_addresses: HashMap<String, String>,
+    ) -> Self {
         Self {
             client,
             inbound,
-            listener: None,
-            new_address_pending: false,
+            service_addresses,
+            listeners: HashMap::new(),
         }
     }
+
+    fn service_nickname_for_addr(&self, addr: &Multiaddr) -> Option<String> {
+        let target = parse_onion_peer_multiaddr(addr).ok()?;
+        service_nickname_for_onion(&self.service_addresses, &target.onion)
+    }
+}
+
+fn service_nickname_for_onion(
+    service_addresses: &HashMap<String, String>,
+    onion: &str,
+) -> Option<String> {
+    let mut matches = service_addresses
+        .iter()
+        .filter(|(_, service_onion)| service_onion.as_str() == onion)
+        .map(|(nickname, _)| nickname.clone());
+    let nickname = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(nickname)
 }
 
 impl Transport for OnionTransport {
@@ -98,25 +130,33 @@ impl Transport for OnionTransport {
         id: ListenerId,
         addr: Multiaddr,
     ) -> Result<(), TransportError<Self::Error>> {
-        if parse_onion_peer_multiaddr(&addr).is_err() || self.listener.is_some() {
+        if parse_onion_peer_multiaddr(&addr).is_err() {
             return Err(TransportError::MultiaddrNotSupported(addr));
         }
-        self.listener = Some((id, addr));
-        self.new_address_pending = true;
+        let Some(service_nickname) = self.service_nickname_for_addr(&addr) else {
+            return Err(TransportError::MultiaddrNotSupported(addr));
+        };
+        if self.listeners.contains_key(&id)
+            || self
+                .listeners
+                .values()
+                .any(|listener| listener.service_nickname == service_nickname)
+        {
+            return Err(TransportError::MultiaddrNotSupported(addr));
+        }
+        self.listeners.insert(
+            id,
+            ListenerState {
+                addr,
+                service_nickname,
+                new_address_pending: true,
+            },
+        );
         Ok(())
     }
 
     fn remove_listener(&mut self, id: ListenerId) -> bool {
-        if self
-            .listener
-            .as_ref()
-            .is_some_and(|(current, _)| *current == id)
-        {
-            self.listener = None;
-            true
-        } else {
-            false
-        }
+        self.listeners.remove(&id).is_some()
     }
 
     fn dial(
@@ -145,33 +185,53 @@ impl Transport for OnionTransport {
         cx: &mut Context<'_>,
     ) -> Poll<TransportEvent<Self::ListenerUpgrade, Self::Error>> {
         let this = self.get_mut();
-        if this.new_address_pending
-            && let Some((listener_id, listen_addr)) = this.listener.clone()
-        {
-            this.new_address_pending = false;
-            return Poll::Ready(TransportEvent::NewAddress {
-                listener_id,
-                listen_addr,
-            });
+        for (listener_id, listener) in &mut this.listeners {
+            if listener.new_address_pending {
+                listener.new_address_pending = false;
+                return Poll::Ready(TransportEvent::NewAddress {
+                    listener_id: *listener_id,
+                    listen_addr: listener.addr.clone(),
+                });
+            }
         }
-        let Some((listener_id, listen_addr)) = this.listener.clone() else {
+        if this.listeners.is_empty() {
             return Poll::Pending;
-        };
+        }
         let Some(inbound) = this.inbound.as_mut() else {
             return Poll::Pending;
         };
-        match Pin::new(inbound).poll_next(cx) {
-            Poll::Ready(Some(stream)) => Poll::Ready(TransportEvent::Incoming {
-                listener_id,
-                upgrade: async move { Ok(OnionStream(stream)) }.boxed(),
-                local_addr: listen_addr.clone(),
-                send_back_addr: listen_addr,
-            }),
-            Poll::Ready(None) => Poll::Ready(TransportEvent::ListenerClosed {
-                listener_id,
-                reason: Ok(()),
-            }),
-            Poll::Pending => Poll::Pending,
+        loop {
+            match Pin::new(&mut *inbound).poll_next(cx) {
+                Poll::Ready(Some(tagged)) => {
+                    let Some((listener_id, listener)) = this
+                        .listeners
+                        .iter()
+                        .find(|(_, listener)| listener.service_nickname == tagged.service_nickname)
+                        .map(|(id, listener)| (*id, listener))
+                    else {
+                        // Unknown service tag - fail closed by dropping the stream.
+                        continue;
+                    };
+                    let listen_addr = listener.addr.clone();
+                    return Poll::Ready(TransportEvent::Incoming {
+                        listener_id,
+                        upgrade: async move { Ok(OnionStream(tagged.stream)) }.boxed(),
+                        local_addr: listen_addr.clone(),
+                        send_back_addr: listen_addr,
+                    });
+                }
+                Poll::Ready(None) => {
+                    if let Some((&listener_id, _)) = this.listeners.iter().next() {
+                        this.listeners.remove(&listener_id);
+                        return Poll::Ready(TransportEvent::ListenerClosed {
+                            listener_id,
+                            reason: Ok(()),
+                        });
+                    }
+                    return Poll::Pending;
+                }
+                Poll::Pending => return Poll::Pending,
+            }
         }
     }
 }
@@ -180,12 +240,13 @@ impl Transport for OnionTransport {
 /// this mode, and no fallback is registered.
 pub(crate) fn build_tor_transport(
     client: Arc<Client>,
-    inbound: Option<mpsc::Receiver<DataStream>>,
+    inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
+    service_addresses: HashMap<String, String>,
     keypair: &Keypair,
     identity: &Identity,
     config: &NetworkConfig,
 ) -> Result<Boxed<(PeerId, StreamMuxerBox)>, String> {
-    let onion = OnionTransport::new(client, inbound);
+    let onion = OnionTransport::new(client, inbound, service_addresses);
     let base = if let Some(pq_config) = config.pq_transport.clone() {
         let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
         onion
@@ -204,4 +265,42 @@ pub(crate) fn build_tor_transport(
             .boxed()
     };
     Ok(PerIpPendingTransport::new(base, config.max_connections_per_ip).boxed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn onion_a() -> String {
+        "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion".to_owned()
+    }
+
+    fn onion_b() -> String {
+        "77btvh6pvcbq3vk3r36wavjifjlmnxzu5cre5rwbj6zsjx7aoj7ytbad.onion".to_owned()
+    }
+
+    #[test]
+    fn service_nickname_lookup_is_exact_and_fail_closed() {
+        let mut services = HashMap::new();
+        services.insert("primary".to_owned(), onion_a());
+        services.insert("peer-1".to_owned(), onion_b());
+
+        assert_eq!(
+            service_nickname_for_onion(&services, &onion_a()),
+            Some("primary".to_owned())
+        );
+        assert_eq!(
+            service_nickname_for_onion(&services, &onion_b()),
+            Some("peer-1".to_owned())
+        );
+        assert_eq!(
+            service_nickname_for_onion(&services, "not-a-known-onion.onion"),
+            None
+        );
+
+        let mut ambiguous = HashMap::new();
+        ambiguous.insert("a".to_owned(), onion_a());
+        ambiguous.insert("b".to_owned(), onion_a());
+        assert_eq!(service_nickname_for_onion(&ambiguous, &onion_a()), None);
+    }
 }

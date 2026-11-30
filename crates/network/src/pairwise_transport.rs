@@ -7,11 +7,6 @@
 //! implementation and does not establish per-contact routing, unlinkability,
 //! or traffic-analysis resistance.
 
-// This module is intentionally unreferenced until the separately audited
-// per-relationship swarm refactor. Keep the groundwork visible without
-// pretending that a transport path consumes it yet.
-#![allow(dead_code)]
-
 use std::fmt;
 
 use libp2p::PeerId;
@@ -24,7 +19,7 @@ use crate::NetworkError;
 /// The private key is kept only inside libp2p's `Keypair`; this wrapper's
 /// [`fmt::Debug`] never prints it.
 #[derive(Clone)]
-pub(crate) struct PairwiseTransportKeypair {
+pub struct PairwiseTransportKeypair {
     keypair: libp2p::identity::Keypair,
     peer: PeerId,
 }
@@ -36,10 +31,7 @@ impl PairwiseTransportKeypair {
     /// The caller supplies the validation time explicitly so expiry and
     /// future-dated records are tested deterministically. Nothing here renews a
     /// credential or promotes trust.
-    pub(crate) fn from_record_at(
-        record: &PairwiseIdentityRecord,
-        now: u64,
-    ) -> Result<Self, NetworkError> {
+    pub fn from_record_at(record: &PairwiseIdentityRecord, now: u64) -> Result<Self, NetworkError> {
         record.validate_active_at(now).map_err(map_identity_error)?;
 
         let expected = record.pairwise_peer();
@@ -62,12 +54,12 @@ impl PairwiseTransportKeypair {
 
     /// The imported libp2p keypair. Construction of any swarm remains the
     /// caller's explicit, separately audited decision.
-    pub(crate) fn keypair(&self) -> &libp2p::identity::Keypair {
+    pub fn keypair(&self) -> &libp2p::identity::Keypair {
         &self.keypair
     }
 
     /// The authenticated `PeerId` derived from the pairwise transport key.
-    pub(crate) fn peer_id(&self) -> PeerId {
+    pub fn peer_id(&self) -> PeerId {
         self.peer
     }
 }

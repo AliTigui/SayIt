@@ -1648,6 +1648,7 @@ mod tests {
             onion_published: true,
             onion_address: Some("example.onion".to_owned()),
             local_hsid: None,
+            services: Vec::new(),
         });
         let rows = security_rows(&VaultState::Unlocked(unlocked_info()), Some(&network), None);
         assert_eq!(rows.len(), 34);

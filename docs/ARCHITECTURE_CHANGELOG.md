@@ -204,3 +204,50 @@ Phase 2 implementation.
   unlinkability, anonymity, traffic-analysis resistance, remote mailbox,
   mixnet, cover traffic, node governance, or comparative Session score is
   claimed.
+
+### 2026-11-30 follow-up — TorRuntime per-service groundwork (step 5 start)
+
+- `crates/network/src/tor/runtime.rs`: `TorRuntime` now stores per-service
+  handles in an internal map keyed by service nickname and keeps a primary
+  service for existing single-service APIs. Inbound onion streams are wrapped as
+  `TaggedOnionStream { service_nickname, stream }`. Shared status now carries a
+  per-service snapshot vector while mirroring the primary service into legacy
+  `TorStatus` fields. `ManagedTorConfig` now has additive
+  `additional_services: Vec<ManagedOnionServiceConfig>` and
+  `allow_additional_services_groundwork: bool` (default false). Config validation
+  strictly checks nickname/port/pin shape, uniqueness, and bounded count; it
+  fails closed when additional services are present unless the explicit opt-in is
+  set. When opt-in is set, runtime startup launches each configured Arti
+  nickname-scoped service, publishes per-service status snapshots, and tags/demuxes
+  inbound streams by service nickname. This is groundwork only: no pairwise-derived
+  onion keys, no per-contact transport selection, no pairwise routing, no
+  unlinkability claim, and Phase 2 remains **not implemented**.
+- `crates/network/src/tor/transport.rs`: the onion transport accepts tagged
+  inbound streams and demuxes them to the listener bound for that service
+  nickname; unknown or ambiguous service mappings fail closed. A pure lookup
+  helper is covered by a focused unit test.
+- Behavior preserved: default single managed service, same fail-closed validation,
+  same bootstrap/onion status semantics, same `local_onion_address`/`local_hsid`
+  accessors, and same default single-listener transport behavior. Multi-service
+  activation is explicit opt-in groundwork only; no pairwise-derived key is
+  consumed by Arti; Phase 2 remains **not implemented**.
+
+### 2026-11-30 follow-up — Network Phase 2 owner-routing scaffolding
+
+- `crates/network/src/lib.rs`: `RequestOwner` is now public. Network send/respond
+  APIs gained `*_with_owner` variants (existing APIs delegate to `Global`).
+  `Network` can register additional pairwise workers via
+  `register_pairwise_worker(owner, keypair, identity, config)`; commands route to
+  the owner’s registered sender, and unknown pairwise owners fail closed.
+  `disconnect_all`/`Drop` fan out to pairwise workers. Worker event senders are
+  retained for merging pairwise worker events into the existing channels.
+- `crates/network/src/pairwise_transport.rs`: `PairwiseTransportKeypair` is
+  public for explicit, audited use by callers constructing pairwise workers.
+- Tests: unregistered pairwise owner fails closed; registered pairwise owner
+  routes to its worker and does not leak to global.
+- **Not implemented / no claim**: no controller-driven pairwise lifecycle, no
+  per-relationship Tor service selection bound to a pairwise route, no
+  pairwise-derived Arti HSID, no relationship-qualified swarm lifecycle policy,
+  no descriptor publication/reachability proof, no cross-correlation evidence,
+  no unlinkability/anonymity/traffic-analysis resistance. Phase 2 remains
+  **not implemented**.

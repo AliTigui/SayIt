@@ -5,7 +5,7 @@
 //! and onion-service readiness come only from Arti status APIs. Shutdown drops
 //! the client/service handles without experimental APIs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -30,7 +30,7 @@ use tor_rtcompat::PreferredRuntime;
 
 use crate::{NetworkError, tor::address::hsid_from_onion_address};
 
-use super::{TorEvent, TorStatus};
+use super::{TorEvent, TorServiceStatus, TorStatus};
 
 /// Onion-service identity lifecycle policy.
 ///
@@ -95,6 +95,21 @@ pub enum TorBridgeMode {
     },
 }
 
+/// Configuration for one managed Arti onion service. Additional entries are
+/// validated as groundwork but runtime startup currently rejects them as
+/// not-yet-implemented Phase 2 behavior.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedOnionServiceConfig {
+    /// Short Arti service nickname used as the persistent keystore directory.
+    pub nickname: String,
+    /// Virtual onion-service port used by the libp2p listener.
+    pub service_port: u16,
+    /// Whether this service definition is enabled.
+    pub enabled: bool,
+    /// Optional continuity pin for the local onion identity.
+    pub expected_onion_address: Option<String>,
+}
+
 /// Configuration for the embedded Arti client and local onion service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedTorConfig {
@@ -117,6 +132,14 @@ pub struct ManagedTorConfig {
     pub expected_onion_address: Option<String>,
     /// Optional explicit bridge/PT policy. Default: no bridges.
     pub bridge_mode: TorBridgeMode,
+    /// Additional managed onion service definitions. Groundwork only: by default
+    /// startup fails closed unless this is empty. Setting
+    /// `allow_additional_services_groundwork` enables launching these Arti
+    /// nickname-scoped services, but it does NOT implement pairwise routing,
+    /// per-contact transport selection, unlinkability, or Phase 2.
+    pub additional_services: Vec<ManagedOnionServiceConfig>,
+    /// Explicit opt-in for multi-service Arti groundwork. Default false.
+    pub allow_additional_services_groundwork: bool,
 }
 
 impl Default for ManagedTorConfig {
@@ -129,6 +152,8 @@ impl Default for ManagedTorConfig {
             identity_lifecycle: OnionIdentityLifecycle::Persistent,
             expected_onion_address: None,
             bridge_mode: TorBridgeMode::Disabled,
+            additional_services: Vec::new(),
+            allow_additional_services_groundwork: false,
         }
     }
 }
@@ -136,20 +161,7 @@ impl Default for ManagedTorConfig {
 impl ManagedTorConfig {
     /// Validate static configuration before creating any state directory.
     pub(crate) fn validate(&self) -> Result<(), NetworkError> {
-        if self.service_nickname.is_empty() || self.service_nickname.len() > 32 {
-            return Err(NetworkError::InvalidConfig(
-                "Arti onion service nickname must be 1..=32 characters".to_owned(),
-            ));
-        }
-        if !self
-            .service_nickname
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        {
-            return Err(NetworkError::InvalidConfig(
-                "Arti onion service nickname must use lowercase letters, digits or '-'".to_owned(),
-            ));
-        }
+        validate_service_nickname(&self.service_nickname)?;
         if self.service_port == 0 {
             return Err(NetworkError::InvalidConfig(
                 "Arti onion service port must be non-zero".to_owned(),
@@ -160,21 +172,70 @@ impl ManagedTorConfig {
                 "managed Tor requires the onion service; a disabled service is not an implemented outbound-only mode".to_owned(),
             ));
         }
-        if let Some(expected) = &self.expected_onion_address {
-            HsId::from_str(expected.trim()).map_err(|error| {
-                NetworkError::InvalidConfig(format!(
-                    "invalid expected onion continuity pin: {error}"
-                ))
-            })?;
-        }
+        validate_onion_continuity_pin(self.expected_onion_address.as_deref())?;
         if !self.identity_lifecycle.is_supported() {
             return Err(NetworkError::InvalidConfig(format!(
                 "onion identity lifecycle '{}' is not implemented",
                 self.identity_lifecycle.description()
             )));
         }
+        self.validate_additional_services()?;
         validate_bridge_mode(&self.bridge_mode)?;
         self.data_dir()?;
+        Ok(())
+    }
+
+    fn validate_additional_services(&self) -> Result<(), NetworkError> {
+        const MAX_ADDITIONAL_SERVICES: usize = 8;
+        if self.additional_services.len() > MAX_ADDITIONAL_SERVICES {
+            return Err(NetworkError::InvalidConfig(format!(
+                "managed Tor supports at most {MAX_ADDITIONAL_SERVICES} additional service definitions"
+            )));
+        }
+
+        let mut nicknames = BTreeSet::new();
+        nicknames.insert(self.service_nickname.clone());
+        let mut ports = BTreeSet::new();
+        ports.insert(self.service_port);
+        let mut pins = BTreeSet::new();
+        if let Some(pin) = &self.expected_onion_address {
+            pins.insert(canonical_onion_pin(pin)?);
+        }
+
+        for service in &self.additional_services {
+            validate_service_nickname(&service.nickname)?;
+            if !nicknames.insert(service.nickname.clone()) {
+                return Err(NetworkError::InvalidConfig(format!(
+                    "duplicate managed Tor service nickname '{}'",
+                    service.nickname
+                )));
+            }
+            if service.service_port == 0 {
+                return Err(NetworkError::InvalidConfig(
+                    "Arti onion service port must be non-zero".to_owned(),
+                ));
+            }
+            if !ports.insert(service.service_port) {
+                return Err(NetworkError::InvalidConfig(format!(
+                    "duplicate managed Tor service port {}",
+                    service.service_port
+                )));
+            }
+            if let Some(pin) = &service.expected_onion_address {
+                let canonical = canonical_onion_pin(pin)?;
+                if !pins.insert(canonical) {
+                    return Err(NetworkError::InvalidConfig(
+                        "duplicate managed Tor onion continuity pin".to_owned(),
+                    ));
+                }
+            }
+        }
+
+        if !self.additional_services.is_empty() && !self.allow_additional_services_groundwork {
+            return Err(NetworkError::InvalidConfig(
+                "multiple managed onion services require allow_additional_services_groundwork=true; pairwise routing is not implemented".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -200,21 +261,43 @@ impl ManagedTorConfig {
 
 type Client = TorClient<PreferredRuntime>;
 
+/// One inbound onion stream tagged with the Arti service nickname that accepted
+/// it. The tag is internal groundwork for Phase 2 per-contact services; the
+/// current single-service transport ignores it.
+#[derive(Debug)]
+pub(crate) struct TaggedOnionStream {
+    #[allow(dead_code)] // Phase 2 groundwork: demux key for per-service listeners.
+    pub(crate) service_nickname: String,
+    pub(crate) stream: DataStream,
+}
+
 /// Handles moved into the libp2p onion transport.
 pub(crate) struct TorTransportParts {
     pub(crate) client: Arc<Client>,
-    pub(crate) inbound: Option<mpsc::Receiver<DataStream>>,
+    pub(crate) inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
+    /// Service nickname -> local onion address. Used to demux tagged inbound
+    /// streams to the listener bound for that service.
+    pub(crate) service_addresses: HashMap<String, String>,
+}
+
+#[derive(Clone)]
+struct ManagedOnionService {
+    #[allow(dead_code)] // Phase 2 groundwork: per-service status/lookup key.
+    nickname: String,
+    #[allow(dead_code)] // Keepalive: dropping the service stops publication.
+    service: Arc<RunningOnionService>,
+    onion_address: String,
+    hsid: [u8; 32],
 }
 
 /// Live Arti handles plus background status/stream tasks. Dropping this value
 /// is the supported non-experimental shutdown path in Arti 0.48.
 pub(crate) struct TorRuntime {
     client: Option<Arc<Client>>,
-    service: Option<Arc<RunningOnionService>>,
-    inbound: Option<mpsc::Receiver<DataStream>>,
+    services: HashMap<String, ManagedOnionService>,
+    primary_service_nickname: Option<String>,
+    inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
     tasks: Vec<JoinHandle<()>>,
-    local_onion_address: Option<String>,
-    local_hsid: Option<[u8; 32]>,
 }
 
 impl Drop for TorRuntime {
@@ -226,7 +309,8 @@ impl Drop for TorRuntime {
         // releases state-directory locks. Existing streams close with the
         // runtime.
         self.inbound.take();
-        self.service.take();
+        self.services.clear();
+        self.primary_service_nickname.take();
         self.client.take();
     }
 }
@@ -276,92 +360,143 @@ impl TorRuntime {
             }
         });
 
-        let service_cfg = build_service_config(config)?;
-        let launched = client
-            .launch_onion_service(service_cfg)
-            .map_err(|error| error.to_string())?;
-        let (service_tasks, service, inbound, local_onion_address, local_hsid) =
-            if let Some((service, rend_requests)) = launched {
-                let onion_address = service
-                    .onion_address()
-                    .map(|hsid| hsid.display_unredacted().to_string())
-                    .ok_or_else(|| "Arti onion service did not report an identity".to_owned())?;
-                let hsid =
-                    hsid_from_onion_address(&onion_address).map_err(|error| error.to_string())?;
-                verify_onion_identity_pin(
-                    config.expected_onion_address.as_deref(),
-                    &onion_address,
-                )?;
-                status_tx.send_modify(|status| {
+        let primary_service = ManagedOnionServiceConfig {
+            nickname: config.service_nickname.clone(),
+            service_port: config.service_port,
+            enabled: config.onion_service_enabled,
+            expected_onion_address: config.expected_onion_address.clone(),
+        };
+        let mut configured_services = Vec::with_capacity(1 + config.additional_services.len());
+        configured_services.push(primary_service.clone());
+        configured_services.extend(config.additional_services.clone());
+        if configured_services.len() > 1 && !config.allow_additional_services_groundwork {
+            return Err(
+                "multiple managed onion services require allow_additional_services_groundwork=true"
+                    .to_owned(),
+            );
+        }
+
+        let mut service_tasks = Vec::new();
+        let mut services = HashMap::new();
+        let mut inbound = None;
+        let primary_service_nickname = Some(primary_service.nickname.clone());
+        let mut inbound_tx: Option<mpsc::Sender<TaggedOnionStream>> = None;
+
+        for service_config in &configured_services {
+            let service_cfg =
+                build_service_config(&service_config.nickname, service_config.enabled)?;
+            let service_nickname = service_config.nickname.clone();
+            let launched = client
+                .launch_onion_service(service_cfg)
+                .map_err(|error| error.to_string())?;
+            let Some((service, rend_requests)) = launched else {
+                continue;
+            };
+
+            let onion_address = service
+                .onion_address()
+                .map(|hsid| hsid.display_unredacted().to_string())
+                .ok_or_else(|| "Arti onion service did not report an identity".to_owned())?;
+            let hsid =
+                hsid_from_onion_address(&onion_address).map_err(|error| error.to_string())?;
+            verify_onion_identity_pin(
+                service_config.expected_onion_address.as_deref(),
+                &onion_address,
+            )?;
+
+            let is_primary = service_nickname == primary_service.nickname;
+            status_tx.send_modify(|status| {
+                if is_primary {
                     status.onion_address = Some(onion_address.clone());
                     status.local_hsid = Some(hsid);
+                }
+                upsert_service_status(status, &service_nickname, |service| {
+                    service.onion_address = Some(onion_address.clone());
+                    service.local_hsid = Some(hsid);
                 });
-                let (inbound_tx, inbound_rx) = mpsc::channel(16);
-                let status_client = Arc::clone(&service);
-                let status_tx = status_tx.clone();
-                let mut status_events = status_client.status_events();
-                let status_task = tokio::spawn(async move {
-                    let initial = onion_status(&status_client.status());
-                    status_tx.send_if_modified(|current| {
-                        if current.onion_state == initial.status.onion_state
-                            && current.onion_published == initial.status.onion_published
-                        {
-                            return false;
-                        }
-                        current.onion_state = initial.status.onion_state;
-                        current.onion_published = initial.status.onion_published;
-                        true
-                    });
-                    while let Some(status) = status_events.next().await {
-                        let update = from_onion_status(&status);
-                        status_tx.send_if_modified(|current| {
-                            if current.onion_state == update.status.onion_state
-                                && current.onion_published == update.status.onion_published
-                            {
-                                return false;
-                            }
-                            current.onion_state = update.status.onion_state;
-                            current.onion_published = update.status.onion_published;
-                            true
-                        });
-                        if event_tx.send(update.event).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-                let stream_task = tokio::spawn(async move {
-                    let mut streams = handle_rend_requests(rend_requests).boxed();
-                    while let Some(request) = streams.next().await {
-                        match request.accept(Connected::new_empty()).await {
-                            Ok(stream) => {
-                                if inbound_tx.clone().try_send(stream).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                });
-                (
-                    vec![status_task, stream_task],
-                    Some(service),
-                    Some(inbound_rx),
-                    Some(onion_address),
-                    Some(hsid),
-                )
-            } else {
-                (Vec::new(), None, None, None, None)
+            });
+
+            if inbound_tx.is_none() {
+                let (tx, rx) = mpsc::channel::<TaggedOnionStream>(16);
+                inbound_tx = Some(tx);
+                inbound = Some(rx);
+            }
+            let Some(sender) = inbound_tx.clone() else {
+                return Err("managed Tor inbound channel was not initialized".to_owned());
             };
+
+            let status_client = Arc::clone(&service);
+            let status_tx = status_tx.clone();
+            let status_nickname = service_nickname.clone();
+            let primary_nickname = primary_service.nickname.clone();
+            let event_tx = event_tx.clone();
+            let mut status_events = status_client.status_events();
+            let status_task = tokio::spawn(async move {
+                let initial = onion_status(&status_client.status());
+                status_tx.send_if_modified(|current| {
+                    apply_onion_status_for_service(
+                        current,
+                        &status_nickname,
+                        &primary_nickname,
+                        &initial.status,
+                    )
+                });
+                while let Some(status) = status_events.next().await {
+                    let update = from_onion_status(&status);
+                    let _ = status_tx.send_if_modified(|current| {
+                        apply_onion_status_for_service(
+                            current,
+                            &status_nickname,
+                            &primary_nickname,
+                            &update.status,
+                        )
+                    });
+                    if event_tx.send(update.event).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let inbound_nickname = service_nickname.clone();
+            let stream_task = tokio::spawn(async move {
+                let mut streams = handle_rend_requests(rend_requests).boxed();
+                while let Some(request) = streams.next().await {
+                    match request.accept(Connected::new_empty()).await {
+                        Ok(stream) => {
+                            let tagged = TaggedOnionStream {
+                                service_nickname: inbound_nickname.clone(),
+                                stream,
+                            };
+                            if sender.clone().try_send(tagged).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            services.insert(
+                service_nickname.clone(),
+                ManagedOnionService {
+                    nickname: service_nickname.clone(),
+                    service,
+                    onion_address,
+                    hsid,
+                },
+            );
+            service_tasks.push(status_task);
+            service_tasks.push(stream_task);
+        }
 
         let mut tasks = vec![bootstrap_task];
         tasks.extend(service_tasks);
         Ok(Self {
             client: Some(client),
-            service,
+            services,
+            primary_service_nickname,
             inbound,
             tasks,
-            local_onion_address,
-            local_hsid,
         })
     }
 
@@ -376,26 +511,70 @@ impl TorRuntime {
 
     /// Move the single inbound stream receiver into the libp2p listener.
     pub(crate) fn transport_parts(&mut self) -> Option<TorTransportParts> {
+        let service_addresses = self
+            .services
+            .iter()
+            .map(|(nickname, service)| (nickname.clone(), service.onion_address.clone()))
+            .collect();
         Some(TorTransportParts {
             client: self.client(),
             inbound: self.inbound.take(),
+            service_addresses,
         })
+    }
+
+    fn primary_service(&self) -> Option<&ManagedOnionService> {
+        self.primary_service_nickname
+            .as_ref()
+            .and_then(|nickname| self.services.get(nickname))
     }
 
     /// User-facing local onion address, if the service is enabled.
     pub(crate) fn local_onion_address(&self) -> Option<&str> {
-        self.local_onion_address.as_deref()
+        self.primary_service()
+            .map(|service| service.onion_address.as_str())
     }
 
     /// Raw local hidden-service identity for the signed onion binding.
     pub(crate) fn local_hsid(&self) -> Option<[u8; 32]> {
-        self.local_hsid
+        self.primary_service().map(|service| service.hsid)
     }
 }
 
 /// Fail-closed validation of bridge/PT configuration. Arti only checks that at
 /// least one bridge is usable; we require every configured bridge to have a
 /// matching, operator-installed PT binary before any client is created.
+fn validate_service_nickname(nickname: &str) -> Result<(), NetworkError> {
+    if nickname.is_empty() || nickname.len() > 32 {
+        return Err(NetworkError::InvalidConfig(
+            "Arti onion service nickname must be 1..=32 characters".to_owned(),
+        ));
+    }
+    if !nickname
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(NetworkError::InvalidConfig(
+            "Arti onion service nickname must use lowercase letters, digits or '-'".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_onion_continuity_pin(pin: Option<&str>) -> Result<(), NetworkError> {
+    if let Some(pin) = pin {
+        canonical_onion_pin(pin)?;
+    }
+    Ok(())
+}
+
+fn canonical_onion_pin(pin: &str) -> Result<String, NetworkError> {
+    let id = HsId::from_str(pin.trim()).map_err(|error| {
+        NetworkError::InvalidConfig(format!("invalid expected onion continuity pin: {error}"))
+    })?;
+    Ok(id.display_unredacted().to_string())
+}
+
 fn validate_bridge_mode(mode: &TorBridgeMode) -> Result<(), NetworkError> {
     let TorBridgeMode::Bridges { lines, transports } = mode else {
         return Ok(());
@@ -601,13 +780,11 @@ fn build_client_config(
         .map_err(|error| format!("Arti configuration is invalid: {error}"))
 }
 
-fn build_service_config(config: &ManagedTorConfig) -> Result<OnionServiceConfig, String> {
-    let nickname = HsNickname::from_str(&config.service_nickname)
+fn build_service_config(nickname: &str, enabled: bool) -> Result<OnionServiceConfig, String> {
+    let nickname = HsNickname::from_str(nickname)
         .map_err(|error| format!("invalid Arti onion service nickname: {error}"))?;
     let mut builder = OnionServiceConfigBuilder::default();
-    builder
-        .nickname(nickname)
-        .enabled(config.onion_service_enabled);
+    builder.nickname(nickname).enabled(enabled);
     builder
         .build()
         .map_err(|error| format!("invalid Arti onion service configuration: {error}"))
@@ -682,6 +859,66 @@ fn onion_status(status: &tor_hsservice::status::OnionServiceStatus) -> StatusUpd
     from_onion_status(status)
 }
 
+fn upsert_service_status(
+    current: &mut TorStatus,
+    nickname: &str,
+    update: impl FnOnce(&mut TorServiceStatus),
+) {
+    if let Some(service) = current
+        .services
+        .iter_mut()
+        .find(|service| service.nickname == nickname)
+    {
+        update(service);
+    } else {
+        let mut service = TorServiceStatus {
+            nickname: nickname.to_owned(),
+            onion_state: "Unknown".to_owned(),
+            onion_published: false,
+            onion_address: None,
+            local_hsid: None,
+        };
+        update(&mut service);
+        current.services.push(service);
+    }
+}
+
+fn apply_onion_status_for_service(
+    current: &mut TorStatus,
+    nickname: &str,
+    primary_nickname: &str,
+    update: &TorStatus,
+) -> bool {
+    let mut changed = false;
+    if nickname == primary_nickname
+        && (current.onion_state != update.onion_state
+            || current.onion_published != update.onion_published)
+    {
+        current.onion_state = update.onion_state.clone();
+        current.onion_published = update.onion_published;
+        changed = true;
+    }
+    let previous = current
+        .services
+        .iter()
+        .find(|service| service.nickname == nickname)
+        .cloned();
+    upsert_service_status(current, nickname, |service| {
+        if service.onion_state != update.onion_state
+            || service.onion_published != update.onion_published
+        {
+            service.onion_state = update.onion_state.clone();
+            service.onion_published = update.onion_published;
+        }
+    });
+    let after = current
+        .services
+        .iter()
+        .find(|service| service.nickname == nickname)
+        .cloned();
+    changed || previous != after
+}
+
 fn from_onion_status(status: &tor_hsservice::status::OnionServiceStatus) -> StatusUpdate {
     let state = status.state();
     let published = matches!(
@@ -718,6 +955,109 @@ mod tests {
                 .expect("app-local data dir")
                 .ends_with(Path::new("p2p-messenger").join("tor"))
         );
+    }
+
+    #[test]
+    fn additional_service_config_rejects_invalid_shape_and_multi_service_activation() {
+        let valid = ManagedOnionServiceConfig {
+            nickname: "peer-a".to_owned(),
+            service_port: 444,
+            enabled: true,
+            expected_onion_address: None,
+        };
+
+        let duplicate_nickname = ManagedTorConfig {
+            additional_services: vec![
+                valid.clone(),
+                ManagedOnionServiceConfig {
+                    nickname: "peer-a".to_owned(),
+                    service_port: 445,
+                    enabled: true,
+                    expected_onion_address: None,
+                },
+            ],
+            ..ManagedTorConfig::default()
+        };
+        assert!(matches!(
+            duplicate_nickname.validate(),
+            Err(NetworkError::InvalidConfig(reason)) if reason.contains("duplicate managed Tor service nickname")
+        ));
+
+        let duplicate_port = ManagedTorConfig {
+            additional_services: vec![ManagedOnionServiceConfig {
+                nickname: "peer-a".to_owned(),
+                service_port: 443,
+                enabled: true,
+                expected_onion_address: None,
+            }],
+            ..ManagedTorConfig::default()
+        };
+        assert!(matches!(
+            duplicate_port.validate(),
+            Err(NetworkError::InvalidConfig(reason)) if reason.contains("duplicate managed Tor service port")
+        ));
+
+        let bad_pin = ManagedTorConfig {
+            additional_services: vec![ManagedOnionServiceConfig {
+                expected_onion_address: Some("not-a-valid-onion".to_owned()),
+                ..valid.clone()
+            }],
+            ..ManagedTorConfig::default()
+        };
+        assert!(matches!(
+            bad_pin.validate(),
+            Err(NetworkError::InvalidConfig(reason)) if reason.contains("continuity pin")
+        ));
+
+        let duplicate_pin =
+            "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion".to_owned();
+        let duplicate_pin_config = ManagedTorConfig {
+            expected_onion_address: Some(duplicate_pin.clone()),
+            additional_services: vec![ManagedOnionServiceConfig {
+                expected_onion_address: Some(duplicate_pin),
+                ..valid.clone()
+            }],
+            ..ManagedTorConfig::default()
+        };
+        assert!(matches!(
+            duplicate_pin_config.validate(),
+            Err(NetworkError::InvalidConfig(reason)) if reason.contains("duplicate managed Tor onion continuity pin")
+        ));
+
+        let too_many = ManagedTorConfig {
+            additional_services: (0..9)
+                .map(|index| ManagedOnionServiceConfig {
+                    nickname: format!("peer-{index}"),
+                    service_port: 5000 + index as u16,
+                    enabled: true,
+                    expected_onion_address: None,
+                })
+                .collect(),
+            ..ManagedTorConfig::default()
+        };
+        assert!(matches!(
+            too_many.validate(),
+            Err(NetworkError::InvalidConfig(reason)) if reason.contains("at most 8")
+        ));
+
+        let unsupported = ManagedTorConfig {
+            additional_services: vec![valid.clone()],
+            ..ManagedTorConfig::default()
+        };
+        assert!(matches!(
+            unsupported.validate(),
+            Err(NetworkError::InvalidConfig(reason))
+                if reason.contains("allow_additional_services_groundwork=true")
+        ));
+
+        let allowed_groundwork = ManagedTorConfig {
+            additional_services: vec![valid],
+            allow_additional_services_groundwork: true,
+            ..ManagedTorConfig::default()
+        };
+        allowed_groundwork
+            .validate()
+            .expect("explicit multi-service groundwork should validate");
     }
 
     #[test]
@@ -910,6 +1250,51 @@ mod tests {
         assert_eq!(status.local_hsid, Some([7; 32]));
         assert_eq!(status.onion_state, "DegradedReachable");
         assert!(status.onion_published);
+    }
+
+    #[test]
+    fn onion_status_updates_service_snapshot_and_mirrors_legacy_fields() {
+        let (tx, rx) = watch::channel(TorStatus::default());
+        let update = TorStatus {
+            onion_state: "Running".to_owned(),
+            onion_published: true,
+            ..TorStatus::default()
+        };
+        let changed = tx.send_if_modified(|current| {
+            apply_onion_status_for_service(current, "svc", "svc", &update)
+        });
+        assert!(changed);
+        let status = rx.borrow().clone();
+        assert_eq!(status.onion_state, "Running");
+        assert!(status.onion_published);
+        assert_eq!(status.services.len(), 1);
+        assert_eq!(status.services[0].nickname, "svc");
+        assert_eq!(status.services[0].onion_state, "Running");
+        assert!(status.services[0].onion_published);
+    }
+
+    #[test]
+    fn non_primary_onion_status_does_not_mirror_legacy_fields() {
+        let (tx, rx) = watch::channel(TorStatus {
+            onion_state: "Running".to_owned(),
+            onion_published: true,
+            ..TorStatus::default()
+        });
+        let update = TorStatus {
+            onion_state: "DegradedReachable".to_owned(),
+            onion_published: true,
+            ..TorStatus::default()
+        };
+        let changed = tx.send_if_modified(|current| {
+            apply_onion_status_for_service(current, "peer-a", "p2p-messenger", &update)
+        });
+        assert!(changed);
+        let status = rx.borrow().clone();
+        assert_eq!(status.onion_state, "Running");
+        assert!(status.onion_published);
+        assert_eq!(status.services.len(), 1);
+        assert_eq!(status.services[0].nickname, "peer-a");
+        assert_eq!(status.services[0].onion_state, "DegradedReachable");
     }
 
     #[test]
