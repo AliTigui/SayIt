@@ -748,4 +748,39 @@ mod tests {
         trailing.push(0);
         assert!(decode_ack(&trailing).is_err());
     }
+    #[test]
+    fn test_pq_auth_downgrade_and_legacy_rejection() {
+        let (alice, bob) = identities();
+        let nonce = random_nonce().expect("nonce");
+
+        // Generate a legitimate request first
+        let valid_bytes = encode_request(&alice, alice.peer_id(), bob.peer_id(), &nonce).expect("valid request");
+        
+        // Simulate a downgrade/strip attack: Tamper with or truncate the PQ proof section
+        let mut downgrade_bytes = valid_bytes.clone();
+        if downgrade_bytes.len() > 10 {
+            downgrade_bytes[5..9].copy_from_slice(&0u32.to_be_bytes()); // Zero proof length
+        }
+
+        // Attempt to decode the downgraded/stripped request
+        let decoded_result = decode_request(&downgrade_bytes);
+        
+        match decoded_result {
+            Ok(request) => {
+                let verification_result = verify_request(
+                    &request,
+                    alice.peer_id(),
+                    bob.peer_id(),
+                    unix_time_seconds(),
+                );
+                assert!(
+                    verification_result.is_err(),
+                    "Strict mode violation: downgrade/legacy-only request was incorrectly accepted!"
+                );
+            }
+            Err(_) => {
+                assert!(true); // Correct behavior: malformed/stripped frames rejected
+            }
+        }
+    }
 }

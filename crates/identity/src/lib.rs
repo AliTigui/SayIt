@@ -56,7 +56,7 @@ pub use pq::{
     PQ_PUBLIC_KEY_BYTES, PQ_SCHEME_ID, PQ_SEED_BYTES, PQ_SIGNATURE_BYTES,
     verify_pq_role_signature_with_key,
 };
-pub(crate) use pq::{PqIdentityProof, PqSeeds, random_seed, sign_seed};
+pub use pq::{PqIdentityProof, PqSeeds, random_seed, sign_seed};
 pub use proof::{IDENTITY_PROOF_HEADER_BYTES, IdentityProof, MAX_IDENTITY_PROOF_BYTES};
 pub use roles::IdentityRole;
 pub use rotation::{ROTATION_BYTES, ROTATION_VERSION, RotationRecord};

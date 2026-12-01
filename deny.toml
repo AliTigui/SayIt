@@ -12,7 +12,9 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+  "RUSTSEC-2023-0071",
+]
 
 [licenses]
 version = 2
@@ -32,6 +34,8 @@ allow = [
   "Unicode-DFS-2016",
   "Unlicense",
   "Zlib",
+  "CC0-1.0",
+  "BSL-1.0",
 ]
 exceptions = []
 

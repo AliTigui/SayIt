@@ -44,7 +44,7 @@ pub(crate) type PqSeed = Zeroizing<[u8; PQ_SEED_BYTES]>;
 
 /// Independent ML-DSA-65 seeds for every non-transport identity role.
 #[derive(Clone)]
-pub(crate) struct PqSeeds {
+pub struct PqSeeds {
     pub(crate) root: PqSeed,
     pub(crate) device: PqSeed,
     pub(crate) mls: PqSeed,
@@ -52,14 +52,14 @@ pub(crate) struct PqSeeds {
     pub(crate) file: PqSeed,
 }
 
-pub(crate) fn random_seed() -> Result<PqSeed, IdentityError> {
+pub fn random_seed() -> Result<PqSeed, IdentityError> {
     let mut seed = [0u8; PQ_SEED_BYTES];
     getrandom::fill(&mut seed).map_err(|_| IdentityError::Randomness)?;
     Ok(Zeroizing::new(seed))
 }
 
 impl PqSeeds {
-    pub(crate) fn generate() -> Result<Self, IdentityError> {
+    pub fn generate() -> Result<Self, IdentityError> {
         let mut root = [0u8; PQ_SEED_BYTES];
         let mut device = [0u8; PQ_SEED_BYTES];
         let mut mls = [0u8; PQ_SEED_BYTES];
@@ -118,7 +118,7 @@ impl fmt::Debug for PqSeeds {
 /// A self-contained PQ identity proof. Public keys and signatures are fixed
 /// size; only the authenticated transport PeerId is variable length.
 #[derive(Clone)]
-pub(crate) struct PqIdentityProof {
+pub struct PqIdentityProof {
     issued_at: u64,
     expires_at: u64,
     peer_id_bytes: Vec<u8>,
@@ -185,7 +185,7 @@ impl PqIdentityProof {
         })
     }
 
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() > MAX_PQ_IDENTITY_PROOF_BYTES {
             return Err(IdentityError::InvalidIdentityProof(
                 "PQ identity proof is too large".to_owned(),
@@ -473,7 +473,7 @@ pub(crate) fn public_key(
     Ok(public)
 }
 
-pub(crate) fn sign_seed(
+pub fn sign_seed(
     seed: &[u8; PQ_SEED_BYTES],
     message: &[u8],
 ) -> Result<Vec<u8>, IdentityError> {

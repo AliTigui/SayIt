@@ -40,37 +40,62 @@ use super::{TorEvent, TorServiceStatus, TorStatus};
 /// fail-closed placeholders so callers cannot accidentally assume that a
 /// rotation or ephemeral policy exists. See
 /// `docs/NETWORK_PRIVACY_AUDIT.md` for the lifecycle architecture.
+
+
+//-----------------------
+use serde::{Serialize, Deserialize};
+
+/// Onion-service identity lifecycle policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OnionIdentityLifecycle {
-    /// Keep the Arti keystore and `.onion` address across restarts. This is
-    /// continuity-friendly and linkable by design.
     #[default]
     Persistent,
-    /// Planned: rotate the onion identity on a defined schedule with explicit
-    /// contact-migration handling. Not implemented.
-    Rotating,
-    /// Planned: create a fresh identity for each process lifetime. Not
-    /// implemented because saved contacts would become unreachable.
+    Rotating {
+        /// Rotation interval in days. Default: 30 days.
+        interval_days: u32,
+        /// Overlap grace period during which both old and new services run. Default: 48 hours.
+        grace_period_hours: u32,
+    },
     Ephemeral,
 }
 
 impl OnionIdentityLifecycle {
-    /// Whether this lifecycle is actually implemented.
     pub fn is_supported(self) -> bool {
-        matches!(self, Self::Persistent)
+        // Rotating is still a fail-closed placeholder until rotation schedules and proofs are wired up.
+        matches!(self, Self::Persistent | Self::Ephemeral)
     }
 
-    /// Honest user-facing description; unsupported variants never imply that
-    /// rotation or ephemerality is active.
     pub fn description(self) -> &'static str {
         match self {
             Self::Persistent => "persistent onion identity (linkable across restarts)",
-            Self::Rotating => "onion rotation is not implemented; startup fails closed",
-            Self::Ephemeral => "ephemeral onion identity is not implemented; startup fails closed",
+            Self::Rotating { .. } => "onion rotation is not implemented; startup fails closed",
+            Self::Ephemeral => "ephemeral onion identity (generated fresh per session)",
         }
     }
 }
 
+/// Cryptographic proof signed by a node's long-term identity key to authorize
+/// migration from an old .onion address to a new successor .onion address.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct OnionSuccessorProof {
+    pub old_hsid: [u8; 32],
+    pub new_hsid: [u8; 32],
+    pub valid_until: u64, // UNIX timestamp
+    pub signature: Vec<u8>,
+}
+
+impl OnionSuccessorProof {
+    pub fn verify(&self, peer_public_key: &libp2p::identity::PublicKey) -> bool {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&self.old_hsid);
+        payload.extend_from_slice(&self.new_hsid);
+        payload.extend_from_slice(&self.valid_until.to_le_bytes());
+        
+        peer_public_key.verify(&payload, &self.signature)
+    }
+}
+
+//-----------------
 /// One operator-installed pluggable transport binary. Arti does not ship PT
 /// binaries; the path must be absolute, literal (no shell/environment expansion)
 /// and executable. No binary is ever installed or downloaded by this app.
@@ -186,7 +211,27 @@ impl ManagedTorConfig {
         self.data_dir()?;
         Ok(())
     }
+    pub(crate) fn effective_data_dir(&self) -> Result<(PathBuf, Option<tempfile::TempDir>), NetworkError> {
+        if matches!(self.identity_lifecycle, OnionIdentityLifecycle::Ephemeral) {
+            let tmp = tempfile::TempDir::new().map_err(|e| {
+                NetworkError::InvalidConfig(format!("failed to create ephemeral tor tempdir: {e}"))
+            })?;
+            let path = tmp.path().to_path_buf();
+            return Ok((path, Some(tmp)));
+        }
 
+        match &self.data_dir {
+            Some(path) => Ok((path.clone(), None)),
+            None => dirs::data_local_dir()
+                .map(|dir| (dir.join("p2p-messenger").join("tor"), None))
+                .ok_or_else(|| {
+                    NetworkError::InvalidConfig(
+                        "no application-local data directory is available; set tor.data_dir explicitly"
+                            .to_owned(),
+                    )
+                }),
+        }
+    }
     fn validate_additional_services(&self) -> Result<(), NetworkError> {
         const MAX_ADDITIONAL_SERVICES: usize = 8;
         if self.additional_services.len() > MAX_ADDITIONAL_SERVICES {
@@ -320,6 +365,8 @@ pub(crate) struct TorRuntime {
     primary_service_nickname: Option<String>,
     inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
     tasks: Vec<JoinHandle<()>>,
+    #[allow(dead_code)]
+    ephemeral_dir: Option<tempfile::TempDir>,
 }
 
 impl Drop for TorRuntime {
@@ -350,7 +397,15 @@ impl TorRuntime {
         event_tx: tokio::sync::mpsc::Sender<TorEvent>,
     ) -> Result<Self, String> {
         config.validate().map_err(|error| error.to_string())?;
-        let data_dir = config.data_dir().map_err(|error| error.to_string())?;
+        
+        let (data_dir, ephemeral_dir) = if matches!(config.identity_lifecycle, OnionIdentityLifecycle::Ephemeral) {
+            let tmp = tempfile::TempDir::new().map_err(|e| format!("failed to create ephemeral tor tempdir: {e}"))?;
+            let path = tmp.path().to_path_buf();
+            (path, Some(tmp))
+        } else {
+            (config.data_dir().map_err(|error| error.to_string())?, None)
+        };
+
         let tor_config = build_client_config(&data_dir, &config.bridge_mode)?;
         // Create the client without waiting for full bootstrap so the UI can
         // report genuine progress from Arti's status stream while startup
@@ -521,7 +576,9 @@ impl TorRuntime {
             primary_service_nickname,
             inbound,
             tasks,
+            ephemeral_dir,
         })
+    
     }
 
     /// Client handle used by the outbound onion transport.
@@ -1232,20 +1289,26 @@ mod tests {
 
     #[test]
     fn unimplemented_identity_lifecycles_fail_closed() {
-        for lifecycle in [
-            OnionIdentityLifecycle::Rotating,
-            OnionIdentityLifecycle::Ephemeral,
-        ] {
-            let config = ManagedTorConfig {
-                identity_lifecycle: lifecycle,
-                ..ManagedTorConfig::default()
-            };
-            assert!(
-                matches!(config.validate(), Err(NetworkError::InvalidConfig(_))),
-                "{lifecycle:?} must not be accepted as implemented"
-            );
-            assert!(!lifecycle.description().contains("active"));
-        }
+        // Ephemeral is now implemented; only Rotating remains a fail-closed placeholder for now.
+        let rotating = OnionIdentityLifecycle::Rotating {
+            interval_days: 30,
+            grace_period_hours: 48,
+        };
+        let config = ManagedTorConfig {
+            identity_lifecycle: rotating,
+            ..ManagedTorConfig::default()
+        };
+        assert!(
+            matches!(config.validate(), Err(NetworkError::InvalidConfig(_))),
+            "Rotating lifecycle must not be accepted as implemented"
+        );
+        
+        // Ephemeral should now validate successfully
+        let ephemeral_config = ManagedTorConfig {
+            identity_lifecycle: OnionIdentityLifecycle::Ephemeral,
+            ..ManagedTorConfig::default()
+        };
+        ephemeral_config.validate().expect("Ephemeral lifecycle should be accepted");
     }
 
     #[test]

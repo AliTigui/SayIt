@@ -7,3 +7,4 @@
 .env.local
 coverage/
 __pycache__/
+sbom.json

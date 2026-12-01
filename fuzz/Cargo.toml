@@ -88,3 +88,9 @@ path = "fuzz_targets/fuzz_vault_db.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_pq_proof"
+path = "fuzz_targets/fuzz_pq_proof.rs"
+test = false
+doc = false

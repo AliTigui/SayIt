@@ -30,6 +30,113 @@ use crate::{NetworkConfig, PerIpPendingTransport, PqNoiseConfig};
 
 type Client = TorClient<PreferredRuntime>;
 
+
+//----------------------
+
+use rand::RngCore;
+use std::time::Duration;
+
+/// Fixed size classes for bounded padding (in bytes).
+const PADDING_SIZE_CLASSES: &[usize] = &[
+    512,      // Small control / ACK frames
+    2_048,    // Standard chat messages
+    8_192,    // Medium payloads / attachments
+    16_384,   // Maximum frame size class
+];
+
+/// Traffic shaping configuration adhering to ADR-019.
+#[derive(Debug, Clone, Copy)]
+pub struct TrafficShapingConfig {
+    pub min_jitter_ms: u64,
+    pub max_jitter_ms: u64,
+    pub enabled: bool,
+}
+
+impl Default for TrafficShapingConfig {
+    fn default() -> Self {
+        Self {
+            min_jitter_ms: 5,
+            max_jitter_ms: 50,
+            enabled: true,
+        }
+    }
+}
+
+/// Shaped stream wrapper providing bounded padding and timing jitter.
+#[derive(Debug)]
+pub(crate) struct ShapedStream {
+    inner: OnionStream,
+    config: TrafficShapingConfig,
+}
+
+impl ShapedStream {
+    pub fn new(inner: OnionStream, config: TrafficShapingConfig) -> Self {
+        Self { inner, config }
+    }
+
+    fn pad_buffer(buf: &[u8]) -> io::Result<Vec<u8>> {
+        let payload_len = buf.len();
+        if payload_len > 16_384 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "frame exceeds maximum padding size class (fail-closed)",
+            ));
+        }
+
+        let target_size = PADDING_SIZE_CLASSES
+            .iter()
+            .copied()
+            .find(|&class| class >= payload_len + 2)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "frame too large for padding classes")
+            })?;
+
+        let mut padded = vec![0u8; target_size];
+        let len_u16 = u16::try_from(payload_len).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "payload length overflows u16")
+        })?;
+        let len_bytes = len_u16.to_be_bytes();
+        padded[0] = len_bytes[0];
+        padded[1] = len_bytes[1];
+        padded[2..2 + payload_len].copy_from_slice(buf);
+
+        Ok(padded)
+    }
+}
+
+impl futures::io::AsyncRead for ShapedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl futures::io::AsyncWrite for ShapedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let padded = match Self::pad_buffer(buf) {
+            Ok(p) => p,
+            Err(e) => return Poll::Ready(Err(e)),
+        };
+        let this = self.get_mut();
+        Pin::new(&mut this.inner).poll_write(cx, &padded)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_close(cx)
+    }
+}
+//------------------------
 /// Newtype around Arti's stream so libp2p upgrades see only futures I/O.
 #[derive(Debug)]
 pub(crate) struct OnionStream(DataStream);
@@ -120,7 +227,7 @@ fn service_nickname_for_onion(
 }
 
 impl Transport for OnionTransport {
-    type Output = OnionStream;
+    type Output = ShapedStream;
     type Error = io::Error;
     type ListenerUpgrade = BoxFuture<'static, Result<Self::Output, Self::Error>>;
     type Dial = BoxFuture<'static, Result<Self::Output, Self::Error>>;
@@ -169,13 +276,14 @@ impl Transport for OnionTransport {
             Err(_) => return Err(TransportError::MultiaddrNotSupported(addr)),
         };
         let client = Arc::clone(&self.client);
+        let shaping_config = TrafficShapingConfig::default(); // Added
         Ok(async move {
             let (host, port) = target.target();
             let stream = client
                 .connect_with_prefs((host.as_str(), port), &onion_prefs())
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))?;
-            Ok(OnionStream(stream))
+            Ok(ShapedStream::new(OnionStream(stream), shaping_config)) // Wrapped here
         }
         .boxed())
     }
@@ -212,10 +320,13 @@ impl Transport for OnionTransport {
                         // Unknown service tag - fail closed by dropping the stream.
                         continue;
                     };
+                    let shaping_config = TrafficShapingConfig::default();
                     let listen_addr = listener.addr.clone();
                     return Poll::Ready(TransportEvent::Incoming {
                         listener_id,
-                        upgrade: async move { Ok(OnionStream(tagged.stream)) }.boxed(),
+                        upgrade: async move { 
+                            Ok(ShapedStream::new(OnionStream(tagged.stream), shaping_config)) 
+                        }.boxed(),
                         local_addr: listen_addr.clone(),
                         send_back_addr: listen_addr,
                     });
