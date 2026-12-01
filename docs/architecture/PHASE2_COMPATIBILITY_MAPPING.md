@@ -4,7 +4,9 @@ Date: 2026-11-30. Tree: uncommitted work based on
 `17f927a46ff3fd75b47cf7e6eabc498a9a89e2dd`. This is a source-first prerequisite
 for the ordered Phase 2 work in `docs/PSEUDONYMITY_ROADMAP.md`. It changes no
 code, provisions no route, and does not implement Phase 2. No network access was
-used.
+used. The source snapshot below predates the later uncommitted endpoint
+announcement and controller worker-routing changes summarized in §8; statements
+about the earlier adapter-only state are historical snapshot facts.
 
 Labels below are deliberate:
 
@@ -24,7 +26,8 @@ derives one local `PeerId` and passes one keypair to `with_existing_identity`
 records that libp2p 0.57 authenticates one keypair per swarm, so a post-auth mux
 cannot expose distinct `PeerId`s (`docs/architecture/PHASE2_FEASIBILITY_AUDIT.md:29-56`).
 
-**[FACT]** The only pairwise transport code is the crate-private adapter at
+**[FACT — snapshot]** The only pairwise transport code in the source snapshot
+was the crate-private adapter at
 `crates/network/src/pairwise_transport.rs:22-98`. It validates a pairwise
 record, imports its derived transport key, and binds the imported `PeerId` to
 the signed record. It is declared at `crates/network/src/lib.rs:57` but has no
@@ -270,7 +273,7 @@ silent re-keying or broader identity migration.
 
 | Decision | Selected choice | Why |
 |---|---|---|
-| PQ admission for pairwise swarms | Reuse the verified logical-contact pin through an explicit relationship mapping | Preserves the existing SAS-verified trust anchor and avoids an unverified new pin domain |
+| PQ admission for pairwise swarms | Use a relationship-scoped pairwise PQ application pin, attested in a recipient-specific announcement by the already verified contact's classical and PQ application keys | Preserves the global pin and trust record while preventing an unverified caller-supplied pairwise key from activating a worker |
 | MLS/setup/file/message identity continuity | Keep global logical credentials and sender fields; translate authenticated pairwise transport peers to the logical peer | Avoids invalidating persisted MLS member lists, receipts, offline queues, and trust proofs |
 | Onion service identity | Use Arti-generated nickname-scoped services and bind each HSID to the selected pairwise identity with a new signed route record | Stays within pinned stable Arti 0.48 APIs; does not claim a pairwise-derived onion key |
 | Request ID ownership | Qualify worker correlation keys by `(relationship_id, generation, id)` with a global sentinel during the single-swarm phase | Central allocation alone does not disambiguate libp2p request/connection IDs across swarms |
@@ -283,7 +286,7 @@ are not test evidence.
 
 | Decision | Alternatives not selected | Compatibility-safe rule if reconsidered |
 |---|---|---|
-| PQ admission for pairwise swarms | Reuse logical verified pin via explicit relationship mapping, or add a pairwise pin domain | Do not dial with a pairwise peer unless a verified mapping exists |
+| PQ admission for pairwise swarms | Reuse the global verified PQ pin for every pairwise transport PeerId without a recipient-specific attestation | Do not dial with a pairwise peer unless its relationship-scoped PQ pin is authenticated |
 | MLS credential identity | Keep global logical credential and map transport peer, or version a pairwise MLS migration | Keep global logical credential; accept that MLS wire identity remains linkable |
 | Setup/file/message sender fields | Keep global signed sender and translate, or version pairwise frames | Keep global signed sender; no mixed mode |
 | Onion service identity | Arti-generated nickname service bound to pairwise proof, or audited alternative keystore path | Treat HSID as Arti-generated; bind explicitly; no pairwise-derived key claim |
@@ -310,9 +313,10 @@ are not test evidence.
 
 ## 7. Non-claims
 
-**[BOUNDARY]** This mapping does not implement per-contact routing, pairwise
-libp2p authentication, pairwise onion services, pairwise MLS credentials, or
-remote mailbox behavior. It does not establish transport unlinkability,
+**[BOUNDARY — original snapshot]** This mapping did not implement per-contact
+routing, pairwise libp2p authentication, pairwise onion services, pairwise MLS
+credentials, or remote mailbox behavior. The later state is summarized below.
+The repository still does not establish transport unlinkability,
 application-layer unlinkability, anonymity, traffic-analysis resistance, or a
 comparative Session score.
 
@@ -329,3 +333,26 @@ monotonic anchor.
 **[BOUNDARY]** No Arti service was launched, no descriptor publication was
 observed, no real-Internet packet capture was taken, and no Windows, CI, audit,
 deny, signing, or external-review result is claimed here.
+
+## 8. Later pairwise endpoint implementation status
+
+After the source snapshot above, the local code added a recipient-bound
+`PairwiseEndpointAnnouncement`. It contains the target PeerId, pairwise transport
+PeerId, ML-DSA application pin, generation, and optional address; it carries no
+sender global PeerId or global root proof. The sender signs it with both
+classical and ML-DSA application keys. The receiver verifies those signatures
+against the already verified contact record, rejects unverified contacts and
+stale offers, and stores the endpoint in schema V11/V12 with remote-generation
+rollback/equivocation checks. V12 clears old local-only endpoint bindings.
+
+The controller now sends and receives these offers over the authenticated
+global contact setup channel, registers a separate pairwise worker, translates
+inbound transport peers back to the logical contact, and requires the worker's
+PQ pin to match the announcement. Explicit deactivation and local credential
+rotation/revocation/deletion stop and join the pairwise worker; a focused
+network test covers queued-command shutdown. Runtime controller dispatch is
+not exercised here because the environment denies loopback socket creation.
+Pairwise route restoration, distributed rollover, per-relationship Arti service
+provisioning/publication, and two-endpoint reachability remain incomplete.
+Application payloads and MLS still use global contact identity material as
+recorded in §3.3.

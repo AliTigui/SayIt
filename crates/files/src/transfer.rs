@@ -420,7 +420,13 @@ impl std::fmt::Debug for OutgoingFile {
 /// quarantine directory; plaintext exists only inside bounded memory buffers
 /// during integrity verification.
 pub struct IncomingFile {
+    /// Logical contact identity used by the controller and UI.
     peer: PeerId,
+    /// Identity authenticated on the live transport and signed file frames.
+    transport_peer: PeerId,
+    /// Root-attested pairwise ML-DSA Application pin; `None` is legacy/global
+    /// mode for library callers, while the chat controller requires `Some`.
+    remote_application_key: Option<Vec<u8>>,
     transfer_id: [u8; 16],
     name: String,
     size: u64,
@@ -450,6 +456,35 @@ impl IncomingFile {
         config: &FileConfig,
     ) -> Result<Self, FileError> {
         frame.verify(&expected_peer)?;
+        Self::from_verified_offer(frame, expected_peer, expected_peer, None, config)
+    }
+
+    /// Create quarantine state for a pairwise-authenticated sender while
+    /// retaining the logical contact identity for local transfer state.
+    pub fn new_pairwise(
+        frame: &FileEnvelope,
+        logical_peer: PeerId,
+        transport_peer: PeerId,
+        remote_application_key: &[u8],
+        config: &FileConfig,
+    ) -> Result<Self, FileError> {
+        frame.verify_pairwise(&transport_peer, remote_application_key)?;
+        Self::from_verified_offer(
+            frame,
+            logical_peer,
+            transport_peer,
+            Some(remote_application_key.to_vec()),
+            config,
+        )
+    }
+
+    fn from_verified_offer(
+        frame: &FileEnvelope,
+        logical_peer: PeerId,
+        transport_peer: PeerId,
+        remote_application_key: Option<Vec<u8>>,
+        config: &FileConfig,
+    ) -> Result<Self, FileError> {
         let FileMessage::Offer {
             transfer_id,
             name,
@@ -465,7 +500,9 @@ impl IncomingFile {
         let quarantine_dir = config.quarantine_dir.join(hex(transfer_id));
         create_restricted_dir(&quarantine_dir)?;
         Ok(Self {
-            peer: expected_peer,
+            peer: logical_peer,
+            transport_peer,
+            remote_application_key,
             transfer_id: *transfer_id,
             name: name.clone(),
             size: *size,
@@ -487,13 +524,20 @@ impl IncomingFile {
         })
     }
 
+    fn verify_frame(&self, frame: &FileEnvelope) -> Result<(), FileError> {
+        match self.remote_application_key.as_deref() {
+            Some(application_key) => frame.verify_pairwise(&self.transport_peer, application_key),
+            None => frame.verify(&self.peer),
+        }
+    }
+
     /// Verify one signed chunk, decrypt it only to check the AEAD tag and
     /// length, then persist the ciphertext in quarantine.
     pub fn accept_chunk(&mut self, frame: &FileEnvelope) -> Result<(), FileError> {
         if self.verified || matches!(self.status, TransferStatus::Failed(_)) {
             return Err(FileError::UnexpectedFrame);
         }
-        frame.verify(&self.peer)?;
+        self.verify_frame(frame)?;
         let FileMessage::Chunk {
             transfer_id,
             index,
@@ -539,7 +583,7 @@ impl IncomingFile {
         if self.verified || matches!(self.status, TransferStatus::Failed(_)) {
             return Err(FileError::UnexpectedFrame);
         }
-        frame.verify(&self.peer)?;
+        self.verify_frame(frame)?;
         let FileMessage::Manifest {
             transfer_id,
             chunk_hashes,
@@ -1020,6 +1064,61 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn pairwise_incoming_transfer_binds_offer_chunks_and_manifest() {
+        let root = p2p_identity::Identity::generate().expect("root identity");
+        let contact = p2p_identity::Identity::generate().expect("contact identity");
+        let pairwise = p2p_identity::PairwiseIdentityRecord::new_random(
+            &root,
+            contact.peer_id(),
+            p2p_identity::unix_time_seconds(),
+        )
+        .expect("pairwise identity");
+        let application_key = pairwise
+            .identity()
+            .pq_role_public_bytes(p2p_identity::IdentityRole::Application)
+            .expect("pairwise application key");
+        let directory = tempfile::tempdir().expect("directory");
+        let source = directory.path().join("pairwise-transfer.txt");
+        fs::write(&source, b"pairwise identity on every file frame").expect("source file");
+
+        let mut outgoing = OutgoingFile::new(&source).expect("outgoing transfer");
+        let offer = outgoing
+            .offer_frame(pairwise.identity())
+            .expect("pairwise offer");
+        let mut incoming = IncomingFile::new_pairwise(
+            &offer,
+            contact.peer_id(),
+            pairwise.pairwise_peer(),
+            &application_key,
+            &config(&directory.path().join("quarantine")),
+        )
+        .expect("pairwise incoming transfer");
+        assert_eq!(incoming.peer(), contact.peer_id());
+
+        outgoing.mark_accepted();
+        let chunk = outgoing
+            .next_chunk_frame(pairwise.identity())
+            .expect("create pairwise chunk")
+            .expect("one chunk");
+        incoming
+            .accept_chunk(&chunk)
+            .expect("verify pairwise chunk");
+        outgoing
+            .mark_acked(0, true)
+            .expect("record chunk acknowledgement");
+        let manifest = outgoing
+            .manifest_frame(pairwise.identity())
+            .expect("pairwise manifest");
+        incoming
+            .verify_manifest(&manifest)
+            .expect("verify pairwise manifest");
+        assert!(matches!(
+            incoming.status(),
+            TransferStatus::IntegrityVerified
+        ));
     }
 
     #[cfg(unix)]

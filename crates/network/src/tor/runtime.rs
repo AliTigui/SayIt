@@ -19,7 +19,9 @@ use arti_client::{DataStream, TorClient};
 use fs_mistrust::Mistrust;
 use futures::channel::mpsc;
 use futures::{StreamExt, stream::BoxStream};
+use p2p_identity::PairwiseRelationshipId;
 use safelog::DisplayRedacted;
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tor_cell::relaycell::msg::Connected;
@@ -271,6 +273,26 @@ pub(crate) struct TaggedOnionStream {
     pub(crate) stream: DataStream,
 }
 
+/// Deterministic, Arti-compatible service nickname for one pairwise
+/// relationship and generation. Fits within Arti's 32-character limit.
+pub fn pairwise_service_nickname(
+    relationship_id: &PairwiseRelationshipId,
+    generation: u64,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"p2p-messenger/pairwise-onion-nickname/v1");
+    hasher.update(relationship_id.as_bytes());
+    hasher.update(generation.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut nickname = String::with_capacity(31);
+    nickname.push_str("pw-");
+    for byte in &digest[..14] {
+        use std::fmt::Write as _;
+        let _ = write!(nickname, "{byte:02x}");
+    }
+    nickname
+}
+
 /// Handles moved into the libp2p onion transport.
 pub(crate) struct TorTransportParts {
     pub(crate) client: Arc<Client>,
@@ -280,14 +302,14 @@ pub(crate) struct TorTransportParts {
     pub(crate) service_addresses: HashMap<String, String>,
 }
 
-#[derive(Clone)]
 struct ManagedOnionService {
-    #[allow(dead_code)] // Phase 2 groundwork: per-service status/lookup key.
+    #[allow(dead_code)] // Phase 2: per-service status/lookup key.
     nickname: String,
     #[allow(dead_code)] // Keepalive: dropping the service stops publication.
     service: Arc<RunningOnionService>,
     onion_address: String,
     hsid: [u8; 32],
+    tasks: Vec<JoinHandle<()>>,
 }
 
 /// Live Arti handles plus background status/stream tasks. Dropping this value
@@ -304,6 +326,11 @@ impl Drop for TorRuntime {
     fn drop(&mut self) {
         for task in &self.tasks {
             task.abort();
+        }
+        for service in self.services.values() {
+            for task in &service.tasks {
+                task.abort();
+            }
         }
         // Dropping the last service and client handles stops publication and
         // releases state-directory locks. Existing streams close with the
@@ -376,7 +403,6 @@ impl TorRuntime {
             );
         }
 
-        let mut service_tasks = Vec::new();
         let mut services = HashMap::new();
         let mut inbound = None;
         let primary_service_nickname = Some(primary_service.nickname.clone());
@@ -483,14 +509,12 @@ impl TorRuntime {
                     service,
                     onion_address,
                     hsid,
+                    tasks: vec![status_task, stream_task],
                 },
             );
-            service_tasks.push(status_task);
-            service_tasks.push(stream_task);
         }
 
-        let mut tasks = vec![bootstrap_task];
-        tasks.extend(service_tasks);
+        let tasks = vec![bootstrap_task];
         Ok(Self {
             client: Some(client),
             services,

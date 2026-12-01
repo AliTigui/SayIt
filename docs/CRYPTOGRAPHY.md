@@ -66,7 +66,7 @@ Milestone 2 identities are **device-specific**. An encrypted export can be impor
 
 Rationale for 96 MiB / t=4 / p=1: higher offline guessing cost on commodity hardware while remaining usable on typical desktops; parameters are configurable, recorded in the envelope, and upgraded opportunistically. This is at-rest hardening, not a claim of resistance to a well-funded attacker or protection from a fully compromised endpoint.
 
-Phase 1 core adds a local pairwise key schedule. `Identity::derive_pairwise`
+Phase 1 adds a local pairwise key schedule. `Identity::derive_pairwise`
 uses HKDF-SHA256 with IKM = the current global root secret, salt = a versioned
 context containing the 16-byte relationship id, generation, and local
 `PeerId`, and a length-prefixed info domain plus per-role labels. It derives an
@@ -75,9 +75,14 @@ public material is rooted in derived keys rather than the global root. The
 label set covers `root`, `device`, `transport`, `mls`, `application`, `file`,
 `device-id`, and the corresponding PQ seeds. Pairwise records are encrypted
 with the existing `Purpose::Identity` subkey and a dedicated AAD domain in
-schema V9. This derivation is not used by the libp2p swarm, MLS credentials,
-setup/file frames, PQ admission, or onion binding in this phase; see
-`docs/PSEUDONYMITY_ROADMAP.md`.
+schema V9. The later local route work consumes pairwise transport keys in
+separate libp2p workers and exchanges recipient-bound endpoint announcements
+signed by both classical and ML-DSA account application keys. It requires a
+verified contact record and a matching pairwise PQ pin. MLS credentials,
+ordinary setup frames, file frames, inner message sender fields, PQ admission
+proofs, onion binding, and contact trust remain global-identity based; the
+pairwise route path is opt-in and still lacks runtime two-endpoint evidence.
+See `docs/PSEUDONYMITY_ROADMAP.md` and `docs/SECURITY_GOALS_STATUS.md`.
 
 ## 4. Conversation encryption (all conversations)
 

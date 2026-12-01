@@ -682,6 +682,18 @@ mailbox, mixnet, cover-traffic, or traffic-analysis property.
 | Windows ACL/reparse behavior | Windows job `windows-private-acl` in `.github/workflows/security.yml` | **Workflow/code prepared; not run**: no Windows host or target is available here. The `SE_DACL_PROTECTED` assertion cannot be executed locally. |
 | External review/signing/provenance | Reviewer packet; release keys, OIDC, rebuild verification | **Not done**: ADR-0023/0024 record the packet and design only. |
 
+### Local storage protection and dirty-worktree gates (not a release gate run)
+
+| Gate | Exact command / evidence | Current result |
+| --- | --- | --- |
+| Formatting/check | `cargo fmt --all -- --check`; `cargo check --locked --workspace --all-targets` | **PASS** on current dirty worktree. |
+| Clippy | `cargo clippy --locked --workspace --all-targets -- -D warnings`; `cargo clippy -p p2p-desktop --features gui --locked -- -D warnings`; `cargo clippy -p p2p-desktop --features native --locked -- -D warnings` | **PASS** on current dirty worktree. |
+| Duress/auto-delete/wipe storage tests | `cargo test -p p2p-storage --locked --test vault -- duress_password_unlock_wipes_vault expired_vault_unlock_wipes_vault session_destroy_wipes_vault_best_effort vault_wipe_removes_local_data_best_effort duress_password_can_be_set_and_cleared auto_delete_expiry_can_be_updated` | **PASS (targeted)**: 6 passed, 0 failed. Verifies duress unlock wipes local vault, expired unlock wipes local vault, `Session::destroy()` and `Vault::wipe()` remove local vault data, duress set/clear, and expiry set/clear. |
+| Full `p2p-storage` tests | `cargo test -p p2p-storage --locked` | **Running/incomplete in this session** (background log: `/tmp/opencode/p2p-storage-test.log`). Do not claim pass without final result. |
+| Controller file-transfer regression tests | `cargo test -p p2p-chat --locked --test controller -- configured_scanner_releases_only_after_validation_and_approval encrypted_file_transfer_verifies_integrity_without_claiming_a_scan released_file_is_stored_encrypted_and_quarantine_deleted_only_on_request stalled_transfer_times_out_and_terminal_state_allows_a_new_transfer` | **Flaky/timing-sensitive in this environment**. First run: 1 passed, 3 failed with "setup joined was not met before the timeout". Rerun of 3: 2 passed (`configured_scanner...`, `released_file...`), 1 failed (`stalled_transfer_times_out_and_terminal_state_allows_a_new_transfer`) with "replacement transfer completes was not met before the timeout". Not a clean regression-pass claim. |
+| Wipe semantics wording | Code/docs review: `crates/storage/src/lib.rs`, `docs/STORAGE.md` | Updated to **random+zero best-effort overwrite + crypto-erasure primary, not media-secure erasure**. Not a guarantee on SSD/NVMe, CoW/journaling, snapshots, backups, VMs, swap/page cache, or compromised endpoints. |
+| Supply-chain gates | `cargo audit --no-fetch --stale --file Cargo.lock`; `cargo deny --frozen --manifest-path Cargo.toml check` | **FAIL**. Audit: 3 vulnerabilities (`crypto-bigint` RUSTSEC-2026-0387, `libsqlite3-sys` RUSTSEC-2026-0459, `rsa` RUSTSEC-2023-0071) + 8 warnings. Deny: advisories FAILED, licenses FAILED (`notify` CC0-1.0, `xxhash-rust` BSL-1.0). No policy weakened; owner decision/remediation required. |
+
 ### Claim boundary
 
 These gates establish bounded local source, unit, integration, and earlier-tree

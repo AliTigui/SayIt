@@ -12,7 +12,7 @@ pub(crate) mod transport;
 pub use address::hsid_from_onion_address;
 pub use runtime::{
     ManagedOnionServiceConfig, ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle,
-    TorBridgeMode,
+    TorBridgeMode, pairwise_service_nickname,
 };
 
 /// Per-onion-service status snapshot. The primary service is also reflected in

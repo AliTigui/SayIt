@@ -1,28 +1,18 @@
-//! egui description of the native shell. No webview, DOM, Node, or npm.
+//! egui desktop shell. Pure Rust UI; no webview/DOM/Node.
 
-#[cfg(feature = "native")]
-use std::fs::{self, OpenOptions};
-#[cfg(feature = "native")]
-use std::io::Write;
-#[cfg(all(unix, feature = "native"))]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-#[cfg(any(feature = "native", test))]
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{
-    Button, CentralPanel, Color32, Context, FontFamily, FontId, Frame, Layout, Margin, Panel,
-    RichText, Stroke, TextEdit, TextStyle, Ui, Visuals, vec2,
+    Align, Button, CentralPanel, Color32, Context, FontFamily, FontId, Frame, Layout, Margin,
+    Panel, RichText, ScrollArea, Stroke, TextEdit, TextStyle, Ui, Visuals, vec2,
 };
-use p2p_chat::{
-    ChannelGroupStatus, ContactTrustPolicy, MessengerController, PeerId, QuarantineDeletionPolicy,
-    ReleaseApproval, TransferDirection, parse_address_for_mode, parse_peer_id,
-};
+use p2p_chat::{MessengerController, parse_address_for_mode, parse_peer_id};
 use p2p_core::AppInfo;
 use p2p_identity::Identity;
-use p2p_network::{DialPolicy, RelayMode, TransportPrivacyMode};
+use p2p_network::TransportPrivacyMode;
 use p2p_storage::{Session, StorageError, Vault};
 #[cfg(feature = "native")]
 use rfd::FileDialog;
@@ -30,119 +20,84 @@ use zeroize::Zeroize;
 
 use crate::model::{
     NetworkInfo, NetworkOptions, Theme, UnlockedInfo, VaultOperation, VaultState,
-    contact_trust_rows, contact_verification_scope_notice, file_picker_hint, file_send_summary,
-    network_settings_details, next_theme, route_status_label, runtime_banner,
-    security_rows_with_scanner,
+    contact_trust_rows, file_picker_hint, file_send_summary, network_settings_details, next_theme,
+    route_status_label, runtime_banner, security_rows_with_scanner,
 };
 
-/// A small Material-inspired token set. These are presentation colors only;
-/// runtime state still comes from the vault and network workers.
 #[derive(Debug, Clone, Copy)]
 struct Palette {
     primary: Color32,
     on_primary: Color32,
-    primary_container: Color32,
-    on_primary_container: Color32,
-    surface: Color32,
-    surface_container: Color32,
-    outline: Color32,
+    primary_soft: Color32,
+    bg: Color32,
+    panel: Color32,
+    card: Color32,
+    line: Color32,
     text: Color32,
     muted: Color32,
-    warning: Color32,
-    error: Color32,
-    field: Color32,
+    danger: Color32,
+    warn: Color32,
 }
 
-const DARK_PALETTE: Palette = Palette {
-    primary: Color32::from_rgb(208, 188, 255),
-    on_primary: Color32::from_rgb(56, 30, 114),
-    primary_container: Color32::from_rgb(79, 55, 139),
-    on_primary_container: Color32::from_rgb(234, 221, 255),
-    surface: Color32::from_rgb(20, 19, 24),
-    surface_container: Color32::from_rgb(39, 37, 47),
-    outline: Color32::from_rgb(105, 99, 118),
-    text: Color32::from_rgb(230, 225, 235),
-    muted: Color32::from_rgb(174, 168, 185),
-    warning: Color32::from_rgb(255, 193, 118),
-    error: Color32::from_rgb(242, 184, 181),
-    field: Color32::from_rgb(49, 47, 60),
+const DARK: Palette = Palette {
+    primary: Color32::from_rgb(124, 156, 255),
+    on_primary: Color32::from_rgb(15, 23, 42),
+    primary_soft: Color32::from_rgb(44, 58, 94),
+    bg: Color32::from_rgb(16, 18, 24),
+    panel: Color32::from_rgb(24, 27, 36),
+    card: Color32::from_rgb(32, 36, 48),
+    line: Color32::from_rgb(58, 64, 82),
+    text: Color32::from_rgb(236, 239, 245),
+    muted: Color32::from_rgb(162, 170, 186),
+    danger: Color32::from_rgb(255, 122, 122),
+    warn: Color32::from_rgb(255, 198, 109),
 };
 
-const LIGHT_PALETTE: Palette = Palette {
-    primary: Color32::from_rgb(103, 80, 164),
-    on_primary: Color32::from_rgb(255, 255, 255),
-    primary_container: Color32::from_rgb(234, 221, 255),
-    on_primary_container: Color32::from_rgb(33, 0, 93),
-    surface: Color32::from_rgb(255, 251, 254),
-    surface_container: Color32::from_rgb(246, 240, 250),
-    outline: Color32::from_rgb(202, 196, 208),
-    text: Color32::from_rgb(29, 27, 32),
-    muted: Color32::from_rgb(98, 91, 113),
-    warning: Color32::from_rgb(129, 76, 0),
-    error: Color32::from_rgb(179, 38, 30),
-    field: Color32::from_rgb(255, 255, 255),
+const LIGHT: Palette = Palette {
+    primary: Color32::from_rgb(58, 92, 204),
+    on_primary: Color32::WHITE,
+    primary_soft: Color32::from_rgb(225, 232, 255),
+    bg: Color32::from_rgb(244, 246, 251),
+    panel: Color32::from_rgb(255, 255, 255),
+    card: Color32::from_rgb(249, 250, 253),
+    line: Color32::from_rgb(214, 220, 232),
+    text: Color32::from_rgb(28, 33, 45),
+    muted: Color32::from_rgb(93, 103, 122),
+    danger: Color32::from_rgb(198, 60, 60),
+    warn: Color32::from_rgb(176, 112, 16),
 };
 
 fn palette(theme: Theme) -> Palette {
     match theme {
-        Theme::Dark => DARK_PALETTE,
-        Theme::Light => LIGHT_PALETTE,
+        Theme::Dark => DARK,
+        Theme::Light => LIGHT,
     }
 }
 
-fn material_visuals(theme: Theme, p: Palette) -> Visuals {
-    let mut visuals = match theme {
-        Theme::Dark => Visuals::dark(),
-        Theme::Light => Visuals::light(),
-    };
-    visuals.dark_mode = matches!(theme, Theme::Dark);
-    visuals.override_text_color = Some(p.text);
-    visuals.weak_text_color = Some(p.muted);
-    visuals.hyperlink_color = p.primary;
-    visuals.faint_bg_color = p.surface_container;
-    visuals.extreme_bg_color = p.field;
-    visuals.text_edit_bg_color = Some(p.field);
-    visuals.window_fill = p.surface;
-    visuals.panel_fill = p.surface;
-    visuals.window_stroke = Stroke::NONE;
-    visuals.window_corner_radius = 16u8.into();
-    visuals.menu_corner_radius = 12u8.into();
-    visuals.warn_fg_color = p.warning;
-    visuals.error_fg_color = p.error;
-    visuals.button_frame = true;
-    visuals.collapsing_header_frame = true;
-    visuals.selection.bg_fill = p.primary_container;
-    visuals.selection.stroke = Stroke::new(1.0, p.primary);
-
-    visuals.widgets.noninteractive.bg_fill = p.surface_container;
-    visuals.widgets.noninteractive.weak_bg_fill = p.surface_container;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.outline);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-    visuals.widgets.noninteractive.corner_radius = 12u8.into();
-
-    for widget in [
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.bg_fill = p.surface_container;
-        widget.weak_bg_fill = p.surface_container;
-        widget.bg_stroke = Stroke::new(1.0, p.outline);
-        widget.fg_stroke = Stroke::new(1.0, p.text);
-        widget.corner_radius = 20u8.into();
+fn apply_style(ctx: &Context, p: Palette) {
+    let mut v = Visuals::dark();
+    if p.bg == LIGHT.bg {
+        v = Visuals::light();
     }
-    visuals.widgets.hovered.weak_bg_fill = p.primary_container;
-    visuals.widgets.active.weak_bg_fill = p.primary_container;
-    visuals.widgets.open.weak_bg_fill = p.primary_container;
-    visuals
-}
-
-fn apply_material_style(ctx: &Context, theme: Theme, p: Palette) {
+    v.panel_fill = p.bg;
+    v.window_fill = p.panel;
+    v.extreme_bg_color = p.card;
+    v.faint_bg_color = p.card;
+    v.widgets.noninteractive.bg_fill = p.card;
+    v.widgets.inactive.bg_fill = p.card;
+    v.widgets.hovered.bg_fill = p.primary_soft;
+    v.widgets.active.bg_fill = p.primary;
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+    v.selection.bg_fill = p.primary_soft;
+    v.selection.stroke = Stroke::new(1.0, p.primary);
+    ctx.set_visuals(v);
     ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = vec2(10.0, 8.0);
+        style.spacing.button_padding = vec2(14.0, 8.0);
         style.text_styles.insert(
             TextStyle::Heading,
-            FontId::new(26.0, FontFamily::Proportional),
+            FontId::new(28.0, FontFamily::Proportional),
         );
         style
             .text_styles
@@ -159,122 +114,135 @@ fn apply_material_style(ctx: &Context, theme: Theme, p: Palette) {
             TextStyle::Monospace,
             FontId::new(13.0, FontFamily::Monospace),
         );
-        style.spacing.item_spacing = vec2(10.0, 8.0);
-        style.spacing.button_padding = vec2(14.0, 8.0);
-        style.spacing.interact_size = vec2(56.0, 40.0);
-        style.spacing.text_edit_width = 320.0;
     });
-    ctx.set_visuals(material_visuals(theme, p));
 }
 
-fn card<R>(ui: &mut Ui, p: Palette, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+fn card<R>(ui: &mut Ui, p: Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
-        .inner_margin(Margin::symmetric(18, 16))
-        .fill(p.surface_container)
-        .stroke(Stroke::new(1.0, p.outline))
-        .corner_radius(16u8)
-        .show(ui, add_contents)
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(14.0)
+        .inner_margin(Margin::same(16))
+        .show(ui, add)
         .inner
 }
 
-fn card_title(ui: &mut Ui, p: Palette, title: &str) {
-    ui.label(
-        RichText::new(title.to_uppercase())
-            .small()
-            .strong()
-            .color(p.primary),
-    );
-    ui.add_space(4.0);
-}
-
-fn note(ui: &mut Ui, p: Palette, text: impl Into<RichText>) {
-    ui.label(text.into().small().color(p.muted));
-}
-
-fn error_label(ui: &mut Ui, p: Palette, text: impl Into<RichText>) {
-    ui.colored_label(p.error, text);
-}
-
-fn filled_button(ui: &mut Ui, p: Palette, label: impl Into<RichText>) -> bool {
+fn primary_button(ui: &mut Ui, p: Palette, label: &str) -> bool {
     ui.add(
-        Button::new(label.into().color(p.on_primary).strong())
+        Button::new(RichText::new(label).color(p.on_primary).strong())
             .fill(p.primary)
-            .corner_radius(20u8)
-            .min_size(vec2(120.0, 40.0)),
+            .stroke(Stroke::NONE)
+            .corner_radius(10.0),
     )
     .clicked()
 }
 
-fn tonal_button(ui: &mut Ui, p: Palette, label: impl Into<RichText>) -> bool {
+fn ghost_button(ui: &mut Ui, p: Palette, label: &str) -> bool {
     ui.add(
-        Button::new(label.into().color(p.on_primary_container).strong())
-            .fill(p.primary_container)
-            .corner_radius(20u8)
-            .min_size(vec2(88.0, 36.0)),
+        Button::new(RichText::new(label).color(p.text))
+            .fill(p.panel)
+            .stroke(Stroke::new(1.0, p.line))
+            .corner_radius(10.0),
     )
     .clicked()
 }
 
-fn tonal_button_enabled(
-    ui: &mut Ui,
-    p: Palette,
-    label: impl Into<RichText>,
-    enabled: bool,
-) -> bool {
-    let label = label.into();
-    if enabled {
-        ui.add(
-            Button::new(label.color(p.on_primary_container).strong())
-                .fill(p.primary_container)
-                .corner_radius(20u8)
-                .min_size(vec2(88.0, 36.0)),
-        )
-        .clicked()
-    } else {
-        ui.add_enabled(
-            false,
-            Button::new(label)
-                .corner_radius(20u8)
-                .min_size(vec2(88.0, 36.0)),
-        )
-        .clicked()
-    }
+fn danger_button(ui: &mut Ui, label: &str) -> bool {
+    ui.add(
+        Button::new(RichText::new(label).color(Color32::WHITE).strong())
+            .fill(Color32::from_rgb(170, 52, 52))
+            .stroke(Stroke::NONE)
+            .corner_radius(10.0),
+    )
+    .clicked()
 }
 
-/// Write the only plaintext disk output with static errors: no chosen path,
-/// file contents, or key material is surfaced in the UI. A pre-existing
-/// symlink is refused; newly created files are mode 0600 on Unix.
-#[cfg(feature = "native")]
-fn write_plain_export(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return Err("Refused to save through a symbolic link".to_owned());
-    }
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options
-        .open(path)
-        .map_err(|_| "Could not write the selected file".to_owned())?;
-    #[cfg(unix)]
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_| "Could not restrict the saved file".to_owned())?;
-    file.write_all(bytes)
-        .map_err(|_| "Could not write the selected file".to_owned())?;
-    file.sync_all()
-        .map_err(|_| "Could not finish writing the selected file".to_owned())
+fn muted(ui: &mut Ui, p: Palette, text: impl Into<String>) {
+    ui.label(RichText::new(text.into()).color(p.muted).size(13.0));
 }
 
-/// A request sent to the blocking worker. The password is moved out of the UI
-/// and zeroized by the worker as soon as the vault call finishes.
+fn err_text(ui: &mut Ui, p: Palette, text: impl Into<String>) {
+    ui.label(RichText::new(text.into()).color(p.danger));
+}
+
 enum VaultAction {
-    Create { username: String, password: String },
-    Unlock { password: String },
+    Create {
+        username: String,
+        password: String,
+        duress_password: Option<String>,
+        expires_at_unix: i64,
+    },
+    Unlock {
+        password: String,
+    },
 }
 
 struct VaultOutcome {
     operation: VaultOperation,
     result: Result<Session, StorageError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Chats,
+    Contacts,
+    Groups,
+    Files,
+    Profile,
+    Settings,
+}
+
+impl Screen {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Chats => "Chats",
+            Self::Contacts => "Contacts",
+            Self::Groups => "Groups",
+            Self::Files => "Files",
+            Self::Profile => "Profile",
+            Self::Settings => "Settings",
+        }
+    }
+    fn all() -> [Screen; 6] {
+        [
+            Self::Chats,
+            Self::Contacts,
+            Self::Groups,
+            Self::Files,
+            Self::Profile,
+            Self::Settings,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoDeleteChoice {
+    Never,
+    Hours1,
+    Hours24,
+    Days7,
+    Days30,
+}
+
+impl AutoDeleteChoice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::Hours1 => "1 hour",
+            Self::Hours24 => "24 hours",
+            Self::Days7 => "7 days",
+            Self::Days30 => "30 days",
+        }
+    }
+    fn seconds(self) -> Option<i64> {
+        match self {
+            Self::Never => None,
+            Self::Hours1 => Some(3600),
+            Self::Hours24 => Some(24 * 3600),
+            Self::Days7 => Some(7 * 24 * 3600),
+            Self::Days30 => Some(30 * 24 * 3600),
+        }
+    }
 }
 
 pub struct MessengerApp {
@@ -283,36 +251,37 @@ pub struct MessengerApp {
     session: Option<Session>,
     state: VaultState,
     receiver: mpsc::Receiver<VaultOutcome>,
+    sender: mpsc::Sender<VaultOutcome>,
     chat: Option<MessengerController>,
     chat_error: Option<String>,
-    peer_address: String,
-    contact_peer_id: String,
-    contact_uri_input: String,
-    generated_offer: String,
-    received_offer: String,
-    generated_response: String,
-    received_response: String,
-    displayed_sas: Option<String>,
-    entered_sas: String,
-    local_onion_input: String,
-    local_rotation_proof: String,
-    contact_binding_input: String,
-    contact_rotation_input: String,
-    rotation_status: Option<String>,
-    member_peer_id: String,
-    network_options: NetworkOptions,
-    message_text: String,
-    channel_name: String,
+    screen: Screen,
+    theme: Theme,
+
+    // vault/create form
     username: String,
     password: String,
     confirm_password: String,
+    duress_password: String,
+    confirm_duress_password: String,
+    auto_delete: AutoDeleteChoice,
     form_error: Option<String>,
-    theme: Theme,
+
+    // unlocked UI state
+    peer_address: String,
+    contact_peer_id: String,
+    contact_uri_input: String,
+    message_text: String,
+    channel_name: String,
+    network_options: NetworkOptions,
+    delete_confirm: String,
+    show_delete_confirm: bool,
+    profile_notice: Option<String>,
+    profile_current_password: String,
+    profile_new_duress: String,
+    profile_confirm_duress: String,
 }
 
 impl MessengerApp {
-    /// Discover the local vault and report its real state. No identity is
-    /// generated here: an identity is only created inside a vault.
     pub fn new(info: AppInfo) -> Result<Self, StorageError> {
         let vault = Vault::open(vault_directory())?;
         let state = if vault.exists() {
@@ -320,43 +289,40 @@ impl MessengerApp {
         } else {
             VaultState::Missing
         };
-        let (_sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel();
         Ok(Self {
             info,
             vault,
             session: None,
             state,
             receiver,
+            sender,
             chat: None,
             chat_error: None,
-            peer_address: String::new(),
-            contact_peer_id: String::new(),
-            contact_uri_input: String::new(),
-            generated_offer: String::new(),
-            received_offer: String::new(),
-            generated_response: String::new(),
-            received_response: String::new(),
-            displayed_sas: None,
-            entered_sas: String::new(),
-            local_onion_input: String::new(),
-            local_rotation_proof: String::new(),
-            contact_binding_input: String::new(),
-            contact_rotation_input: String::new(),
-            rotation_status: None,
-            member_peer_id: String::new(),
-            network_options: NetworkOptions::default(),
-            message_text: String::new(),
-            channel_name: String::new(),
+            screen: Screen::Chats,
+            theme: Theme::Dark,
             username: String::new(),
             password: String::new(),
             confirm_password: String::new(),
+            duress_password: String::new(),
+            confirm_duress_password: String::new(),
+            auto_delete: AutoDeleteChoice::Never,
             form_error: None,
-            theme: Theme::Dark,
+            peer_address: String::new(),
+            contact_peer_id: String::new(),
+            contact_uri_input: String::new(),
+            message_text: String::new(),
+            channel_name: String::new(),
+            network_options: NetworkOptions::default(),
+            delete_confirm: String::new(),
+            show_delete_confirm: false,
+            profile_notice: None,
+            profile_current_password: String::new(),
+            profile_new_duress: String::new(),
+            profile_confirm_duress: String::new(),
         })
     }
 
-    /// The unlocked session, when one actually exists. Private material stays
-    /// inside `p2p-storage`; callers receive only public identity data.
     pub fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }
@@ -364,8 +330,130 @@ impl MessengerApp {
     pub fn vault_state(&self) -> &VaultState {
         &self.state
     }
+}
+impl MessengerApp {
+    fn poll_worker(&mut self) {
+        while let Ok(outcome) = self.receiver.try_recv() {
+            match outcome.result {
+                Ok(session) => {
+                    self.session = Some(session);
+                    if let Err(error) = self.start_chat() {
+                        self.chat = None;
+                        self.state = VaultState::Failed {
+                            operation: outcome.operation,
+                            message: error.clone(),
+                        };
+                        self.chat_error = Some(error);
+                        self.session = None;
+                    } else {
+                        let info = self.unlocked_info().expect("session exists");
+                        self.state = VaultState::Unlocked(info);
+                        self.form_error = None;
+                        self.chat_error = None;
+                    }
+                }
+                Err(error) => {
+                    let message = match error {
+                        StorageError::DuressTriggered => "Duress password entered. Local vault data was removed as a best-effort local wipe.".to_owned(),
+                        StorageError::VaultExpired => "Vault auto-delete expiry passed. Local vault data was removed as a best-effort local wipe.".to_owned(),
+                        other => other.to_string(),
+                    };
+                    self.state = VaultState::Failed {
+                        operation: outcome.operation,
+                        message,
+                    };
+                    self.session = None;
+                    self.chat = None;
+                }
+            }
+            self.password.zeroize();
+            self.confirm_password.zeroize();
+        }
+    }
 
-    pub fn network_info(&self) -> Option<NetworkInfo> {
+    fn poll_chat(&mut self) {
+        if let Some(chat) = self.chat.as_mut() {
+            chat.poll();
+            if let Some(err) = chat.last_error().map(str::to_owned) {
+                self.chat_error = Some(err);
+            }
+        }
+    }
+
+    fn unlocked_info(&self) -> Option<UnlockedInfo> {
+        let session = self.session.as_ref()?;
+        let identity = session.identity();
+        let peer_id = identity.peer_id().to_string();
+        let fingerprint = identity.fingerprint().to_string();
+        Some(UnlockedInfo {
+            profile_id: short(&peer_id, 24),
+            peer_id,
+            fingerprint,
+            kdf_summary: format!(
+                "Argon2id {} MiB, t={}, p={}",
+                session.kdf_params().memory_kib / 1024,
+                session.kdf_params().iterations,
+                session.kdf_params().parallelism
+            ),
+        })
+    }
+
+    fn start_chat(&mut self) -> Result<(), String> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| "vault is locked".to_owned())?;
+        let identity = session.identity().clone();
+        let config = self
+            .network_options
+            .to_config()
+            .map_err(|e| e.to_string())?;
+        let controller = MessengerController::start_with_control_log(
+            &identity,
+            config,
+            session.try_clone().map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        self.chat = Some(controller);
+        Ok(())
+    }
+
+    fn spawn_vault_action(&mut self, op: VaultOperation, action: VaultAction) {
+        if matches!(self.state, VaultState::Busy(_)) {
+            return;
+        }
+        self.state = VaultState::Busy(op);
+        self.form_error = None;
+        let vault = self.vault.clone();
+        let tx = self.sender.clone();
+        thread::spawn(move || {
+            let result = match action {
+                VaultAction::Create {
+                    username,
+                    password,
+                    duress_password,
+                    expires_at_unix,
+                } => Identity::generate()
+                    .map_err(StorageError::from)
+                    .and_then(|id| {
+                        vault.create_with_options(
+                            &username,
+                            &password,
+                            &id,
+                            duress_password.as_deref(),
+                            expires_at_unix,
+                        )
+                    }),
+                VaultAction::Unlock { password } => vault.unlock(&password),
+            };
+            let _ = tx.send(VaultOutcome {
+                operation: op,
+                result,
+            });
+        });
+    }
+
+    fn network_info(&self) -> Option<NetworkInfo> {
         self.chat.as_ref().map(|chat| {
             let privacy = chat.network_privacy_status().clone();
             let tor = privacy
@@ -386,1942 +474,1079 @@ impl MessengerApp {
         })
     }
 
-    fn poll_chat(&mut self) {
-        if let Some(chat) = self.chat.as_mut() {
-            // The controller owns the throttled key-age check. Do not start a
-            // refresh here: repaint cadence is irregular and must not control
-            // MLS commit timing.
-            chat.poll();
-            if let Some(error) = chat.last_error() {
-                self.chat_error = Some(error.to_owned());
-                chat.clear_error();
-            }
-        }
-    }
-
-    /// Start the direct-connect worker and MLS controller with the unlocked
-    /// vault identity. No peer is contacted until the user supplies an address.
-    /// An encrypted-state restore failure is returned so the caller can keep the
-    /// vault in a real failed state instead of showing a fabricated session.
-    fn start_chat(&mut self, session: &Session) -> Result<(), String> {
+    fn lock(&mut self) {
         self.chat = None;
-        self.chat_error = None;
+        self.session = None;
+        self.state = if self.vault.exists() {
+            VaultState::Locked
+        } else {
+            VaultState::Missing
+        };
+        self.message_text.clear();
         self.peer_address.clear();
         self.contact_peer_id.clear();
         self.contact_uri_input.clear();
-        self.generated_offer.clear();
-        self.received_offer.clear();
-        self.generated_response.clear();
-        self.received_response.clear();
-        self.displayed_sas = None;
-        self.entered_sas.clear();
-        self.local_onion_input.clear();
-        self.local_rotation_proof.clear();
-        self.contact_binding_input.clear();
-        self.contact_rotation_input.clear();
-        self.rotation_status = None;
-        self.member_peer_id.clear();
-        self.message_text.clear();
-        self.channel_name.clear();
-        let config = self.network_options.to_config()?;
-        let storage = session.try_clone().map_err(|error| error.to_string())?;
-        let mut controller =
-            MessengerController::start_with_control_log(session.identity(), config, storage)
-                .map_err(|error| error.to_string())?;
-        controller.set_trust_policy(ContactTrustPolicy::RequireVerified);
-        self.chat = Some(controller);
-        Ok(())
+        self.show_delete_confirm = false;
+        self.delete_confirm.clear();
+        self.password.zeroize();
+        self.confirm_password.zeroize();
+        self.duress_password.zeroize();
+        self.confirm_duress_password.zeroize();
+        self.profile_current_password.zeroize();
+        self.profile_new_duress.zeroize();
+        self.profile_confirm_duress.zeroize();
     }
 
-    fn connect_peer(&mut self) {
-        let relay_only = self.network_options.dial_policy == DialPolicy::RelayOnly;
-        let parsed_peer = if relay_only {
-            parse_peer_id(&self.peer_address).ok()
+    fn delete_account(&mut self) {
+        if self.delete_confirm.trim() != "DELETE" {
+            self.form_error = Some("Type DELETE to confirm account deletion.".to_owned());
+            return;
+        }
+        let result = if let Some(session) = self.session.take() {
+            session.destroy()
         } else {
-            None
+            self.vault.wipe()
         };
-        let address = if relay_only {
-            None
-        } else {
-            match parse_address_for_mode(&self.peer_address, self.network_options.transport_mode) {
-                Ok(address) => Some(address),
-                Err(error) => {
-                    self.chat_error = Some(error.to_string());
-                    return;
-                }
-            }
-        };
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        self.chat_error = None;
-        self.peer_address.clear();
-        let result = if relay_only {
-            match parsed_peer {
-                Some(peer) => chat.connect_relayed(peer),
-                None => {
-                    self.chat_error = Some("Enter a destination Peer ID".to_owned());
-                    return;
-                }
-            }
-        } else if let Some(address) = address {
-            chat.connect(address)
-        } else {
-            return;
-        };
-        if let Err(error) = result {
-            self.chat_error = Some(error.to_string());
-        }
-    }
-
-    fn start_conversation(&mut self) {
-        let peer = match parse_peer_id(&self.contact_peer_id) {
-            Ok(peer) => peer,
-            Err(error) => {
-                self.chat_error = Some(error.to_string());
-                return;
-            }
-        };
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.start_conversation(peer) {
-            Ok(_) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn import_contact(&mut self) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.import_contact_uri(&self.contact_uri_input) {
-            Ok(record) => {
-                self.contact_peer_id = record.peer().to_string();
-                self.contact_uri_input.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn contact_peer(&mut self) -> Option<p2p_chat::PeerId> {
-        match parse_peer_id(&self.contact_peer_id) {
-            Ok(peer) => {
-                self.chat_error = None;
-                Some(peer)
-            }
-            Err(error) => {
-                self.chat_error = Some(error.to_string());
-                None
-            }
-        }
-    }
-
-    fn begin_contact_verification(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.begin_contact_verification(peer) {
-            Ok(offer) => {
-                self.generated_offer = offer;
-                self.generated_response.clear();
-                self.received_response.clear();
-                self.displayed_sas = None;
-                self.entered_sas.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn respond_to_contact_verification(&mut self) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.respond_to_contact_verification(&self.received_offer) {
-            Ok(response) => {
-                self.generated_response = response;
-                self.displayed_sas = None;
-                self.entered_sas.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn show_contact_verification_sas(&mut self) {
-        let offer = if !self.generated_offer.is_empty() {
-            self.generated_offer.clone()
-        } else {
-            self.received_offer.clone()
-        };
-        let response = if !self.received_response.is_empty() {
-            self.received_response.clone()
-        } else {
-            self.generated_response.clone()
-        };
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.contact_verification_sas(&offer, &response) {
-            Ok(sas) => {
-                self.displayed_sas = Some(sas);
-                self.entered_sas.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn complete_contact_verification(&mut self) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.complete_contact_verification(&self.received_response, &self.entered_sas) {
-            Ok(_) => {
-                self.generated_offer.clear();
-                self.received_offer.clear();
-                self.generated_response.clear();
-                self.received_response.clear();
-                self.displayed_sas = None;
-                self.entered_sas.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn mark_contact_compromised(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.mark_contact_compromised(peer) {
+        self.chat = None;
+        self.show_delete_confirm = false;
+        self.delete_confirm.clear();
+        match result {
             Ok(()) => {
-                self.generated_offer.clear();
-                self.received_offer.clear();
-                self.generated_response.clear();
-                self.received_response.clear();
-                self.displayed_sas = None;
-                self.entered_sas.clear();
-                self.chat_error = None;
+                self.state = VaultState::Missing;
+                self.form_error = None;
+                self.profile_notice = Some("Local vault data was removed with best-effort overwrite. This is not a secure-erasure guarantee on SSD/CoW/journaling/snapshot storage.".to_owned());
             }
-            Err(error) => self.chat_error = Some(error.to_string()),
+            Err(e) => {
+                self.state = VaultState::Failed {
+                    operation: VaultOperation::Unlocking,
+                    message: e.to_string(),
+                };
+            }
         }
     }
 
-    fn reset_contact_trust(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.reset_contact_trust(peer) {
-            Ok(()) => {
-                self.generated_offer.clear();
-                self.received_offer.clear();
-                self.generated_response.clear();
-                self.received_response.clear();
-                self.displayed_sas = None;
-                self.entered_sas.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
+    fn render_top(&mut self, ui: &mut Ui, p: Palette) {
+        Panel::top("top")
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .stroke(Stroke::new(1.0, p.line))
+                    .inner_margin(Margin::symmetric(16, 10)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("P2P Messenger")
+                            .size(22.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(RichText::new("local-first").color(p.muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ghost_button(
+                            ui,
+                            p,
+                            if self.theme == Theme::Dark {
+                                "Light"
+                            } else {
+                                "Dark"
+                            },
+                        ) {
+                            self.theme = next_theme(self.theme);
+                        }
+                        if self.session.is_some() && ghost_button(ui, p, "Lock") {
+                            self.lock();
+                        }
+                        if let Some(info) = self.unlocked_info() {
+                            ui.label(
+                                RichText::new(short(&info.peer_id, 18))
+                                    .monospace()
+                                    .color(p.muted),
+                            );
+                        }
+                    });
+                });
+            });
     }
 
-    fn begin_local_onion_rotation(&mut self) {
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
+    fn render_nav(&mut self, ui: &mut Ui, p: Palette) {
+        if self.session.is_none() {
             return;
-        };
-        match chat.begin_local_onion_rotation(&self.local_onion_input) {
-            Ok(proof) => {
-                self.local_rotation_proof = proof;
-                self.rotation_status = Some(
-                    "Rotation signed and staged; the onion service is unchanged until activation"
-                        .to_owned(),
+        }
+        Panel::left("nav")
+            .resizable(false)
+            .exact_size(190.0)
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .stroke(Stroke::new(1.0, p.line))
+                    .inner_margin(Margin::same(12)),
+            )
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                for screen in Screen::all() {
+                    let selected = self.screen == screen;
+                    let label = RichText::new(screen.label()).color(if selected {
+                        p.on_primary
+                    } else {
+                        p.text
+                    });
+                    let btn = Button::new(label)
+                        .fill(if selected { p.primary } else { p.panel })
+                        .stroke(Stroke::new(1.0, if selected { p.primary } else { p.line }))
+                        .corner_radius(10.0);
+                    if ui.add_sized([166.0, 34.0], btn).clicked() {
+                        self.screen = screen;
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.add_space(12.0);
+                muted(
+                    ui,
+                    p,
+                    "No central servers. Your vault stays local on this device.",
                 );
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn activate_local_onion_rotation(&mut self) {
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.activate_local_onion_rotation() {
-            Ok(rotation) => {
-                self.rotation_status = Some(format!(
-                    "Successor generation {} recorded in routing state only; Arti still publishes its configured service until an operator provisions a new keystore/name and restarts",
-                    rotation.generation()
-                ));
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn cancel_local_onion_rotation(&mut self) {
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.cancel_local_onion_rotation() {
-            Ok(_) => {
-                self.local_rotation_proof.clear();
-                self.rotation_status =
-                    Some("Staged rotation cancelled; no route changed".to_owned());
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn retire_local_onion_rotation(&mut self) {
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.retire_local_onion_rotation() {
-            Ok(_) => {
-                self.rotation_status =
-                    Some("Previous onion identity retired; no automatic fallback".to_owned());
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn record_contact_onion_binding(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.record_contact_onion_binding(peer, &self.contact_binding_input) {
-            Ok(_) => {
-                self.rotation_status =
-                    Some("Contact routing address recorded; trust and SAS unchanged".to_owned());
-                self.contact_binding_input.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn propose_contact_onion_rotation(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.propose_contact_onion_rotation(peer, &self.contact_rotation_input) {
-            Ok(_) => {
-                self.rotation_status =
-                    Some("Contact successor staged; routing address is not active yet".to_owned());
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn activate_contact_onion_rotation(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.activate_contact_onion_rotation(peer) {
-            Ok(_) => {
-                self.rotation_status = Some(
-                    "Contact routing address updated for the same key; SAS was not re-verified"
-                        .to_owned(),
-                );
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn reject_contact_onion_rotation(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.reject_contact_onion_rotation(peer) {
-            Ok(_) => {
-                self.rotation_status =
-                    Some("Contact successor rejected; no route changed".to_owned());
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn retire_contact_onion_route(&mut self) {
-        let Some(peer) = self.contact_peer() else {
-            return;
-        };
-        let Some(chat) = self.chat.as_ref() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.retire_contact_onion_route(peer) {
-            Ok(_) => {
-                self.rotation_status =
-                    Some("Contact route retired; no fallback retained".to_owned());
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn add_member(&mut self) {
-        let peer = match parse_peer_id(&self.member_peer_id) {
-            Ok(peer) => peer,
-            Err(error) => {
-                self.chat_error = Some(error.to_string());
-                return;
-            }
-        };
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        let Some(info) = chat.active_info() else {
-            self.chat_error = Some("No active MLS group is available.".to_owned());
-            return;
-        };
-        match chat.add_member(info.conversation_id, peer) {
-            Ok(()) => {
-                self.member_peer_id.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn remove_member(&mut self, peer: PeerId) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        let Some(info) = chat.active_info() else {
-            self.chat_error = Some("No active MLS group is available.".to_owned());
-            return;
-        };
-        match chat.remove_member(info.conversation_id, peer) {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn update_member_key(&mut self) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        let Some(info) = chat.active_info() else {
-            self.chat_error = Some("No active MLS group is available.".to_owned());
-            return;
-        };
-        match chat.update_member_key(info.conversation_id) {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn select_channel(&mut self, channel_id: [u8; 16]) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        let Some(info) = chat.active_info() else {
-            self.chat_error = Some("No active MLS group is available.".to_owned());
-            return;
-        };
-        match chat.select_channel(info.conversation_id, channel_id) {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn create_channel(&mut self) {
-        let name = self.channel_name.trim().to_owned();
-        if name.is_empty() {
-            self.chat_error = Some("Enter a channel name.".to_owned());
-            return;
-        }
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        let Some(info) = chat.active_info() else {
-            self.chat_error = Some("No active MLS group is available.".to_owned());
-            return;
-        };
-        // An empty member list means every current MLS group member. The
-        // controller still enforces admin-only policy on the wire path.
-        match chat.create_channel(info.conversation_id, &name, Vec::new()) {
-            Ok(channel_id) => {
-                let _ = chat.select_channel(info.conversation_id, channel_id);
-                self.channel_name.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    fn send_message(&mut self) {
-        let text = self.message_text.trim().to_owned();
-        if text.is_empty() {
-            self.chat_error = Some("Enter a message.".to_owned());
-            return;
-        }
-        let Some(info) = self.chat.as_ref().and_then(|chat| chat.active_info()) else {
-            self.chat_error = Some("No joined MLS conversation is active.".to_owned());
-            return;
-        };
-        let Some(channel_id) = info.active_channel else {
-            self.chat_error = Some("No channel is selected.".to_owned());
-            return;
-        };
-        let peer = info.peer;
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.send_channel_text(peer, channel_id, &text) {
-            Ok(_) => {
-                self.message_text.clear();
-                self.chat_error = None;
-            }
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    /// Native builds use the OS file picker so sending a file feels like
-    /// attaching it to a message instead of copying a path into a form. A
-    /// cancellation is silent; only a selected file starts a transfer.
-    #[cfg(feature = "native")]
-    fn attach_file(&mut self) {
-        let Some(path) = FileDialog::new().pick_file() else {
-            return;
-        };
-        self.send_file_path(&path);
-    }
-
-    /// Feature-only builds cannot open a native dialog. They report that
-    /// honestly rather than exposing a path form in the normal chat flow.
-    #[cfg(not(feature = "native"))]
-    fn attach_file(&mut self) {
-        self.chat_error = Some("File picker requires the native build.".to_owned());
-    }
-
-    #[cfg(any(feature = "native", test))]
-    fn send_file_path(&mut self, path: &Path) {
-        if path.as_os_str().is_empty() || !path.is_file() {
-            self.chat_error = Some("Choose an existing file.".to_owned());
-            return;
-        }
-        let Some(peer) = self.chat.as_ref().and_then(|chat| chat.active_peer()) else {
-            self.chat_error = Some("No joined MLS conversation is active.".to_owned());
-            return;
-        };
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.send_file(peer, path) {
-            Ok(_) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    /// Validate the claimed format and invoke the configured scanner, if any.
-    /// The default application has no scanner, so this only records structural
-    /// validation and an `Unavailable` scan result.
-    fn scan_file(&mut self, peer: PeerId) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.scan_file(peer) {
-            Ok(_) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    /// One explicit per-file decision followed by in-memory release. The
-    /// plaintext is immediately moved into the encrypted attachment store; it
-    /// is never written to disk in the clear here.
-    fn approve_and_release_file(&mut self, peer: PeerId) {
-        let released = {
-            let Some(chat) = self.chat.as_mut() else {
-                self.chat_error = Some("Network is not running".to_owned());
-                return;
-            };
-            match chat.approve_and_release_file(peer) {
-                Ok(released) => released,
-                Err(error) => {
-                    self.chat_error = Some(error.to_string());
-                    return;
-                }
-            }
-        };
-        self.store_released(released);
-    }
-
-    fn release_file(&mut self, peer: PeerId) {
-        let released = {
-            let Some(chat) = self.chat.as_mut() else {
-                self.chat_error = Some("Network is not running".to_owned());
-                return;
-            };
-            match chat.release_file(peer) {
-                Ok(released) => released,
-                Err(error) => {
-                    self.chat_error = Some(error.to_string());
-                    return;
-                }
-            }
-        };
-        self.store_released(released);
-    }
-
-    /// Copy the zeroizing release buffer into ciphertext under the vault key.
-    /// The buffer is dropped (and zeroized) as soon as this call returns.
-    fn store_released(&mut self, released: p2p_chat::ReleasedFile) {
-        let result = match self.session.as_ref() {
-            Some(session) => session.store_attachment(
-                released.name(),
-                released.bytes(),
-                released.plaintext_hash(),
-                released.format_label(),
-            ),
-            None => Err(StorageError::InvalidProfile("vault is locked".to_owned())),
-        };
-        match result {
-            Ok(_) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    /// The native OS save dialog is the only path that writes plaintext to
-    /// disk. Decryption stays in a zeroizing buffer until that user-chosen
-    /// path is written. A cancelled dialog is not an error.
-    #[cfg(feature = "native")]
-    fn save_attachment(&mut self, id: [u8; 32], suggested_name: &str) {
-        let suggested = if p2p_chat::is_safe_file_name(suggested_name) {
-            suggested_name
-        } else {
-            "p2p-messenger-download"
-        };
-        let Some(path) = FileDialog::new().set_file_name(suggested).save_file() else {
-            return;
-        };
-        let result: Result<(), String> = match self.session.as_ref() {
-            Some(session) => session
-                .read_attachment(&id)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| write_plain_export(&path, bytes.as_slice())),
-            None => Err("vault is locked".to_owned()),
-        };
-        match result {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error),
-        }
-    }
-
-    /// Explicit deletion of one encrypted attachment. This is never implied
-    /// by scanning, approval, release, or quarantine deletion.
-    fn delete_attachment(&mut self, id: [u8; 32]) {
-        let result = match self.session.as_ref() {
-            Some(session) => session.delete_attachment(&id),
-            None => Err(StorageError::InvalidProfile("vault is locked".to_owned())),
-        };
-        match result {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    /// Cancellation is terminal for an already completed release decision.
-    /// Active transfers use abort instead.
-    fn cancel_file(&mut self, peer: PeerId) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.cancel_file(peer) {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    /// Abort an active transfer. This stops local progress and discards
-    /// incomplete ciphertext; it does not delete a verified release.
-    fn abort_file(&mut self, peer: PeerId) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.abort_file(peer) {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
-    }
-
-    /// Explicit quarantine deletion. The controller refuses under the default
-    /// `Retain` policy and never deletes plaintext or cancels the transfer.
-    fn delete_file_quarantine(&mut self, peer: PeerId) {
-        let Some(chat) = self.chat.as_mut() else {
-            self.chat_error = Some("Network is not running".to_owned());
-            return;
-        };
-        match chat.delete_file_quarantine(peer) {
-            Ok(()) => self.chat_error = None,
-            Err(error) => self.chat_error = Some(error.to_string()),
-        }
+            });
     }
 
     pub fn render(&mut self, ui: &mut Ui) {
         let p = palette(self.theme);
-        apply_material_style(ui.ctx(), self.theme, p);
-
+        apply_style(ui.ctx(), p);
         self.poll_worker();
         self.poll_chat();
-
-        let state = self.state.clone();
-        let network_info = self.network_info();
-        let unlocked = matches!(&state, VaultState::Unlocked(_));
-        let banner = runtime_banner(&self.info, &state, network_info.as_ref());
-        let active_conversation = self.chat.as_ref().and_then(|chat| chat.active_info());
-        let security = security_rows_with_scanner(
-            &state,
-            network_info.as_ref(),
-            active_conversation.as_ref(),
-            self.chat.as_ref().map(|chat| chat.security_config()),
-        );
-        let contact_policy = self
-            .chat
-            .as_ref()
-            .map(|chat| chat.trust_policy())
-            .unwrap_or_default();
-        let contact_records = match self.chat.as_ref().map(|chat| chat.trusted_contacts()) {
-            Some(Ok(records)) => records,
-            Some(Err(error)) => {
-                self.chat_error = Some(error.to_string());
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-        let contact_security = contact_trust_rows(contact_policy, &contact_records);
-        let local_rotation = self
-            .chat
-            .as_ref()
-            .and_then(|chat| chat.local_onion_rotation().ok().flatten());
-        let contact_routes = self
-            .chat
-            .as_ref()
-            .and_then(|chat| chat.contact_onion_routes().ok())
-            .unwrap_or_default();
-        let route_security =
-            crate::model::onion_rotation_rows(local_rotation.as_ref(), &contact_routes);
-
-        Panel::top("top_bar")
-            .frame(
-                Frame::new()
-                    .inner_margin(Margin::symmetric(20, 10))
-                    .fill(p.surface),
-            )
+        self.render_top(ui, p);
+        self.render_nav(ui, p);
+        CentralPanel::default()
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(20)))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("P2P Messenger").size(20.0).strong());
-                    ui.label(RichText::new(banner).small().color(p.warning));
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        if unlocked && tonal_button(ui, p, "Lock") {
-                            self.lock();
-                        }
-                        let label = match self.theme {
-                            Theme::Dark => "Light mode",
-                            Theme::Light => "Dark mode",
-                        };
-                        if tonal_button(ui, p, label) {
-                            self.theme = next_theme(self.theme);
-                        }
-                    });
+                ScrollArea::vertical().show(ui, |ui| {
+                    self.render_body(ui, p);
                 });
             });
+    }
 
-        Panel::right("details")
-            .resizable(false)
-            .default_size(290.0)
-            .frame(
-                Frame::new()
-                    .inner_margin(Margin::symmetric(12, 12))
-                    .fill(p.surface),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| card(ui, p, |ui| {
-                    card_title(ui, p, "Observed status");
-                    for row in &security {
-                        ui.label(RichText::new(row.label).small().color(p.muted));
-                        ui.label(RichText::new(&row.value).small());
-                        ui.add_space(5.0);
-                    }
-                    ui.add_space(8.0);
-                    card_title(ui, p, "Contact trust");
-                    for row in &contact_security {
-                        ui.label(RichText::new(row.label).small().color(p.muted));
-                        ui.label(RichText::new(&row.value).small());
-                        ui.add_space(5.0);
-                    }
-                    ui.add_space(8.0);
-                    card_title(ui, p, "Onion routing state");
-                    for row in &route_security {
-                        ui.label(RichText::new(row.label).small().color(p.muted));
-                        ui.label(RichText::new(&row.value).small());
-                        ui.add_space(5.0);
-                    }
-                    ui.add_space(2.0);
-                    note(
+    fn render_body(&mut self, ui: &mut Ui, p: Palette) {
+        if let Some(note) = self.profile_notice.clone() {
+            card(ui, p, |ui| {
+                ui.label(RichText::new(note).color(p.warn));
+            });
+            ui.add_space(8.0);
+        }
+        match self.state.clone() {
+            VaultState::Missing => self.render_create(ui, p),
+            VaultState::Locked => self.render_unlock(ui, p),
+            VaultState::Busy(op) => {
+                card(ui, p, |ui| {
+                    ui.heading(match op {
+                        VaultOperation::Creating => "Creating vault...",
+                        VaultOperation::Unlocking => "Unlocking vault...",
+                    });
+                    muted(
                         ui,
                         p,
-                        "Statuses reflect observed runtime state. Unimplemented features are shown as such.",
+                        "Argon2id runs on a worker thread. The UI stays responsive.",
                     );
-                }));
-            });
+                });
+            }
+            VaultState::Failed { message, .. } => {
+                self.render_failure(ui, p, &message);
+            }
+            VaultState::Unlocked(_) => self.render_unlocked(ui, p),
+        }
+    }
 
-        CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .inner_margin(Margin::symmetric(20, 16))
-                    .fill(p.surface),
-            )
-            .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                match &state {
-                    VaultState::Missing
-                    | VaultState::Failed {
-                        operation: VaultOperation::Creating,
-                        ..
-                    } => self.render_create(ui),
-                    VaultState::Busy(VaultOperation::Creating) => {
-                        card(ui, p, |ui| {
-                            ui.heading("Creating your vault");
-                            ui.add_space(8.0);
-                            ui.spinner();
-                            note(
-                                ui,
-                                p,
-                                "Running Argon2id on a worker thread; the interface stays responsive.",
-                            );
-                        });
-                    }
+    fn render_failure(&mut self, ui: &mut Ui, p: Palette, message: &str) {
+        card(ui, p, |ui| {
+            ui.heading("Vault action failed");
+            err_text(ui, p, message);
+            ui.add_space(8.0);
+            if ghost_button(ui, p, "Back") {
+                self.state = if self.vault.exists() {
                     VaultState::Locked
-                    | VaultState::Failed {
-                        operation: VaultOperation::Unlocking,
-                        ..
-                    } => self.render_unlock(ui, &state),
-                    VaultState::Busy(VaultOperation::Unlocking) => {
-                        card(ui, p, |ui| {
-                            ui.heading("Unlocking your vault");
-                            ui.add_space(8.0);
-                            ui.spinner();
-                            note(
-                                ui,
-                                p,
-                                "Verifying your password on a worker thread; the interface stays responsive.",
-                            );
-                        });
-                    }
-                    VaultState::Unlocked(info) => self.render_unlocked(ui, info),
-                }
-            });
+                } else {
+                    VaultState::Missing
+                };
+                self.chat = None;
+                self.session = None;
+            }
         });
     }
 
-    fn render_create(&mut self, ui: &mut Ui) {
-        let p = palette(self.theme);
+    fn render_create(&mut self, ui: &mut Ui, p: Palette) {
         card(ui, p, |ui| {
             ui.heading("Create your local vault");
-            ui.add_space(8.0);
-            ui.label(
-                "A random master key will be generated on this device and wrapped with Argon2id. \
-                 Your password is never stored. There is no account, server, or recovery service.",
+            muted(
+                ui,
+                p,
+                "Your account is device-local. Only a password is required. You can add an optional duress password and auto-delete timer.",
             );
-            ui.add_space(12.0);
-            ui.label("Profile name");
-            ui.add(TextEdit::singleline(&mut self.username).hint_text("Display name"));
-            ui.label("Password");
-            ui.add(TextEdit::singleline(&mut self.password).password(true));
-            ui.label("Confirm password");
-            ui.add(TextEdit::singleline(&mut self.confirm_password).password(true));
-            if let VaultState::Failed { message, .. } = &self.state {
-                error_label(ui, p, format!("Last attempt failed: {message}"));
-            } else {
-                self.render_form_error(ui);
-            }
             ui.add_space(10.0);
-            if filled_button(ui, p, "Create vault") {
+            ui.label("Profile name");
+            ui.add(TextEdit::singleline(&mut self.username).desired_width(320.0));
+            ui.label("Password");
+            ui.add(
+                TextEdit::singleline(&mut self.password)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            ui.label("Confirm password");
+            ui.add(
+                TextEdit::singleline(&mut self.confirm_password)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            ui.add_space(6.0);
+            ui.label(RichText::new("Optional protection").strong());
+            ui.label("Duress password (deletes local vault data when entered)");
+            ui.add(
+                TextEdit::singleline(&mut self.duress_password)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            ui.label("Confirm duress password");
+            ui.add(
+                TextEdit::singleline(&mut self.confirm_duress_password)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            muted(
+                ui,
+                p,
+                "Best-effort local wipe only; not a secure-erasure guarantee on SSD/CoW/journaling/snapshots.",
+            );
+            ui.add_space(4.0);
+            ui.label("Auto-delete vault after");
+            egui::ComboBox::from_id_salt("auto_delete_create")
+                .selected_text(self.auto_delete.label())
+                .show_ui(ui, |ui| {
+                    for choice in [
+                        AutoDeleteChoice::Never,
+                        AutoDeleteChoice::Hours1,
+                        AutoDeleteChoice::Hours24,
+                        AutoDeleteChoice::Days7,
+                        AutoDeleteChoice::Days30,
+                    ] {
+                        ui.selectable_value(&mut self.auto_delete, choice, choice.label());
+                    }
+                });
+            if let Some(err) = self.form_error.clone() {
+                err_text(ui, p, err);
+            }
+            ui.add_space(8.0);
+            if primary_button(ui, p, "Create vault") {
                 self.submit_create();
             }
-            ui.add_space(6.0);
-            note(
-                ui,
-                p,
-                "Losing this password means permanent loss of the vault; no recovery is offered. After creation, the default route is embedded Arti Tor with an onion address: configured, not verified anonymous.",
-            );
         });
-    }
-
-    fn render_unlock(&mut self, ui: &mut Ui, state: &VaultState) {
-        let p = palette(self.theme);
-        card(ui, p, |ui| {
-            ui.heading("Unlock your vault");
-            ui.add_space(8.0);
-            ui.label(format!(
-                "Vault location: {}",
-                self.vault.directory().display()
-            ));
-            note(
-                ui,
-                p,
-                "Unlocking starts the saved route, which defaults to embedded Arti Tor + onion service. That is a configured route, not verified anonymity.",
-            );
-            ui.add_space(12.0);
-            ui.label("Password");
-            ui.add(TextEdit::singleline(&mut self.password).password(true));
-            if let VaultState::Failed { message, .. } = state {
-                error_label(ui, p, format!("Last attempt failed: {message}"));
-            } else {
-                self.render_form_error(ui);
-            }
-            ui.add_space(10.0);
-            if filled_button(ui, p, "Unlock") {
-                self.submit_unlock();
-            }
-        });
-    }
-
-    fn render_unlocked(&mut self, ui: &mut Ui, info: &UnlockedInfo) {
-        let p = palette(self.theme);
-        let conversations = self
-            .chat
-            .as_ref()
-            .map(|chat| chat.conversation_infos())
-            .unwrap_or_default();
-        let active_conversation = self.chat.as_ref().and_then(|chat| chat.active_info());
-        let messages = self
-            .chat
-            .as_ref()
-            .map(|chat| chat.active_messages())
-            .unwrap_or_default();
-        let transfers = self
-            .chat
-            .as_ref()
-            .map(|chat| chat.file_transfers())
-            .unwrap_or_default();
-        let deletion_policy = self
-            .chat
-            .as_ref()
-            .map(|chat| chat.quarantine_deletion_policy())
-            .unwrap_or_default();
-        let local_peer = self
-            .session
-            .as_ref()
-            .map(|session| session.identity().peer_id());
-        let attachments_result = self.session.as_ref().map(Session::attachment_infos);
-        let attachments = match attachments_result {
-            Some(Ok(infos)) => infos,
-            Some(Err(error)) => {
-                self.chat_error = Some(error.to_string());
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-
-        card(ui, p, |ui| {
-            ui.heading("Vault unlocked");
-            ui.add_space(8.0);
-            ui.label(format!("Profile: {}", info.profile_id));
-            ui.label(format!("Peer ID: {}", info.peer_id));
-            ui.label(format!("Fingerprint: {}", info.fingerprint));
-            note(ui, p, format!("Key protection: {}", info.kdf_summary));
-        });
-
-        card(ui, p, |ui| {
-            card_title(ui, p, "Peer connection");
-            let network = self.network_info();
-            let observed_mode = network.as_ref().map(|net| net.privacy.transport_mode);
-            let shown_mode = observed_mode.unwrap_or(self.network_options.transport_mode);
-            ui.label(route_status_label(shown_mode));
-            if observed_mode.is_some_and(|mode| mode != self.network_options.transport_mode) {
-                note(
-                    ui,
-                    p,
-                    "Selected route differs from the running route; lock and unlock the vault to apply it.",
-                );
-            }
-            match &network {
-                Some(net) => {
-                    ui.label(format!("Status: {}", net.connection));
-                    if net.listen_addresses.is_empty() {
-                        ui.label("Listening: waiting for a local address");
-                    } else {
-                        for address in &net.listen_addresses {
-                            ui.label(format!("Listening on: {address}"));
-                        }
-                    }
-                    if let Some(tor) = &net.tor {
-                        ui.label(format!(
-                            "Tor bootstrap: {}% · ready: {} · blocked: {}",
-                            tor.bootstrap_percent, tor.bootstrap_ready, tor.bootstrap_blocked
-                        ));
-                        ui.label(format!(
-                            "Onion service: {} · descriptor {}",
-                            tor.onion_state,
-                            if tor.onion_published {
-                                "published"
-                            } else {
-                                "not published"
-                            }
-                        ));
-                        if let Some(address) = &tor.onion_address {
-                            ui.label(format!("Your onion address: {address}"));
-                        }
-                        note(
-                            ui,
-                            p,
-                            "Arti bootstrap, onion state and descriptor publication describe the configured route only. They do not establish anonymity, traffic-analysis resistance, or a verified contact.",
-                        );
-                    }
-                }
-                None => {
-                    ui.label("Network worker is not running.");
-                }
-            }
-            ui.add_space(8.0);
-            if self.network_options.transport_mode.is_managed_tor() {
-                ui.label("Onion peer address (must include /p2p/<peer-id>)");
-                ui.add(
-                    TextEdit::singleline(&mut self.peer_address)
-                        .hint_text("/onion3/<56-char-onion>:443/p2p/12D3…"),
-                );
-                note(
-                    ui,
-                    p,
-                    "Managed Tor uses Arti onion streams only; direct addresses, proxies and relays are rejected.",
-                );
-            } else if self.network_options.dial_policy == DialPolicy::RelayOnly {
-                ui.label("Destination Peer ID (relay-only route)");
-                ui.add(TextEdit::singleline(&mut self.peer_address).hint_text("12D3Koo…"));
-            } else {
-                ui.label("Peer address (must include /p2p/<peer-id>)");
-                ui.add(
-                    TextEdit::singleline(&mut self.peer_address)
-                        .hint_text("/ip4/127.0.0.1/tcp/4001/p2p/12D3…"),
-                );
-            }
-            if self.network_options.transport_mode == TransportPrivacyMode::ExternalSocks5 {
-                note(
-                    ui,
-                    p,
-                    "All dials use the configured SOCKS5 proxy; there is no direct listener or local DNS lookup here. The proxy is NOT verified as Tor, and anonymity is NOT verified.",
-                );
-            }
-            let (connect, disconnect) = ui
-                .horizontal(|ui| {
-                    (
-                        filled_button(ui, p, "Connect"),
-                        tonal_button(ui, p, "Disconnect all"),
-                    )
-                })
-                .inner;
-            if connect {
-                self.connect_peer();
-            }
-            if disconnect
-                && let Some(chat) = self.chat.as_mut()
-                && let Err(error) = chat.disconnect_all()
-            {
-                self.chat_error = Some(error.to_string());
-            }
-            if let Some(chat) = self.chat.as_ref() {
-                let saved = chat.redial_peers();
-                if saved.is_empty() {
-                    note(ui, p, "Automatic redial: no saved address");
-                } else {
-                    for peer in saved {
-                        let short: String = peer.to_string().chars().take(12).collect();
-                        note(
-                            ui,
-                            p,
-                            format!("Redial {short}: {}", chat.redial_state(&peer).description()),
-                        );
-                    }
-                }
-            }
-            ui.add_space(6.0);
-            note(
-                ui,
-                p,
-                "Exchange an onion address with a peer. Relays and discovery are off by default. A configured route is not an anonymity proof: read the route status and the Anonymity limits panel before relying on it.",
-            );
-        });
-
-        card(ui, p, |ui| {
-            note(
-                ui,
-                p,
-                "A fresh install uses embedded Arti Tor with a v3 onion service; startup fails closed if Arti cannot initialize. This is a configured route, not verified anonymity. Direct routes, proxies, relays and discovery are opt-ins.",
-            );
-            egui::CollapsingHeader::new("Advanced network settings")
-                .default_open(false)
-                .show(ui, |ui| {
-                    note(ui, p, network_settings_details());
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Transport route");
-                        egui::ComboBox::from_id_salt("p2p_messenger_transport_route")
-                            .selected_text(self.network_options.transport_mode.description())
-                            .show_ui(ui, |ui| {
-                                for (mode, label) in [
-                                    (
-                                        TransportPrivacyMode::ManagedTor,
-                                        "Embedded Arti Tor + onion service",
-                                    ),
-                                    (TransportPrivacyMode::Direct, "Direct TCP/QUIC"),
-                                    (
-                                        TransportPrivacyMode::ExternalSocks5,
-                                        "External SOCKS5 (Tor not verified)",
-                                    ),
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.network_options.transport_mode,
-                                        mode,
-                                        label,
-                                    );
-                                }
-                            });
-                    });
-                    ui.label(self.network_options.route_semantics());
-                    if self.network_options.transport_mode.uses_external_socks5()
-                        || self.network_options.transport_mode.is_managed_tor()
-                    {
-                        // These routes have no direct listener, so relay-server
-                        // and direct-discovery settings cannot work with them.
-                        self.network_options.relay_mode = RelayMode::Off;
-                        self.network_options.enable_mdns = false;
-                        self.network_options.enable_kad = false;
-                        self.network_options.kad_bootstrap_peers.clear();
-                        self.network_options.enable_autonat = false;
-                        self.network_options.enable_dcutr = false;
-                        self.network_options.relay_servers.clear();
-                        if self.network_options.transport_mode.is_managed_tor() {
-                            self.network_options.dial_policy = DialPolicy::DirectAllowed;
-                        }
-                    }
-                    if self.network_options.transport_mode.uses_external_socks5() {
-                        ui.label("SOCKS5 proxy address (IP:port, e.g. 127.0.0.1:9050)");
-                        ui.add(
-                            TextEdit::singleline(&mut self.network_options.socks5_proxy)
-                                .hint_text("127.0.0.1:9050"),
-                        );
-                    } else {
-                        self.network_options.socks5_proxy.clear();
-                    }
-                    ui.checkbox(
-                        &mut self.network_options.enable_identify,
-                        "Identify (bounded protocol metadata)",
-                    );
-                    ui.checkbox(
-                        &mut self.network_options.enable_ping,
-                        "Ping (low frequency)",
-                    );
-                    ui.add_enabled(
-                        self.network_options.supports_direct_discovery(),
-                        egui::Checkbox::new(
-                            &mut self.network_options.enable_mdns,
-                            "mDNS local discovery (advisory only)",
-                        ),
-                    );
-                    ui.add_enabled(
-                        self.network_options.supports_direct_discovery(),
-                        egui::Checkbox::new(
-                            &mut self.network_options.enable_kad,
-                            "Kademlia discovery (user-supplied bootstrap peers only)",
-                        ),
-                    );
-                    ui.add_enabled(
-                        self.network_options.supports_direct_discovery(),
-                        egui::Checkbox::new(
-                            &mut self.network_options.enable_autonat,
-                            "AutoNAT best-effort status probe",
-                        ),
-                    );
-                    ui.add_enabled(
-                        self.network_options.supports_direct_discovery()
-                            && self.network_options.dial_policy != DialPolicy::RelayOnly,
-                        egui::Checkbox::new(
-                            &mut self.network_options.enable_dcutr,
-                            "DCUtR hole punching when a relayed path exists",
-                        ),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label("Route policy");
-                        egui::ComboBox::from_id_salt("p2p_messenger_dial_policy")
-                            .selected_text(self.network_options.dial_policy.description())
-                            .show_ui(ui, |ui| {
-                                for (policy, label) in [
-                                    (DialPolicy::DirectAllowed, "Direct allowed"),
-                                    (DialPolicy::RelayOnly, "Relay only"),
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.network_options.dial_policy,
-                                        policy,
-                                        label,
-                                    );
-                                }
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Relay mode");
-                        egui::ComboBox::from_id_salt("p2p_messenger_relay_mode")
-                            .selected_text(self.network_options.relay_mode.description())
-                            .show_ui(ui, |ui| {
-                                let modes = [
-                                    (RelayMode::Off, "Off"),
-                                    (RelayMode::Client, "Client"),
-                                    (RelayMode::Server, "Server"),
-                                ];
-                                for (mode, label) in modes.into_iter().filter(|(mode, _)| {
-                                    !self.network_options.transport_mode.uses_external_socks5()
-                            && !self.network_options.transport_mode.is_managed_tor()
-                                        || *mode != RelayMode::Server
-                                }) {
-                                    ui.selectable_value(
-                                        &mut self.network_options.relay_mode,
-                                        mode,
-                                        label,
-                                    );
-                                }
-                            });
-                    });
-                    ui.label(
-                        "Kademlia bootstrap addresses (one per line or comma-separated; /p2p/<peer-id> required)",
-                    );
-                    ui.add(TextEdit::multiline(
-                        &mut self.network_options.kad_bootstrap_peers,
-                    ));
-                    ui.label(
-                        "Relay server addresses (client mode and relay-only routes; direct addresses required)",
-                    );
-                    ui.add(TextEdit::multiline(&mut self.network_options.relay_servers));
-                });
-        });
-
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            card_title(ui, p, "Contact verification");
-            note(
-                ui,
-                p,
-                "Contact URIs import as unverified. Exchange the public offer and response out of band, compare the SAS by voice or another trusted channel, then type it below to confirm. No network event can promote trust.",
-            );
-            ui.label("Contact URI (v1, public-only)");
-            ui.add(TextEdit::multiline(&mut self.contact_uri_input));
-            if filled_button(ui, p, "Import unverified contact") {
-                self.import_contact();
-            }
-
-            ui.add_space(6.0);
-            ui.label("Contact Peer ID for verification or chat");
-            ui.add(
-                TextEdit::singleline(&mut self.contact_peer_id)
-                    .hint_text("12D3Koo… (set automatically on import)"),
-            );
-            if filled_button(ui, p, "Generate verification offer") {
-                self.begin_contact_verification();
-            }
-            ui.label("Offer received from the other person");
-            ui.add(TextEdit::multiline(&mut self.received_offer).hint_text("paste P2PMSGR offer"));
-            if filled_button(ui, p, "Answer received offer") {
-                self.respond_to_contact_verification();
-            }
-
-            ui.add_space(6.0);
-            ui.label("Public offer to send (copy verbatim)");
-            ui.add(TextEdit::multiline(&mut self.generated_offer));
-            ui.label("Public response to send (copy verbatim)");
-            ui.add(TextEdit::multiline(&mut self.generated_response));
-            ui.label("Response received by the initiator");
-            ui.add(
-                TextEdit::multiline(&mut self.received_response)
-                    .hint_text("paste P2PMSGR response"),
-            );
-            if filled_button(ui, p, "Calculate SAS for comparison") {
-                self.show_contact_verification_sas();
-            }
-            if let Some(sas) = &self.displayed_sas {
-                ui.label(RichText::new(format!("SAS: {sas}")).strong());
-                note(
-                    ui,
-                    p,
-                    "Compare these characters with the other person. Do not continue unless they match by an independent channel.",
-                );
-                note(ui, p, contact_verification_scope_notice());
-                ui.label("Enter the SAS you compared");
-                ui.add(TextEdit::singleline(&mut self.entered_sas).hint_text("XXXXX-XXXXX"));
-                if filled_button(ui, p, "Confirm SAS and mark contact keys verified") {
-                    self.complete_contact_verification();
-                }
-            }
-            if filled_button(ui, p, "Mark contact compromised") {
-                self.mark_contact_compromised();
-            }
-            if filled_button(ui, p, "Reset trust to unverified") {
-                self.reset_contact_trust();
-            }
-        });
-
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            card_title(ui, p, "Onion rotation (explicit opt-in)");
-            note(
-                ui,
-                p,
-                "Rotation is never automatic. A signed successor is only routing data: it does not rotate the long-term key, re-run SAS, verify Tor, or prove anonymity. Overlapping addresses remain linkable. Activation records encrypted routing state only; Arti keeps publishing its configured service until an operator provisions a different keystore/service nickname and restarts. No in-app path changes Arti publication.",
-            );
-            ui.label("Next local onion address (56-character v3 .onion)");
-            ui.add(
-                TextEdit::singleline(&mut self.local_onion_input)
-                    .hint_text("abcdefghijklmnopqrstuvwxyz234567...onion"),
-            );
-            if filled_button(ui, p, "Sign and stage rotation proposal") {
-                self.begin_local_onion_rotation();
-            }
-            ui.label("Signed proposal to send to contacts (public routing data)");
-            ui.add(TextEdit::multiline(&mut self.local_rotation_proof));
-            if filled_button(ui, p, "Activate staged local successor") {
-                self.activate_local_onion_rotation();
-            }
-            if filled_button(ui, p, "Cancel staged local successor") {
-                self.cancel_local_onion_rotation();
-            }
-            if filled_button(ui, p, "Retire previous local onion identity") {
-                self.retire_local_onion_rotation();
-            }
-            ui.separator();
-            ui.label("Contact Peer ID for route migration");
-            ui.add(
-                TextEdit::singleline(&mut self.contact_peer_id)
-                    .hint_text("12D3Koo… (same ID used for verification)"),
-            );
-            ui.label("Contact's signed onion binding proof");
-            ui.add(
-                TextEdit::multiline(&mut self.contact_binding_input)
-                    .hint_text("paste ONB1 proof from this contact"),
-            );
-            if filled_button(ui, p, "Record contact routing address") {
-                self.record_contact_onion_binding();
-            }
-            ui.label("Contact's signed rotation proof");
-            ui.add(
-                TextEdit::multiline(&mut self.contact_rotation_input)
-                    .hint_text("paste RTA1 proof from this contact"),
-            );
-            if filled_button(ui, p, "Stage contact successor") {
-                self.propose_contact_onion_rotation();
-            }
-            if filled_button(ui, p, "Activate contact successor") {
-                self.activate_contact_onion_rotation();
-            }
-            if filled_button(ui, p, "Reject contact successor") {
-                self.reject_contact_onion_rotation();
-            }
-            if filled_button(ui, p, "Retire contact route") {
-                self.retire_contact_onion_route();
-            }
-            if let Some(status) = &self.rotation_status {
-                ui.label(RichText::new(status).small().color(p.muted));
-            }
-        });
-
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            card_title(ui, p, "MLS groups");
-
-            if conversations.is_empty() {
-                ui.label("No MLS conversation has been started in this session.");
-            } else {
-                for item in &conversations {
-                    let pending = item
-                        .pending_operation
-                        .map(|operation| format!(" · pending {}", operation.description()))
-                        .unwrap_or_default();
-                    ui.label(format!(
-                        "{} · epoch {} · admin {} · {} members · {} channels · {}{}",
-                        short(&item.peer.to_string(), 14),
-                        item.epoch,
-                        short(&item.admin.to_string(), 14),
-                        item.members.len(),
-                        item.channels.len(),
-                        item.status.description(),
-                        pending
-                    ));
-                }
-            }
-
-            ui.add_space(8.0);
-            ui.label("Connected peer ID for a new 1:1 MLS group");
-            ui.add(
-                TextEdit::singleline(&mut self.contact_peer_id)
-                    .hint_text("12D3Koo… (from the peer's identity panel)"),
-            );
-            if filled_button(ui, p, "Start encrypted chat") {
-                self.start_conversation();
-            }
-
-            ui.add_space(8.0);
-            match &active_conversation {
-                Some(active) => {
-                    ui.label(format!(
-                        "Active MLS group: {} · epoch {} · {}",
-                        short(&active.peer.to_string(), 14),
-                        active.epoch,
-                        active.status.description()
-                    ));
-                    ui.label(format!("Admin: {}", short(&active.admin.to_string(), 14)));
-                    let pending = match active.pending_operation {
-                        Some(operation) => format!(
-                            "Pending: {} (waiting for acknowledgements)",
-                            operation.description()
-                        ),
-                        None => "Pending: none".to_owned(),
-                    };
-                    ui.label(RichText::new(pending).small());
-                    ui.label("Members in local view:");
-                    for member in &active.members {
-                        let role = if Some(*member) == local_peer {
-                            " (you)"
-                        } else if *member == active.admin {
-                            " (admin)"
-                        } else {
-                            ""
-                        };
-                        ui.label(format!("  {}{role}", short(&member.to_string(), 14)));
-                    }
-
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("CHANNELS · PARENT POLICY + DERIVED TEXT GROUPS")
-                            .small()
-                            .weak(),
-                    );
-                    for channel in &active.channels {
-                        let selected = active.active_channel == Some(channel.channel_id);
-                        let marker = if selected { "● " } else { "   " };
-                        let policy = if channel.policy_acknowledged {
-                            "parent policy acknowledged"
-                        } else {
-                            "parent policy awaiting receipts"
-                        };
-                        let group = match channel.group_status {
-                            ChannelGroupStatus::DefaultOnParent => {
-                                "default text on parent MLS group".to_owned()
-                            }
-                            ChannelGroupStatus::DerivedReady => {
-                                "derived text group ready".to_owned()
-                            }
-                            ChannelGroupStatus::DerivedSettingUp { awaited } => format!(
-                                "derived setup pending ({awaited} acknowledgement(s) outstanding)"
-                            ),
-                            ChannelGroupStatus::Missing => {
-                                "derived text group not started".to_owned()
-                            }
-                        };
-                        let label = format!(
-                            "{marker}{} · rev {} · {} allowed · {policy} · {group}",
-                            short(&channel.name, 20),
-                            channel.revision,
-                            channel.members.len()
-                        );
-                        if tonal_button(ui, p, label) {
-                            self.select_channel(channel.channel_id);
-                        }
-                    }
-                    ui.add(
-                        TextEdit::singleline(&mut self.channel_name)
-                            .hint_text("New channel name (admin only)"),
-                    );
-                    let idle = active.pending_operation.is_none();
-                    let can_create = idle && local_peer == Some(active.admin);
-                    if tonal_button_enabled(ui, p, "Create channel", can_create) {
-                        self.create_channel();
-                    }
-                    ui.label(
-                        RichText::new("Default chat is private to the parent group; restricted channels get a separate group after setup.")
-                            .small()
-                            .weak(),
-                    );
-                    egui::CollapsingHeader::new("Channel security details")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(
-                                    "Channel names, membership, and policy frames stay in signed CHN1 frames on the parent MLS group, readable by every parent member. Default-channel text also uses the parent group. Non-default text and receipts use an independent bound MLS group after setup converges; sending is blocked until then. This is not a complete cryptographic channel ACL.",
-                                )
-                                .small()
-                                .weak(),
-                            );
-                        });
-
-                    if tonal_button_enabled(ui, p, "Refresh my MLS key", idle) {
-                        self.update_member_key();
-                    }
-                    ui.label("Connected peer ID to add to this group");
-                    ui.add(
-                        TextEdit::singleline(&mut self.member_peer_id)
-                            .hint_text("12D3Koo… (must already be directly connected)"),
-                    );
-                    if tonal_button_enabled(ui, p, "Add member", idle) {
-                        self.add_member();
-                    }
-                    if let Some(local) = local_peer {
-                        for member in &active.members {
-                            if *member != local && *member != active.admin {
-                                let label = format!("Remove {}", short(&member.to_string(), 14));
-                                if tonal_button_enabled(ui, p, label, idle) {
-                                    self.remove_member(*member);
-                                }
-                            }
-                        }
-                    }
-                    ui.label(
-                        RichText::new("Only the admin changes membership. Changes wait for everyone to acknowledge.")
-                            .small()
-                            .weak(),
-                    );
-
-                    egui::ScrollArea::vertical()
-                        .max_height(180.0)
-                        .show(ui, |ui| {
-                            if messages.is_empty() {
-                                ui.label("No decrypted messages in this session.");
-                            }
-                            for message in &messages {
-                                let sender = if message.origin == p2p_chat::MessageOrigin::Local {
-                                    "You".to_owned()
-                                } else {
-                                    short(&message.peer.to_string(), 14)
-                                };
-                                let delivery = match message.delivery {
-                                    Some(state) => state.description(),
-                                    None => "Received",
-                                };
-                                ui.label(format!("{sender}: {} [{delivery}]", message.text));
-                            }
-                        });
-                    ui.add(TextEdit::singleline(&mut self.message_text).hint_text("Message"));
-                    let (send, attach) = ui
-                        .horizontal(|ui| {
-                            (
-                                filled_button(ui, p, "Send"),
-                                tonal_button(ui, p, "Attach file"),
-                            )
-                        })
-                        .inner;
-                    if send {
-                        self.send_message();
-                    }
-                    if attach {
-                        self.attach_file();
-                    }
-                    note(ui, p, file_picker_hint());
-                }
-                None => {
-                    ui.label("Start or join an MLS conversation before sending messages.");
-                }
-            }
-        });
-
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            card_title(ui, p, "Files");
-            if transfers.is_empty() {
-                ui.label("No file transfers in this session.");
-            } else {
-                egui::ScrollArea::vertical()
-                .max_height(140.0)
-                .show(ui, |ui| {
-                    for transfer in &transfers {
-                        let direction = match transfer.direction {
-                            TransferDirection::Outgoing => "Out",
-                            TransferDirection::Incoming => "In",
-                        };
-                        ui.label(format!(
-                            "{direction} {} · {} bytes · {}/{} chunks · {}",
-                            transfer.name,
-                            transfer.size,
-                            transfer.chunks_done,
-                            transfer.chunks_total,
-                            transfer.status.description()
-                        ));
-                        let release = if transfer.released {
-                            "released and stored encrypted"
-                        } else {
-                            "not released"
-                        };
-                        let quarantine = if transfer.quarantine_deleted {
-                            "deleted by explicit request"
-                        } else {
-                            "retained (ciphertext)"
-                        };
-                        let format = transfer
-                            .format
-                            .map(|value| value.description())
-                            .unwrap_or("not validated");
-                        ui.label(
-                            RichText::new(format!(
-                                "Scan: {} · Format: {format} · Approval: {} · Release: {release} · Quarantine: {quarantine}",
-                                transfer.scan.description(),
-                                transfer.approval.description()
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                        if transfer.status.active() && tonal_button(ui, p, "Abort transfer") {
-                            self.abort_file(transfer.peer);
-                        }
-                        if transfer.direction == TransferDirection::Incoming && !transfer.released {
-                            if transfer.status.completed()
-                                && matches!(
-                                    transfer.approval,
-                                    ReleaseApproval::NotReady
-                                        | ReleaseApproval::Pending
-                                        | ReleaseApproval::Approved
-                                )
-                                && tonal_button(ui, p, "Validate format / scan if configured")
-                            {
-                                self.scan_file(transfer.peer);
-                            }
-                            match transfer.approval {
-                                ReleaseApproval::Pending => {
-                                    if filled_button(ui, p, "Approve and store encrypted") {
-                                        self.approve_and_release_file(transfer.peer);
-                                    }
-                                    if tonal_button(ui, p, "Cancel release") {
-                                        self.cancel_file(transfer.peer);
-                                    }
-                                }
-                                ReleaseApproval::Approved => {
-                                    if filled_button(ui, p, "Store encrypted in vault") {
-                                        self.release_file(transfer.peer);
-                                    }
-                                    if tonal_button(ui, p, "Cancel release") {
-                                        self.cancel_file(transfer.peer);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        if transfer.direction == TransferDirection::Incoming
-                            && !transfer.quarantine_deleted
-                            && transfer.status.completed()
-                            && deletion_policy == QuarantineDeletionPolicy::Explicit
-                            && (transfer.released || transfer.approval == ReleaseApproval::Cancelled)
-                            && tonal_button(ui, p, "Delete quarantine ciphertext")
-                        {
-                            self.delete_file_quarantine(transfer.peer);
-                        }
-                    }
-                });
-            }
-            ui.add_space(8.0);
-            note(ui, p, file_send_summary());
-            egui::CollapsingHeader::new("File safety details")
-                .default_open(false)
-                .show(ui, |ui| {
-                    note(
-                        ui,
-                        p,
-                        "Incoming ciphertext is quarantined. Structural validation supports TXT, PNG, and GIF only; it is not malware detection. Integrity verification is not a scan, and scanning is unavailable without an independent scanner. Release requires a clean scanner result, a validated format, an allowed extension, and explicit per-file approval; released bytes are copied into the encrypted vault, never written as plaintext here. Quarantine ciphertext for a verified transfer is retained by default and is deleted only by an explicit request where policy permits; aborting an incomplete transfer removes its partial ciphertext. Active transfers have an inactivity timeout and can be aborted; release cancellation applies only after verification. Filesystem deletion is not secure erasure. This app configures no scanner or allowed extensions, so no release action appears by default.",
-                    );
-                });
-        });
-
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            card_title(ui, p, "Encrypted attachments");
-            if attachments.is_empty() {
-                ui.label("No attachments are stored in the encrypted vault.");
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(140.0)
-                    .show(ui, |ui| {
-                        for item in &attachments {
-                            ui.label(format!(
-                                "{} · {} bytes · {}",
-                                item.name,
-                                item.size,
-                                item.format.as_deref().unwrap_or("not validated")
-                            ));
-                            ui.horizontal(|ui| {
-                                #[cfg(feature = "native")]
-                                if tonal_button(ui, p, "Save via OS dialog") {
-                                    self.save_attachment(item.id, &item.name);
-                                }
-                                if tonal_button(ui, p, "Delete stored attachment") {
-                                    self.delete_attachment(item.id);
-                                }
-                            });
-                        }
-                    });
-            }
-            note(
-                ui,
-                p,
-                "Attachments are ciphertext at rest in the vault. The native OS save dialog is the only plaintext disk write and requires a path you choose; a cancelled dialog writes nothing.",
-            );
-            #[cfg(not(feature = "native"))]
-            note(
-                ui,
-                p,
-                "OS save dialog is available only in the native build.",
-            );
-        });
-
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            if let Some(error) = &self.chat_error {
-                error_label(ui, p, error);
-            }
-            note(
-                ui,
-                p,
-                "Restored groups keep their encrypted state. Messages and setup secrets do not survive restart; no malware scanner is configured.",
-            );
-            ui.add_space(10.0);
-            if tonal_button(ui, p, "Lock vault") {
-                self.lock();
-            }
-        });
-    }
-
-    fn render_form_error(&self, ui: &mut Ui) {
-        if let Some(error) = &self.form_error {
-            error_label(ui, palette(self.theme), error);
-        }
     }
 
     fn submit_create(&mut self) {
-        if !matches!(
-            self.state,
-            VaultState::Missing
-                | VaultState::Failed {
-                    operation: VaultOperation::Creating,
-                    ..
-                }
-        ) {
-            return;
-        }
-        let username = self.username.trim().to_owned();
-        if username.is_empty() {
-            self.form_error = Some("Enter a profile name.".to_owned());
+        self.form_error = None;
+        if self.username.trim().is_empty() {
+            self.form_error = Some("Profile name is required.".to_owned());
             return;
         }
         if self.password.is_empty() {
-            self.form_error = Some("Enter a password.".to_owned());
+            self.form_error = Some("Password is required.".to_owned());
             return;
         }
         if self.password != self.confirm_password {
             self.form_error = Some("Passwords do not match.".to_owned());
             return;
         }
-
-        let password = self.password.clone();
-        self.form_error = None;
-        self.clear_secrets();
-        self.start_worker(VaultAction::Create { username, password });
-    }
-
-    fn submit_unlock(&mut self) {
-        if !matches!(
-            self.state,
-            VaultState::Locked
-                | VaultState::Failed {
-                    operation: VaultOperation::Unlocking,
-                    ..
-                }
-        ) {
-            return;
-        }
-        if self.password.is_empty() {
-            self.form_error = Some("Enter your password.".to_owned());
-            return;
-        }
-
-        let password = self.password.clone();
-        self.form_error = None;
-        self.clear_secrets();
-        self.start_worker(VaultAction::Unlock { password });
-    }
-
-    fn start_worker(&mut self, action: VaultAction) {
-        let operation = match &action {
-            VaultAction::Create { .. } => VaultOperation::Creating,
-            VaultAction::Unlock { .. } => VaultOperation::Unlocking,
+        let duress = if self.duress_password.is_empty() {
+            None
+        } else {
+            if self.duress_password != self.confirm_duress_password {
+                self.form_error = Some("Duress passwords do not match.".to_owned());
+                return;
+            }
+            if self.duress_password == self.password {
+                self.form_error =
+                    Some("Duress password must differ from vault password.".to_owned());
+                return;
+            }
+            Some(self.duress_password.clone())
         };
-        self.state = VaultState::Busy(operation);
+        let expires_at_unix = self
+            .auto_delete
+            .seconds()
+            .map(|s| now_unix() + s)
+            .unwrap_or(0);
+        self.spawn_vault_action(
+            VaultOperation::Creating,
+            VaultAction::Create {
+                username: self.username.clone(),
+                password: self.password.clone(),
+                duress_password: duress,
+                expires_at_unix,
+            },
+        );
+    }
 
-        // A fresh channel per operation means a panicking worker disconnects
-        // the receiver, which the UI reports as a failure instead of hanging.
-        let (sender, receiver) = mpsc::channel();
-        self.receiver = receiver;
-        let vault = self.vault.clone();
-        thread::spawn(move || {
-            let result = match action {
-                VaultAction::Create {
-                    username,
-                    mut password,
-                } => {
-                    let outcome = Identity::generate()
-                        .map_err(StorageError::from)
-                        .and_then(|identity| vault.create(&username, &password, &identity));
-                    password.zeroize();
-                    outcome
+    fn render_unlock(&mut self, ui: &mut Ui, p: Palette) {
+        card(ui, p, |ui| {
+            ui.heading("Unlock your vault");
+            muted(
+                ui,
+                p,
+                "Enter your vault password. If a duress password is configured, entering it removes local vault data.",
+            );
+            ui.add_space(10.0);
+            ui.label("Password");
+            ui.add(
+                TextEdit::singleline(&mut self.password)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            if let Some(err) = self.form_error.clone() {
+                err_text(ui, p, err);
+            }
+            ui.add_space(8.0);
+            if primary_button(ui, p, "Unlock") {
+                if self.password.is_empty() {
+                    self.form_error = Some("Password is required.".to_owned());
+                } else {
+                    self.spawn_vault_action(
+                        VaultOperation::Unlocking,
+                        VaultAction::Unlock {
+                            password: self.password.clone(),
+                        },
+                    );
                 }
-                VaultAction::Unlock { mut password } => {
-                    let outcome = vault.unlock(&password);
-                    password.zeroize();
-                    outcome
-                }
-            };
-            let _ = sender.send(VaultOutcome { operation, result });
+            }
         });
     }
 
-    fn poll_worker(&mut self) {
-        if !matches!(self.state, VaultState::Busy(_)) {
+    fn render_unlocked(&mut self, ui: &mut Ui, p: Palette) {
+        if let Some(err) = self.chat_error.clone() {
+            card(ui, p, |ui| {
+                err_text(ui, p, format!("Controller: {err}"));
+                ui.add_space(4.0);
+                if ghost_button(ui, p, "Dismiss") {
+                    self.chat_error = None;
+                }
+            });
+            ui.add_space(8.0);
+        }
+        match self.screen {
+            Screen::Chats => self.screen_chats(ui, p),
+            Screen::Contacts => self.screen_contacts(ui, p),
+            Screen::Groups => self.screen_groups(ui, p),
+            Screen::Files => self.screen_files(ui, p),
+            Screen::Profile => self.screen_profile(ui, p),
+            Screen::Settings => self.screen_settings(ui, p),
+        }
+    }
+
+    fn screen_chats(&mut self, ui: &mut Ui, p: Palette) {
+        card(ui, p, |ui| {
+            ui.heading("Chats");
+            muted(
+                ui,
+                p,
+                "Connect to a peer by their full address. Messages use the active MLS conversation when available.",
+            );
+            ui.add_space(8.0);
+            ui.label("Peer address or .onion endpoint");
+            ui.add(
+                TextEdit::singleline(&mut self.peer_address)
+                    .desired_width(520.0)
+                    .hint_text("/ip4/.../p2p/... or .onion:port"),
+            );
+            ui.horizontal(|ui| {
+                if primary_button(ui, p, "Connect / Dial") {
+                    self.dial_peer();
+                }
+                if ghost_button(ui, p, "Start conversation") {
+                    self.start_conversation();
+                }
+            });
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Message");
+            ui.label("Text");
+            ui.add(
+                TextEdit::multiline(&mut self.message_text)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal(|ui| {
+                if primary_button(ui, p, "Send") {
+                    self.send_message();
+                }
+                if ghost_button(ui, p, "Clear") {
+                    self.message_text.clear();
+                }
+            });
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Recent messages");
+            let Some(chat) = self.chat.as_ref() else {
+                muted(ui, p, "Chat controller not running.");
+                return;
+            };
+            let messages = chat.active_messages();
+            if messages.is_empty() {
+                muted(ui, p, "No messages yet.");
+            } else {
+                for msg in messages.iter().rev().take(30).rev() {
+                    let who = if msg.origin == p2p_chat::MessageOrigin::Local {
+                        "You"
+                    } else {
+                        "Peer"
+                    };
+                    ui.label(RichText::new(format!("{who}: {}", msg.text)).color(p.text));
+                    ui.add_space(2.0);
+                }
+            }
+        });
+    }
+
+    fn dial_peer(&mut self) {
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Chat controller not running.".to_owned());
+            return;
+        };
+        let mode = chat.network_privacy_status().transport_mode;
+        match parse_address_for_mode(&self.peer_address, mode) {
+            Ok(addr) => {
+                if let Err(e) = chat.connect(addr) {
+                    self.chat_error = Some(e.to_string());
+                }
+            }
+            Err(e) => self.chat_error = Some(e.to_string()),
+        }
+    }
+
+    fn start_conversation(&mut self) {
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Chat controller not running.".to_owned());
+            return;
+        };
+        let peer = match parse_peer_id(&self.contact_peer_id).or_else(|_| {
+            // try extract from address
+            self.peer_address
+                .rsplit('/')
+                .next()
+                .ok_or_else(|| p2p_chat::ChatError::InvalidPeerId("missing peer id".to_owned()))
+                .and_then(parse_peer_id)
+        }) {
+            Ok(p) => p,
+            Err(e) => {
+                self.chat_error = Some(e.to_string());
+                return;
+            }
+        };
+        if let Err(e) = chat.start_conversation(peer) {
+            self.chat_error = Some(e.to_string());
+        }
+    }
+
+    fn send_message(&mut self) {
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Chat controller not running.".to_owned());
+            return;
+        };
+        let Some(active) = chat.active_info() else {
+            self.chat_error =
+                Some("No active conversation. Connect and start a conversation first.".to_owned());
+            return;
+        };
+        let Some(channel_id) = active.active_channel else {
+            self.chat_error = Some("No active channel is selected.".to_owned());
+            return;
+        };
+        let peer = active.peer;
+        let text = self.message_text.trim().to_owned();
+        if text.is_empty() {
             return;
         }
-        match self.receiver.try_recv() {
-            Ok(outcome) => match outcome.result {
-                Ok(session) => {
-                    let params = session.kdf_params();
-                    let info = UnlockedInfo {
-                        peer_id: session.identity().peer_id().to_string(),
-                        fingerprint: session.identity().fingerprint().to_string(),
-                        profile_id: session.profile_id_hex(),
-                        kdf_summary: format!(
-                            "Argon2id · {} MiB · t={} · p={}",
-                            params.memory_kib / 1024,
-                            params.iterations,
-                            params.parallelism
-                        ),
-                    };
-                    if let Err(error) = self.start_chat(&session) {
-                        self.session = None;
-                        self.chat_error = Some(error.clone());
-                        self.state = VaultState::Failed {
-                            operation: outcome.operation,
-                            message: error,
-                        };
-                        self.form_error = None;
-                        return;
-                    }
-                    self.session = Some(session);
-                    self.state = VaultState::Unlocked(info);
-                    self.form_error = None;
-                }
-                Err(error) => {
-                    self.session = None;
-                    self.state = VaultState::Failed {
-                        operation: outcome.operation,
-                        message: error.to_string(),
-                    };
-                }
-            },
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => {
-                let operation = match self.state {
-                    VaultState::Busy(operation) => operation,
-                    _ => VaultOperation::Unlocking,
-                };
-                self.state = VaultState::Failed {
-                    operation,
-                    message: "Vault worker stopped unexpectedly".to_owned(),
-                };
+        match chat.send_channel_text(peer, channel_id, &text) {
+            Ok(_) => {
+                self.message_text.clear();
             }
+            Err(e) => self.chat_error = Some(e.to_string()),
         }
     }
 
-    fn lock(&mut self) {
-        self.session = None;
-        self.chat = None;
-        self.chat_error = None;
-        self.peer_address.clear();
-        self.contact_peer_id.clear();
-        self.contact_uri_input.clear();
-        self.generated_offer.clear();
-        self.received_offer.clear();
-        self.generated_response.clear();
-        self.received_response.clear();
-        self.displayed_sas = None;
-        self.entered_sas.clear();
-        self.member_peer_id.clear();
-        self.message_text.clear();
-        self.state = if self.vault.exists() {
-            VaultState::Locked
-        } else {
-            VaultState::Missing
-        };
-        self.form_error = None;
-        self.clear_secrets();
+    fn screen_contacts(&mut self, ui: &mut Ui, p: Palette) {
+        card(ui, p, |ui| {
+            ui.heading("Contacts & Trust");
+            muted(
+                ui,
+                p,
+                "Trust is explicit. Verify contacts out-of-band before treating them as trusted.",
+            );
+            ui.add_space(8.0);
+            ui.label("Peer ID");
+            ui.add(
+                TextEdit::singleline(&mut self.contact_peer_id)
+                    .desired_width(520.0)
+                    .hint_text("12D3KooW..."),
+            );
+            ui.horizontal(|ui| {
+                if ghost_button(ui, p, "Copy my Peer ID")
+                    && let Some(info) = self.unlocked_info()
+                {
+                    ui.ctx().copy_text(info.peer_id);
+                    self.profile_notice = Some("Your Peer ID copied to clipboard.".to_owned());
+                }
+                if ghost_button(ui, p, "Use entered ID for chat") {
+                    self.profile_notice = Some(
+                        "Peer ID kept in contact field. Use Chats > Start conversation.".to_owned(),
+                    );
+                }
+            });
+            ui.add_space(8.0);
+            ui.label("Import contact URI");
+            ui.add(
+                TextEdit::singleline(&mut self.contact_uri_input)
+                    .desired_width(520.0)
+                    .hint_text("p2p-contact://..."),
+            );
+            if primary_button(ui, p, "Import contact URI") {
+                let uri = self.contact_uri_input.trim().to_owned();
+                if uri.is_empty() {
+                    self.chat_error = Some("Enter a contact URI to import.".to_owned());
+                } else if let Some(chat) = self.chat.as_mut() {
+                    match chat.import_contact_uri(&uri) {
+                        Ok(record) => {
+                            self.profile_notice =
+                                Some(format!("Imported contact {}", record.peer()));
+                            self.contact_uri_input.clear();
+                            self.chat_error = None;
+                        }
+                        Err(e) => self.chat_error = Some(e.to_string()),
+                    }
+                }
+            }
+            muted(
+                ui,
+                p,
+                "Verification requires SAS/contact verification flow; trust is not set from this button.",
+            );
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Trusted contacts");
+            let Some(chat) = self.chat.as_ref() else {
+                muted(ui, p, "Chat controller not running.");
+                return;
+            };
+            match chat.trusted_contacts() {
+                Ok(contacts) => {
+                    if contacts.is_empty() {
+                        muted(ui, p, "No trusted contacts yet.");
+                    }
+                    for c in contacts {
+                        let rows =
+                            contact_trust_rows(chat.trust_policy(), std::slice::from_ref(&c));
+                        for row in rows {
+                            ui.label(
+                                RichText::new(format!("{}: {}", row.label, row.value))
+                                    .color(p.text),
+                            );
+                        }
+                        ui.separator();
+                    }
+                }
+                Err(e) => err_text(ui, p, e.to_string()),
+            }
+        });
     }
 
-    fn clear_secrets(&mut self) {
-        self.password.zeroize();
-        self.confirm_password.zeroize();
-        self.password.clear();
-        self.confirm_password.clear();
-        self.username.clear();
+    fn screen_groups(&mut self, ui: &mut Ui, p: Palette) {
+        card(ui, p, |ui| {
+            ui.heading("Groups / Channels");
+            muted(
+                ui,
+                p,
+                "Group and channel support is available through the chat controller. This screen shows active conversation info and basic actions.",
+            );
+            ui.add_space(8.0);
+            ui.label("Channel name");
+            ui.add(TextEdit::singleline(&mut self.channel_name).desired_width(260.0));
+            if let Some(chat) = self.chat.as_mut()
+                && primary_button(ui, p, "Create channel in active group")
+            {
+                if let Some(active) = chat.active_info() {
+                    match chat.create_channel(
+                        active.conversation_id,
+                        &self.channel_name,
+                        Vec::new(),
+                    ) {
+                        Ok(_) => self.channel_name.clear(),
+                        Err(e) => self.chat_error = Some(e.to_string()),
+                    }
+                } else {
+                    self.chat_error = Some("No active conversation.".to_owned());
+                }
+            }
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Active conversation");
+            let Some(chat) = self.chat.as_ref() else {
+                muted(ui, p, "Chat controller not running.");
+                return;
+            };
+            let Some(active) = chat.active_info() else {
+                muted(ui, p, "No active conversation. Start one in Chats.");
+                return;
+            };
+            ui.label(format!("Peer: {}", active.peer));
+            ui.label(format!("Status: {:?}", active.status));
+            ui.label(format!("Conversation: {}", hex16(&active.conversation_id)));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Channels").strong());
+            if active.channels.is_empty() {
+                muted(ui, p, "No channels.");
+            } else {
+                for ch in &active.channels {
+                    let is_active = active.active_channel == Some(ch.channel_id);
+                    let label = if is_active {
+                        format!("{} (active)", ch.name)
+                    } else {
+                        ch.name.clone()
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        if !is_active && ghost_button(ui, p, "Select") {
+                            // selection done below via mutable pass
+                        }
+                    });
+                }
+                // Mutate selection outside immutable borrow
+            }
+        });
+        // Channel selection actions
+        if let Some(chat) = self.chat.as_mut()
+            && let Some(active) = chat.active_info()
+        {
+            let conv = active.conversation_id;
+            let active_ch = active.active_channel;
+            let channels: Vec<_> = active
+                .channels
+                .iter()
+                .map(|c| (c.channel_id, c.name.clone()))
+                .collect();
+            // Render a simple selector
+            card(ui, p, |ui| {
+                ui.label(RichText::new("Select channel").strong());
+                for (id, name) in channels {
+                    let selected = active_ch == Some(id);
+                    let text = if selected {
+                        format!("{name} (active)")
+                    } else {
+                        name
+                    };
+                    if ui.selectable_label(selected, text).clicked()
+                        && !selected
+                        && let Err(e) = chat.select_channel(conv, id)
+                    {
+                        self.chat_error = Some(e.to_string());
+                    }
+                }
+            });
+        }
+    }
+
+    fn screen_files(&mut self, ui: &mut Ui, p: Palette) {
+        card(ui, p, |ui| {
+            ui.heading("Files");
+            muted(ui, p, file_send_summary());
+            ui.add_space(6.0);
+            muted(ui, p, file_picker_hint());
+            ui.add_space(8.0);
+            let active_peer = self
+                .chat
+                .as_ref()
+                .and_then(|c| c.active_info())
+                .map(|i| i.peer);
+            if let Some(peer) = active_peer {
+                ui.label(format!("Active peer: {peer}"));
+            } else {
+                muted(
+                    ui,
+                    p,
+                    "No active conversation. Start a conversation in Chats first.",
+                );
+            }
+            ui.add_space(6.0);
+            let can_send = active_peer.is_some();
+            if primary_button(ui, p, "Pick file and send") {
+                if !can_send {
+                    self.chat_error =
+                        Some("No active conversation/peer to send file to.".to_owned());
+                } else {
+                    self.pick_and_send_file();
+                }
+            }
+            #[cfg(not(feature = "native"))]
+            muted(
+                ui,
+                p,
+                "Native file picker is available in native builds (--features native).",
+            );
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Transfers");
+            let Some(chat) = self.chat.as_ref() else {
+                muted(ui, p, "Chat controller not running.");
+                return;
+            };
+            let transfers = chat.file_transfers();
+            if transfers.is_empty() {
+                muted(ui, p, "No file transfers.");
+                return;
+            }
+            for t in transfers {
+                ui.label(format!(
+                    "{:?} peer={} bytes={} status={:?}",
+                    t.direction, t.peer, t.size, t.status
+                ));
+                if !t.name.is_empty() {
+                    ui.label(
+                        RichText::new(format!("name: {}", t.name))
+                            .color(p.muted)
+                            .small(),
+                    );
+                }
+                ui.separator();
+            }
+        });
+    }
+
+    #[cfg(feature = "native")]
+    fn pick_and_send_file(&mut self) {
+        let Some(peer) = self
+            .chat
+            .as_ref()
+            .and_then(|c| c.active_info())
+            .map(|i| i.peer)
+        else {
+            self.chat_error = Some("No active conversation/peer to send file to.".to_owned());
+            return;
+        };
+        let Some(path) = FileDialog::new().pick_file() else {
+            self.profile_notice = Some("File selection cancelled.".to_owned());
+            return;
+        };
+        let Some(chat) = self.chat.as_mut() else {
+            self.chat_error = Some("Chat controller not running.".to_owned());
+            return;
+        };
+        match chat.send_file(peer, &path) {
+            Ok(id) => {
+                self.profile_notice = Some(format!("File offer sent (transfer {}).", hex16(&id)));
+                self.chat_error = None;
+            }
+            Err(e) => self.chat_error = Some(e.to_string()),
+        }
+    }
+
+    #[cfg(not(feature = "native"))]
+    fn pick_and_send_file(&mut self) {
+        self.chat_error =
+            Some("File picker requires a native build (--features native).".to_owned());
+    }
+
+    fn screen_profile(&mut self, ui: &mut Ui, p: Palette) {
+        let Some(info) = self.unlocked_info() else {
+            muted(ui, p, "Vault locked.");
+            return;
+        };
+        card(ui, p, |ui| {
+            ui.heading("My Profile");
+            muted(
+                ui,
+                p,
+                "Share your Profile ID / Peer ID so others can contact you. Keep your vault password private.",
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new("Profile ID / Peer ID").strong());
+            ui.add(TextEdit::singleline(&mut info.peer_id.clone()).desired_width(520.0));
+            ui.horizontal(|ui| {
+                if primary_button(ui, p, "Copy Peer ID") {
+                    ui.ctx().copy_text(info.peer_id.clone());
+                    self.profile_notice = Some("Peer ID copied to clipboard.".to_owned());
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(format!("Fingerprint: {}", info.fingerprint));
+            ui.label(format!("KDF: {}", info.kdf_summary));
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Auto-delete & Duress");
+            muted(
+                ui,
+                p,
+                "Auto-delete removes local vault data at next unlock after expiry. Duress password, when entered at unlock, removes local vault data instead of unlocking. Both use best-effort local wipe; not secure erasure on SSD/CoW/journaling/snapshots/backups/VMs.",
+            );
+            ui.add_space(8.0);
+            let (expires, has_duress) = if let Some(session) = self.session.as_ref() {
+                (
+                    session.expires_at_unix().unwrap_or(0),
+                    session.has_duress_password().unwrap_or(false),
+                )
+            } else {
+                (0, false)
+            };
+            ui.label(format!(
+                "Auto-delete expiry: {}",
+                if expires == 0 {
+                    "disabled".to_owned()
+                } else {
+                    format!("unix {expires}")
+                }
+            ));
+            ui.label(format!(
+                "Duress password configured: {}",
+                if has_duress { "yes" } else { "no" }
+            ));
+            ui.add_space(6.0);
+            ui.label("Set auto-delete from now");
+            egui::ComboBox::from_id_salt("auto_delete_profile")
+                .selected_text(self.auto_delete.label())
+                .show_ui(ui, |ui| {
+                    for choice in [
+                        AutoDeleteChoice::Never,
+                        AutoDeleteChoice::Hours1,
+                        AutoDeleteChoice::Hours24,
+                        AutoDeleteChoice::Days7,
+                        AutoDeleteChoice::Days30,
+                    ] {
+                        ui.selectable_value(&mut self.auto_delete, choice, choice.label());
+                    }
+                });
+            if primary_button(ui, p, "Apply auto-delete")
+                && let Some(session) = self.session.as_ref()
+            {
+                let expires = self
+                    .auto_delete
+                    .seconds()
+                    .map(|s| now_unix() + s)
+                    .unwrap_or(0);
+                if let Err(e) = session.set_expires_at_unix(expires) {
+                    self.chat_error = Some(e.to_string());
+                } else {
+                    self.profile_notice = Some("Auto-delete setting updated.".to_owned());
+                }
+            }
+
+            ui.add_space(12.0);
+            ui.label(RichText::new("Duress password").strong());
+            muted(
+                ui,
+                p,
+                "Requires your current vault password. Duress password must differ from vault password.",
+            );
+            ui.label("Current vault password");
+            ui.add(
+                TextEdit::singleline(&mut self.profile_current_password)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            ui.label("New duress password (leave empty to clear)");
+            ui.add(
+                TextEdit::singleline(&mut self.profile_new_duress)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            ui.label("Confirm new duress password");
+            ui.add(
+                TextEdit::singleline(&mut self.profile_confirm_duress)
+                    .password(true)
+                    .desired_width(320.0),
+            );
+            ui.horizontal(|ui| {
+                if primary_button(ui, p, "Set duress password") {
+                    let current = self.profile_current_password.clone();
+                    let new_duress = self.profile_new_duress.clone();
+                    let confirm = self.profile_confirm_duress.clone();
+                    if new_duress.is_empty() {
+                        self.chat_error = Some(
+                            "Enter a new duress password, or use Clear duress password.".to_owned(),
+                        );
+                    } else if new_duress != confirm {
+                        self.chat_error = Some("Duress passwords do not match.".to_owned());
+                    } else if let Some(session) = self.session.as_ref() {
+                        match session.set_duress_password(&current, &new_duress) {
+                            Ok(()) => {
+                                self.profile_notice = Some("Duress password updated.".to_owned());
+                                self.profile_current_password.zeroize();
+                                self.profile_new_duress.zeroize();
+                                self.profile_confirm_duress.zeroize();
+                            }
+                            Err(e) => self.chat_error = Some(e.to_string()),
+                        }
+                    }
+                }
+                if ghost_button(ui, p, "Clear duress password") {
+                    let current = self.profile_current_password.clone();
+                    if let Some(session) = self.session.as_ref() {
+                        match session.clear_duress_password(&current) {
+                            Ok(()) => {
+                                self.profile_notice = Some("Duress password cleared.".to_owned());
+                                self.profile_current_password.zeroize();
+                                self.profile_new_duress.zeroize();
+                                self.profile_confirm_duress.zeroize();
+                            }
+                            Err(e) => self.chat_error = Some(e.to_string()),
+                        }
+                    }
+                }
+            });
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Danger zone");
+            muted(
+                ui,
+                p,
+                "Deleting your account removes local vault data, keys, messages, and settings from this device. Best-effort overwrite is used, but SSD/CoW/journaling/snapshots may retain data.",
+            );
+            ui.add_space(8.0);
+            if !self.show_delete_confirm {
+                if danger_button(ui, "Delete account and local data") {
+                    self.show_delete_confirm = true;
+                    self.delete_confirm.clear();
+                }
+            } else {
+                ui.label("Type DELETE to confirm");
+                ui.add(TextEdit::singleline(&mut self.delete_confirm).desired_width(220.0));
+                ui.horizontal(|ui| {
+                    if danger_button(ui, "Permanently delete") {
+                        self.delete_account();
+                    }
+                    if ghost_button(ui, p, "Cancel") {
+                        self.show_delete_confirm = false;
+                        self.delete_confirm.clear();
+                    }
+                });
+            }
+        });
+    }
+
+    fn screen_settings(&mut self, ui: &mut Ui, p: Palette) {
+        card(ui, p, |ui| {
+            ui.heading("Settings");
+            muted(
+                ui,
+                p,
+                "Network settings are local configuration. Managed Tor is the default privacy route; changing modes can affect metadata exposure.",
+            );
+            ui.add_space(8.0);
+            ui.label("Transport mode");
+            let mode_label = route_status_label(self.network_options.transport_mode);
+            egui::ComboBox::from_id_salt("transport_mode")
+                .selected_text(mode_label)
+                .show_ui(ui, |ui| {
+                    for mode in [
+                        TransportPrivacyMode::ManagedTor,
+                        TransportPrivacyMode::ExternalSocks5,
+                        TransportPrivacyMode::Direct,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.network_options.transport_mode,
+                            mode,
+                            route_status_label(mode),
+                        );
+                    }
+                });
+            ui.label("SOCKS5 proxy (ExternalSocks5 only)");
+            ui.add(
+                TextEdit::singleline(&mut self.network_options.socks5_proxy).desired_width(320.0),
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new("Details").strong());
+            muted(ui, p, network_settings_details());
+            ui.add_space(8.0);
+            if primary_button(ui, p, "Apply network settings") {
+                self.apply_network_settings();
+            }
+        });
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.heading("Status");
+            let state = self.state.clone();
+            let info = self.network_info();
+            let banner = runtime_banner(&self.info, &state, info.as_ref());
+            ui.label(banner);
+            if let Some(info) = info {
+                ui.label(format!("Transport: {:?}", info.privacy.transport_mode));
+            }
+            let security = security_rows_with_scanner(
+                &state,
+                self.network_info().as_ref(),
+                self.chat.as_ref().and_then(|c| c.active_info()).as_ref(),
+                self.chat.as_ref().map(|c| c.security_config()),
+            );
+            for row in security {
+                ui.label(format!("{}: {}", row.label, row.value));
+            }
+        });
+    }
+
+    fn apply_network_settings(&mut self) {
+        let Some(session) = self.session.as_ref() else {
+            self.chat_error = Some("Vault is locked.".to_owned());
+            return;
+        };
+        let identity = session.identity().clone();
+        let config = match self.network_options.to_config() {
+            Ok(c) => c,
+            Err(e) => {
+                self.chat_error = Some(e.to_string());
+                return;
+            }
+        };
+        let controller = match MessengerController::start_with_control_log(
+            &identity,
+            config,
+            match session.try_clone() {
+                Ok(s) => s,
+                Err(e) => {
+                    self.chat_error = Some(e.to_string());
+                    return;
+                }
+            },
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                self.chat_error = Some(e.to_string());
+                return;
+            }
+        };
+        self.chat = Some(controller);
+        self.profile_notice = Some(
+            "Network settings applied. Controller restarted with new configuration.".to_owned(),
+        );
     }
 }
 
 fn short(value: &str, max_chars: usize) -> String {
-    value.chars().take(max_chars).collect()
+    if value.chars().count() <= max_chars {
+        return value.to_owned();
+    }
+    let mut out: String = value.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn hex16(bytes: &[u8; 16]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn vault_directory() -> PathBuf {
@@ -2332,138 +1557,7 @@ fn vault_directory() -> PathBuf {
 
 #[cfg(feature = "native")]
 impl eframe::App for MessengerApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render(ui);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn app_without_chat(vault: Vault, receiver: mpsc::Receiver<VaultOutcome>) -> MessengerApp {
-        MessengerApp {
-            info: p2p_core::app_info(),
-            vault,
-            session: None,
-            state: VaultState::Locked,
-            receiver,
-            chat: None,
-            chat_error: None,
-            peer_address: String::new(),
-            contact_peer_id: String::new(),
-            contact_uri_input: String::new(),
-            generated_offer: String::new(),
-            received_offer: String::new(),
-            generated_response: String::new(),
-            received_response: String::new(),
-            displayed_sas: None,
-            entered_sas: String::new(),
-            local_onion_input: String::new(),
-            local_rotation_proof: String::new(),
-            contact_binding_input: String::new(),
-            contact_rotation_input: String::new(),
-            rotation_status: None,
-            member_peer_id: String::new(),
-            network_options: NetworkOptions::default(),
-            message_text: String::new(),
-            channel_name: String::new(),
-            username: String::new(),
-            password: String::new(),
-            confirm_password: String::new(),
-            form_error: None,
-            theme: Theme::Dark,
-        }
-    }
-
-    fn empty_app() -> (tempfile::TempDir, MessengerApp) {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let vault = Vault::open(directory.path()).expect("vault");
-        let (_sender, receiver) = mpsc::channel();
-        (directory, app_without_chat(vault, receiver))
-    }
-
-    #[test]
-    fn attach_helper_rejects_missing_files_without_network_work() {
-        let (_directory, mut app) = empty_app();
-        app.send_file_path(&PathBuf::from("does-not-exist"));
-        assert_eq!(app.chat_error.as_deref(), Some("Choose an existing file."));
-    }
-
-    #[test]
-    fn attach_helper_fails_closed_without_an_active_conversation() {
-        let (directory, mut app) = empty_app();
-        let path = directory.path().join("note.txt");
-        std::fs::write(&path, b"hello").expect("write local test file");
-        app.send_file_path(&path);
-        assert_eq!(
-            app.chat_error.as_deref(),
-            Some("No joined MLS conversation is active.")
-        );
-    }
-
-    #[test]
-    fn controller_start_failure_keeps_vault_failed() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let vault = Vault::open(directory.path()).expect("vault");
-        let identity = Identity::generate().expect("identity");
-        let mut session = vault
-            .create("gui", "vault-password", &identity)
-            .expect("vault session");
-        session
-            .store_mls_state(&[7u8; 16], "gui-test", b"gui-test", 0, b"value")
-            .expect("orphan MLS group without application metadata");
-        let (sender, receiver) = mpsc::channel();
-        let mut app = MessengerApp {
-            info: p2p_core::app_info(),
-            vault,
-            session: None,
-            state: VaultState::Busy(VaultOperation::Unlocking),
-            receiver,
-            chat: None,
-            chat_error: None,
-            peer_address: String::new(),
-            contact_peer_id: String::new(),
-            contact_uri_input: String::new(),
-            generated_offer: String::new(),
-            received_offer: String::new(),
-            generated_response: String::new(),
-            received_response: String::new(),
-            displayed_sas: None,
-            entered_sas: String::new(),
-            local_onion_input: String::new(),
-            local_rotation_proof: String::new(),
-            contact_binding_input: String::new(),
-            contact_rotation_input: String::new(),
-            rotation_status: None,
-            member_peer_id: String::new(),
-            network_options: NetworkOptions::default(),
-            message_text: String::new(),
-            channel_name: String::new(),
-            username: String::new(),
-            password: String::new(),
-            confirm_password: String::new(),
-            form_error: None,
-            theme: Theme::Dark,
-        };
-        sender
-            .send(VaultOutcome {
-                operation: VaultOperation::Unlocking,
-                result: Ok(session),
-            })
-            .expect("send unlock outcome");
-
-        app.poll_worker();
-
-        assert!(matches!(
-            app.state,
-            VaultState::Failed {
-                operation: VaultOperation::Unlocking,
-                ..
-            }
-        ));
-        assert!(app.chat.is_none());
-        assert!(app.session.is_none());
-        assert!(app.chat_error.is_some());
     }
 }

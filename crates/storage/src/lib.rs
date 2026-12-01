@@ -15,7 +15,7 @@ mod mls_state;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,8 +27,9 @@ use p2p_crypto::{
 use p2p_identity::{
     ContactOnionRoute, Identity, IdentityError, LocalOnionRotation, MAX_CONTACT_ONION_ROUTE_BYTES,
     MAX_LOCAL_ONION_ROTATION_BYTES, MAX_PAIRWISE_IDENTITY_RECORD_BYTES,
-    MAX_PAIRWISE_ROUTE_RECORD_BYTES, MAX_TRUSTED_CONTACT_RECORD_BYTES, PairwiseIdentityRecord,
-    PairwiseIdentityState, PairwiseRelationshipId, PairwiseRouteRecord, PairwiseRouteState,
+    MAX_PAIRWISE_REMOTE_PEER_BYTES, MAX_PAIRWISE_ROUTE_RECORD_BYTES,
+    MAX_TRUSTED_CONTACT_RECORD_BYTES, PairwiseIdentityRecord, PairwiseIdentityState,
+    PairwiseRelationshipId, PairwiseRemotePeerRecord, PairwiseRouteRecord, PairwiseRouteState,
     TrustedContactRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -48,6 +49,7 @@ pub use mls_state::{
 
 const DATABASE_NAME: &str = "profile.db";
 const MASTER_AAD: &[u8] = b"p2p-messenger/master-key-wrap/v1";
+const DURESS_AAD: &[u8] = b"p2p-messenger/duress-key-wrap/v1";
 const IDENTITY_AAD: &[u8] = b"p2p-messenger/local-identity/v1";
 const USERNAME_AAD: &[u8] = b"p2p-messenger/local-username/v1";
 const SETTING_AAD: &[u8] = b"p2p-messenger/setting/v1";
@@ -63,6 +65,8 @@ const PAIRWISE_IDENTITY_INDEX: &[u8] = b"p2p-messenger/pairwise-identity-id/v1";
 const PAIRWISE_IDENTITY_AAD: &[u8] = b"p2p-messenger/pairwise-identity/v1";
 const PAIRWISE_ROUTE_INDEX: &[u8] = b"p2p-messenger/pairwise-route-id/v1";
 const PAIRWISE_ROUTE_AAD: &[u8] = b"p2p-messenger/pairwise-route/v1";
+const PAIRWISE_REMOTE_PEER_INDEX: &[u8] = b"p2p-messenger/pairwise-remote-peer-id/v1";
+const PAIRWISE_REMOTE_PEER_AAD: &[u8] = b"p2p-messenger/pairwise-remote-peer/v1";
 /// Bounded number of locally stored contact records. This prevents a hostile
 /// import loop from filling the vault with encrypted public proofs.
 pub const MAX_TRUSTED_CONTACTS: usize = 256;
@@ -72,6 +76,8 @@ pub const MAX_PAIRWISE_IDENTITIES: usize = 256;
 /// Bounded number of pairwise route bindings. One relationship id is one row,
 /// so an explicit successor replaces rather than duplicates that row.
 pub const MAX_PAIRWISE_ROUTES: usize = 256;
+/// Bounded number of bound remote pairwise peer endpoints.
+pub const MAX_PAIRWISE_REMOTE_PEERS: usize = 256;
 /// One MiB wire envelope plus framing overhead. Oversized rows are rejected
 /// before they reach SQLite.
 const MAX_STORED_MESSAGE_BYTES: usize = 1024 * 1024 + 1024;
@@ -136,6 +142,10 @@ pub enum StorageError {
     PairwiseRouteDowngrade,
     #[error("multiple active pairwise records match one selector")]
     PairwiseAmbiguous,
+    #[error("vault auto-delete expiry has passed; local vault data was removed")]
+    VaultExpired,
+    #[error("duress password entered; local vault data was removed")]
+    DuressTriggered,
     #[error("filesystem error: {0}")]
     Io(#[from] io::Error),
     #[error("cryptographic error: {0}")]
@@ -181,12 +191,43 @@ impl Vault {
         self.database_path().is_file()
     }
 
+    /// Best-effort local wipe of all vault data in this directory.
+    ///
+    /// This overwrites regular files with 0xFF before deletion as
+    /// defense-in-depth, then removes the vault directory contents. It is not a
+    /// secure-erasure guarantee on SSD, copy-on-write, journaling, snapshot, or
+    /// backup storage. It removes local vault data only.
+    pub fn wipe(&self) -> Result<(), StorageError> {
+        reject_vault_path_symlinks(&self.directory)?;
+        best_effort_wipe_vault_dir(&self.directory)?;
+        Ok(())
+    }
+
     /// Create the profile and return its first unlocked session.
     pub fn create(
         &self,
         username: &str,
         password: &str,
         identity: &Identity,
+    ) -> Result<Session, StorageError> {
+        self.create_with_options(username, password, identity, None, 0)
+    }
+
+    /// Create a profile with optional local protection options.
+    ///
+    /// `duress_password`, when set, is a separate password that unlocks a
+    /// duress path: entering it wipes local vault data best-effort and returns
+    /// [`StorageError::DuressTriggered`]. It does not unlock the real vault.
+    /// `expires_at_unix` is an absolute Unix timestamp in seconds; 0 disables
+    /// auto-delete. Auto-delete is a local policy check on unlock, not a
+    /// secure-erasure guarantee on all storage media.
+    pub fn create_with_options(
+        &self,
+        username: &str,
+        password: &str,
+        identity: &Identity,
+        duress_password: Option<&str>,
+        expires_at_unix: i64,
     ) -> Result<Session, StorageError> {
         if self.exists() {
             return Err(StorageError::VaultExists);
@@ -196,6 +237,21 @@ impl Vault {
         }
         if password.is_empty() {
             return Err(StorageError::EmptyPassword);
+        }
+        if let Some(duress) = duress_password {
+            if duress.is_empty() {
+                return Err(StorageError::EmptyPassword);
+            }
+            if duress == password {
+                return Err(StorageError::InvalidProfile(
+                    "duress password must differ from vault password".to_owned(),
+                ));
+            }
+        }
+        if expires_at_unix < 0 {
+            return Err(StorageError::InvalidProfile(
+                "expires_at must be >= 0".to_owned(),
+            ));
         }
 
         let profile_id = random_bytes::<16>()?;
@@ -210,6 +266,29 @@ impl Vault {
         let kek = derive_kek(password, &kdf_salt, params)?;
         let wrapped_master = wrap_key(&master, &kek, &master_aad(&profile_id, &kdf_salt, params))?;
         let subkeys = Subkeys::new(master, salts);
+
+        let (duress_kdf_salt, duress_kdf_params, duress_wrapped_master) =
+            if let Some(duress) = duress_password {
+                let duress_salt = fresh_salt()?;
+                let duress_params = Argon2Params::RECOMMENDED;
+                let duress_kek = derive_kek(duress, &duress_salt, duress_params)?;
+                let duress_marker = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+                let duress_wrap = wrap_key(
+                    &duress_marker,
+                    &duress_kek,
+                    &tagged_aad(DURESS_AAD, &profile_id),
+                )?;
+                let mut duress_blob = Vec::with_capacity(1 + 12);
+                duress_blob.push(ARGON2_ID_V1);
+                duress_blob.extend_from_slice(&duress_params.to_bytes());
+                (
+                    Some(duress_salt.to_vec()),
+                    Some(duress_blob),
+                    Some(duress_wrap),
+                )
+            } else {
+                (None, None, None)
+            };
 
         let identity_bytes = identity.export_bundle_bytes()?;
         let encrypted_identity = encrypt_bytes(
@@ -232,8 +311,9 @@ impl Vault {
         conn.execute(
             "INSERT INTO profile (
                 id, profile_id, username, kdf_salt, kdf_params, wrapped_master,
-                subkey_salts, encrypted_identity, mls_key_version, created_at
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                subkey_salts, encrypted_identity, mls_key_version, created_at,
+                duress_kdf_salt, duress_kdf_params, duress_wrapped_master, expires_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 profile_id.to_vec(),
                 encrypted_username,
@@ -244,6 +324,10 @@ impl Vault {
                 encrypted_identity,
                 MLS_KEY_VERSION_DEDICATED,
                 now_seconds()?,
+                duress_kdf_salt,
+                duress_kdf_params,
+                duress_wrapped_master,
+                expires_at_unix,
             ],
         )?;
         restrict_file(&self.database_path())?;
@@ -267,6 +351,12 @@ impl Vault {
 
     /// Unlock an existing vault. Argon2id runs on the calling thread, so GUI
     /// callers must dispatch this to a worker.
+    ///
+    /// If the vault has an auto-delete expiry that has passed, local vault data
+    /// is wiped best-effort and [`StorageError::VaultExpired`] is returned. If
+    /// a duress password is configured and entered, local vault data is wiped
+    /// best-effort and [`StorageError::DuressTriggered`] is returned. Wiping is
+    /// defense-in-depth and not a secure-erasure guarantee on all storage media.
     pub fn unlock(&self, password: &str) -> Result<Session, StorageError> {
         if !self.exists() {
             return Err(StorageError::VaultNotFound);
@@ -279,13 +369,29 @@ impl Vault {
         run_migrations(&mut conn)?;
         let record = read_profile(&conn)?;
 
+        let now = now_seconds()?;
+        if record.expires_at > 0 && now >= record.expires_at {
+            drop(conn);
+            let _ = self.wipe();
+            return Err(StorageError::VaultExpired);
+        }
+
         let kek = derive_kek(password, &record.kdf_salt, record.params)?;
-        let master = unwrap_key(
+        let master = match unwrap_key(
             &record.wrapped_master,
             &kek,
             &master_aad(&record.profile_id, &record.kdf_salt, record.params),
-        )
-        .map_err(|_| StorageError::AuthenticationFailed)?;
+        ) {
+            Ok(master) => master,
+            Err(_) => {
+                if self.is_duress_password(&record, password) {
+                    drop(conn);
+                    let _ = self.wipe();
+                    return Err(StorageError::DuressTriggered);
+                }
+                return Err(StorageError::AuthenticationFailed);
+            }
+        };
         let params = if record.params.is_weaker_than(Argon2Params::RECOMMENDED) {
             // Upgrade legacy vaults on the first successful unlock. The master
             // key is already authenticated; only its password wrap is changed.
@@ -319,6 +425,29 @@ impl Vault {
         session.verify_control_log()?;
         session.verify_mls_state()?;
         Ok(session)
+    }
+
+    fn is_duress_password(&self, record: &ProfileRecord, password: &str) -> bool {
+        let (Some(salt), Some(params_blob), Some(wrapped)) = (
+            record.duress_kdf_salt.as_ref(),
+            record.duress_kdf_params.as_ref(),
+            record.duress_wrapped_master.as_ref(),
+        ) else {
+            return false;
+        };
+        let Ok(salt) = <[u8; SALT_LEN]>::try_from(salt.as_slice()) else {
+            return false;
+        };
+        if params_blob.first().copied() != Some(ARGON2_ID_V1) {
+            return false;
+        }
+        let Ok(params) = Argon2Params::from_bytes(&params_blob[1..]) else {
+            return false;
+        };
+        let Ok(kek) = derive_kek(password, &salt, params) else {
+            return false;
+        };
+        unwrap_key(wrapped, &kek, &tagged_aad(DURESS_AAD, &record.profile_id)).is_ok()
     }
 
     fn open_connection(&self) -> Result<Connection, StorageError> {
@@ -1285,6 +1414,240 @@ impl Session {
         Ok(())
     }
 
+    fn pairwise_remote_peer_blind_index(&self, id: &PairwiseRelationshipId) -> Vec<u8> {
+        let mut input = PAIRWISE_REMOTE_PEER_INDEX.to_vec();
+        input.extend_from_slice(id.as_bytes());
+        self.subkeys.blind_index(&input).to_vec()
+    }
+
+    fn pairwise_remote_peer_aad(&self, generation: u64) -> Vec<u8> {
+        let mut aad = tagged_aad(PAIRWISE_REMOTE_PEER_AAD, &self.profile_id);
+        aad.extend_from_slice(&generation.to_le_bytes());
+        aad
+    }
+
+    fn decode_pairwise_remote_peer(
+        &self,
+        blind_index: &[u8],
+        ciphertext: &[u8],
+        generation: i64,
+    ) -> Result<PairwiseRemotePeerRecord, StorageError> {
+        let generation = u64::try_from(generation).map_err(|_| {
+            StorageError::PairwiseRouteIntegrity(
+                "invalid pairwise remote peer generation".to_owned(),
+            )
+        })?;
+        let plaintext = decrypt_bytes(
+            &self.subkeys.derive(Purpose::Identity),
+            ciphertext,
+            &self.pairwise_remote_peer_aad(generation),
+        )?;
+        let record = PairwiseRemotePeerRecord::from_bytes(&plaintext)
+            .map_err(|error| StorageError::PairwiseRouteIntegrity(error.to_string()))?;
+        if blind_index != self.pairwise_remote_peer_blind_index(record.relationship_id())
+            || record.generation() != generation
+        {
+            return Err(StorageError::PairwiseRouteIntegrity(
+                "pairwise remote peer is bound to another blind index or generation".to_owned(),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Persist a signed binding from an active pairwise relationship to the
+    /// remote contact's pairwise transport identity. Rejects generation
+    /// downgrade and duplicate remote transport peers across relationships.
+    pub fn store_pairwise_remote_peer(
+        &self,
+        record: &PairwiseRemotePeerRecord,
+        credential: &PairwiseIdentityRecord,
+        now: u64,
+    ) -> Result<(), StorageError> {
+        credential.validate_active_at(now)?;
+        record.validate_with_identity(credential, now)?;
+        let bytes = record
+            .to_bytes()
+            .map_err(|error| StorageError::PairwiseRouteIntegrity(error.to_string()))?;
+        if bytes.len() > MAX_PAIRWISE_REMOTE_PEER_BYTES {
+            return Err(StorageError::PairwiseRouteIntegrity(
+                "pairwise remote peer exceeds storage bound".to_owned(),
+            ));
+        }
+
+        // Reject cross-relationship aliasing of the same remote transport peer.
+        for existing in self.pairwise_remote_peers(now)? {
+            if existing.relationship_id() != record.relationship_id()
+                && existing.remote_transport_peer() == record.remote_transport_peer()
+            {
+                return Err(StorageError::PairwiseAmbiguous);
+            }
+        }
+
+        let blind_index = self.pairwise_remote_peer_blind_index(record.relationship_id());
+        let updated_at = now_seconds()?;
+        let transaction = self.conn.unchecked_transaction()?;
+        let existing: Option<(Vec<u8>, i64)> = transaction
+            .query_row(
+                "SELECT ciphertext, generation FROM pairwise_remote_peers WHERE blind_index = ?1",
+                params![blind_index],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let mut is_new = true;
+        if let Some((ciphertext, generation)) = existing {
+            is_new = false;
+            let stored = self.decode_pairwise_remote_peer(&blind_index, &ciphertext, generation)?;
+            if record.generation() < stored.generation()
+                || record.remote_generation() < stored.remote_generation()
+            {
+                return Err(StorageError::PairwiseRouteDowngrade);
+            }
+            if record.remote_generation() == stored.remote_generation()
+                && (record.remote_transport_peer() != stored.remote_transport_peer()
+                    || record.remote_pq_application_key() != stored.remote_pq_application_key()
+                    || record.remote_address() != stored.remote_address())
+            {
+                return Err(StorageError::PairwiseRouteDowngrade);
+            }
+        }
+        if is_new {
+            let count: i64 =
+                transaction.query_row("SELECT COUNT(*) FROM pairwise_remote_peers", [], |row| {
+                    row.get(0)
+                })?;
+            if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_PAIRWISE_REMOTE_PEERS {
+                return Err(StorageError::PairwiseRouteFull);
+            }
+        }
+
+        let ciphertext = encrypt_bytes(
+            &self.subkeys.derive(Purpose::Identity),
+            &bytes,
+            &self.pairwise_remote_peer_aad(record.generation()),
+        )?;
+        transaction.execute(
+            "INSERT INTO pairwise_remote_peers (blind_index, ciphertext, generation, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(blind_index) DO UPDATE SET
+                 ciphertext = excluded.ciphertext,
+                 generation = excluded.generation,
+                 updated_at = excluded.updated_at",
+            params![
+                blind_index,
+                ciphertext,
+                record.generation().min(i64::MAX as u64) as i64,
+                updated_at,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn pairwise_remote_peer(
+        &self,
+        id: &PairwiseRelationshipId,
+        now: u64,
+    ) -> Result<Option<PairwiseRemotePeerRecord>, StorageError> {
+        let blind_index = self.pairwise_remote_peer_blind_index(id);
+        let row: Option<(Vec<u8>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT ciphertext, generation FROM pairwise_remote_peers WHERE blind_index = ?1",
+                params![blind_index],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            None => Ok(None),
+            Some((ciphertext, generation)) => {
+                let record =
+                    self.decode_pairwise_remote_peer(&blind_index, &ciphertext, generation)?;
+                if record.relationship_id() != id {
+                    return Err(StorageError::PairwiseRouteIntegrity(
+                        "pairwise remote peer is bound to another relationship".to_owned(),
+                    ));
+                }
+                let credential = self.pairwise_route_credential(id)?;
+                record.validate_with_identity(&credential, now)?;
+                Ok(Some(record))
+            }
+        }
+    }
+
+    pub fn pairwise_remote_peers(
+        &self,
+        now: u64,
+    ) -> Result<Vec<PairwiseRemotePeerRecord>, StorageError> {
+        let mut statement = self.conn.prepare(
+            "SELECT blind_index, ciphertext, generation FROM pairwise_remote_peers
+             ORDER BY updated_at, blind_index",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (blind_index, ciphertext, generation) = row?;
+            let record = self.decode_pairwise_remote_peer(&blind_index, &ciphertext, generation)?;
+            let credential = self.pairwise_route_credential(record.relationship_id())?;
+            record.validate_with_identity(&credential, now)?;
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    /// Find the active local relationship binding for one remote pairwise
+    /// transport identity. Ambiguous aliases fail closed; callers must never
+    /// guess which contact owns a transport peer.
+    pub fn select_active_pairwise_remote_peer_by_transport(
+        &self,
+        transport: &PeerId,
+        now: u64,
+    ) -> Result<Option<PairwiseRemotePeerRecord>, StorageError> {
+        let mut matches = Vec::new();
+        for record in self.pairwise_remote_peers(now)? {
+            if record.remote_transport_peer() != *transport {
+                continue;
+            }
+            let credential = self.pairwise_route_credential(record.relationship_id())?;
+            if credential.state() != PairwiseIdentityState::Active {
+                continue;
+            }
+            credential.validate_active_at(now)?;
+            let Some(route) = self.pairwise_route(record.relationship_id(), now)? else {
+                continue;
+            };
+            if route.state() != PairwiseRouteState::Active
+                || route.pairwise_peer() != credential.pairwise_peer()
+            {
+                continue;
+            }
+            matches.push(record);
+        }
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(matches.pop()),
+            _ => Err(StorageError::PairwiseAmbiguous),
+        }
+    }
+
+    pub fn delete_pairwise_remote_peer(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<(), StorageError> {
+        let blind_index = self.pairwise_remote_peer_blind_index(id);
+        self.conn.execute(
+            "DELETE FROM pairwise_remote_peers WHERE blind_index = ?1",
+            params![blind_index],
+        )?;
+        Ok(())
+    }
+
     /// Persist one opaque message envelope. The caller supplies only bytes it
     /// has already authenticated at the application layer; this method stores
     /// them as XChaCha20-Poly1305 ciphertext with blind indexes for lookup.
@@ -1351,6 +1714,107 @@ impl Session {
 
     /// Re-wrap the same master key with a fresh salt and the new password.
     /// No application data is re-encrypted.
+    pub fn expires_at_unix(&self) -> Result<i64, StorageError> {
+        Ok(read_profile(&self.conn)?.expires_at)
+    }
+
+    pub fn has_duress_password(&self) -> Result<bool, StorageError> {
+        let record = read_profile(&self.conn)?;
+        Ok(record.duress_kdf_salt.is_some()
+            && record.duress_kdf_params.is_some()
+            && record.duress_wrapped_master.is_some())
+    }
+
+    /// Set or replace the local auto-delete expiry. `expires_at_unix == 0`
+    /// disables auto-delete. Expiry is enforced on unlock; it is a local
+    /// policy, not a secure-erasure guarantee.
+    pub fn set_expires_at_unix(&self, expires_at_unix: i64) -> Result<(), StorageError> {
+        if expires_at_unix < 0 {
+            return Err(StorageError::InvalidProfile(
+                "expires_at must be >= 0".to_owned(),
+            ));
+        }
+        self.conn.execute(
+            "UPDATE profile SET expires_at = ?1 WHERE id = 1",
+            params![expires_at_unix],
+        )?;
+        Ok(())
+    }
+
+    /// Configure or replace the duress password. Requires the current vault
+    /// password. Entering the duress password during unlock wipes local vault
+    /// data best-effort and returns [`StorageError::DuressTriggered`].
+    pub fn set_duress_password(
+        &self,
+        current_password: &str,
+        duress_password: &str,
+    ) -> Result<(), StorageError> {
+        if duress_password.is_empty() {
+            return Err(StorageError::EmptyPassword);
+        }
+        let record = read_profile(&self.conn)?;
+        let current_password = Zeroizing::new(current_password.to_owned());
+        let old_kek = derive_kek(current_password.as_str(), &record.kdf_salt, record.params)
+            .map_err(|_| StorageError::AuthenticationFailed)?;
+        unwrap_key(
+            &record.wrapped_master,
+            &old_kek,
+            &master_aad(&record.profile_id, &record.kdf_salt, record.params),
+        )
+        .map_err(|_| StorageError::AuthenticationFailed)?;
+        // Reject if same as current vault password - we can't easily check
+        // against current password here except by comparing, but we got it.
+        if current_password.as_str() == duress_password {
+            return Err(StorageError::InvalidProfile(
+                "duress password must differ from vault password".to_owned(),
+            ));
+        }
+        let duress_salt = fresh_salt()?;
+        let duress_params = Argon2Params::RECOMMENDED;
+        let duress_kek = derive_kek(duress_password, &duress_salt, duress_params)?;
+        let duress_marker = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+        let duress_wrap = wrap_key(
+            &duress_marker,
+            &duress_kek,
+            &tagged_aad(DURESS_AAD, &record.profile_id),
+        )?;
+        let mut duress_blob = Vec::with_capacity(1 + 12);
+        duress_blob.push(ARGON2_ID_V1);
+        duress_blob.extend_from_slice(&duress_params.to_bytes());
+        self.conn.execute(
+            "UPDATE profile SET duress_kdf_salt = ?1, duress_kdf_params = ?2, duress_wrapped_master = ?3 WHERE id = 1",
+            params![duress_salt.to_vec(), duress_blob, duress_wrap],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_duress_password(&self, current_password: &str) -> Result<(), StorageError> {
+        let record = read_profile(&self.conn)?;
+        let current_password = Zeroizing::new(current_password.to_owned());
+        let old_kek = derive_kek(current_password.as_str(), &record.kdf_salt, record.params)
+            .map_err(|_| StorageError::AuthenticationFailed)?;
+        unwrap_key(
+            &record.wrapped_master,
+            &old_kek,
+            &master_aad(&record.profile_id, &record.kdf_salt, record.params),
+        )
+        .map_err(|_| StorageError::AuthenticationFailed)?;
+        self.conn.execute(
+            "UPDATE profile SET duress_kdf_salt = NULL, duress_kdf_params = NULL, duress_wrapped_master = NULL WHERE id = 1",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Best-effort wipe of all local vault data. Consumes the session.
+    /// Not a secure-erasure guarantee on SSD/CoW/journaling/snapshot storage.
+    pub fn destroy(self) -> Result<(), StorageError> {
+        let dir = self.vault_dir.clone();
+        drop(self.conn);
+        best_effort_wipe_vault_dir(&dir)?;
+        Ok(())
+    }
+
     pub fn change_password(
         &mut self,
         current_password: &str,
@@ -1432,13 +1896,18 @@ struct ProfileRecord {
     subkey_salts: [[u8; SALT_LEN]; Purpose::ALL.len()],
     encrypted_identity: Vec<u8>,
     mls_key_version: i64,
+    duress_kdf_salt: Option<Vec<u8>>,
+    duress_kdf_params: Option<Vec<u8>>,
+    duress_wrapped_master: Option<Vec<u8>>,
+    expires_at: i64,
 }
 
 fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
     let row = conn
         .query_row(
             "SELECT profile_id, kdf_salt, kdf_params, wrapped_master, subkey_salts,
-                    encrypted_identity, mls_key_version
+                    encrypted_identity, mls_key_version,
+                    duress_kdf_salt, duress_kdf_params, duress_wrapped_master, expires_at
              FROM profile WHERE id = 1",
             [],
             |row| {
@@ -1450,6 +1919,10 @@ fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
                     row.get::<_, Vec<u8>>(4)?,
                     row.get::<_, Vec<u8>>(5)?,
                     row.get::<_, i64>(6)?,
+                    row.get::<_, Option<Vec<u8>>>(7)?,
+                    row.get::<_, Option<Vec<u8>>>(8)?,
+                    row.get::<_, Option<Vec<u8>>>(9)?,
+                    row.get::<_, i64>(10)?,
                 ))
             },
         )
@@ -1484,10 +1957,6 @@ fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
         if start + SALT_LEN <= row.4.len() {
             salt.copy_from_slice(&row.4[start..start + SALT_LEN]);
         } else {
-            // A profile written before the dedicated MLS purpose has no salt
-            // slot for it. Derive a stable replacement from the first public
-            // salt; the key remains HKDF(master, salt, purpose-info) and legacy
-            // rows stay on the `Db` key recorded by `mls_key_version`.
             *salt = derived_mls_salt;
         }
     }
@@ -1500,6 +1969,10 @@ fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
         subkey_salts,
         encrypted_identity: row.5,
         mls_key_version: row.6,
+        duress_kdf_salt: row.7,
+        duress_kdf_params: row.8,
+        duress_wrapped_master: row.9,
+        expires_at: row.10,
     })
 }
 
@@ -1716,9 +2189,37 @@ CREATE TABLE pairwise_routes (
 );
 ";
 
+/// Encrypted remote pairwise peer bindings. Additive to V7/V8/V9/V10.
+const SCHEMA_V11: &str = "
+CREATE TABLE pairwise_remote_peers (
+    blind_index BLOB PRIMARY KEY,
+    ciphertext BLOB NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    updated_at INTEGER NOT NULL
+);
+";
+
+/// Remove endpoint rows written before the remote peer was authenticated by
+/// the verified contact root. They cannot safely be upgraded from local-only
+/// signatures and must be announced again by the contact.
+const SCHEMA_V12: &str = "
+DELETE FROM pairwise_remote_peers;
+";
+
+/// Optional duress password and local auto-delete expiry. Duress columns are
+/// null when not configured. `expires_at` is a Unix timestamp in seconds; 0
+/// means no expiry. These are local vault-protection features, not anonymity
+/// or secure-erasure guarantees.
+const SCHEMA_V13: &str = "
+ALTER TABLE profile ADD COLUMN duress_kdf_salt BLOB;
+ALTER TABLE profile ADD COLUMN duress_kdf_params BLOB;
+ALTER TABLE profile ADD COLUMN duress_wrapped_master BLOB;
+ALTER TABLE profile ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
+";
+
 const MIGRATIONS: &[&str] = &[
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
-    SCHEMA_V9, SCHEMA_V10,
+    SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13,
 ];
 
 fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
@@ -1803,6 +2304,97 @@ fn reject_database_symlinks(path: &Path) -> Result<(), StorageError> {
         let mut name = OsString::from(path.as_os_str());
         name.push(suffix);
         reject_symlink(&PathBuf::from(name))?;
+    }
+    Ok(())
+}
+
+/// Best-effort local file overwrite before removal.
+///
+/// Defense-in-depth only, **not** a secure-erasure guarantee. On SSDs, NVMe,
+/// copy-on-write filesystems, journaling filesystems, snapshots, backups, VMs,
+/// or OS caches, previous data may remain recoverable. The primary protection
+/// for this vault is cryptographic: data at rest is encrypted, and key-wrapping
+/// material is overwritten before file removal.
+///
+/// This routine overwrites file contents with a random pass then a zero pass,
+/// fsyncs, then removes the file. Symlinks are removed without following.
+fn best_effort_wipe_file(path: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if metadata.file_type().is_symlink() {
+        return fs::remove_file(path);
+    }
+    if !metadata.is_file() {
+        return Ok(());
+    }
+    let len = metadata.len();
+    if len > 0 {
+        // Random pass, then zero pass. Best-effort only.
+        overwrite_file_pass(path, len, true)?;
+        overwrite_file_pass(path, len, false)?;
+    }
+    fs::remove_file(path)
+}
+
+fn overwrite_file_pass(path: &Path, len: u64, random: bool) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().write(true).open(path)?;
+    let mut buf = [0u8; 8192];
+    let mut remaining = len;
+    while remaining > 0 {
+        let chunk = std::cmp::min(remaining, buf.len() as u64) as usize;
+        if random {
+            // Best-effort randomness; if CSPRNG fails, fall back to 0xFF.
+            if getrandom::fill(&mut buf[..chunk]).is_err() {
+                buf[..chunk].fill(0xFF);
+            }
+        } else {
+            buf[..chunk].fill(0);
+        }
+        file.write_all(&buf[..chunk])?;
+        remaining -= chunk as u64;
+    }
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Best-effort local vault directory wipe. See [`best_effort_wipe_file`].
+fn best_effort_wipe_vault_dir(directory: &Path) -> io::Result<()> {
+    if !directory.exists() {
+        return Ok(());
+    }
+    // Walk bottom-up, wiping regular files. Do not follow symlinks.
+    let mut stack = vec![directory.to_path_buf()];
+    let mut dirs = Vec::new();
+    while let Some(dir) = stack.pop() {
+        dirs.push(dir.clone());
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_type().is_symlink() || metadata.is_file() {
+                best_effort_wipe_file(&path)?;
+            } else if metadata.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for dir in &dirs {
+        // Best-effort fsync of directory entries before removal.
+        #[cfg(unix)]
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        if dir.exists() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(directory.parent().unwrap_or(directory)) {
+        let _ = d.sync_all();
     }
     Ok(())
 }

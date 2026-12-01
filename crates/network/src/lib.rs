@@ -70,7 +70,7 @@ pub use pairwise_transport::PairwiseTransportKeypair;
 pub use pq_transport::PqTransportConfig;
 pub use tor::{
     ManagedOnionServiceConfig, ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle,
-    TorBridgeMode, TorEvent, TorStatus, hsid_from_onion_address,
+    TorBridgeMode, TorEvent, TorStatus, hsid_from_onion_address, pairwise_service_nickname,
 };
 
 pub use privacy::{
@@ -595,11 +595,10 @@ impl std::fmt::Display for ControlResponseId {
 
 /// Internal correlation namespace for worker request/response state.
 ///
-/// The single-swarm worker uses [`RequestOwner::Global`], so public request and
-/// response IDs keep their existing values. A future pairwise-swarm worker can
-/// isolate identical raw IDs by relationship and generation. This is only a
-/// routing-key boundary: it does not create a swarm, change trust, or claim
-/// anonymity.
+/// The default worker uses [`RequestOwner::Global`]. Pairwise workers use a
+/// relationship and generation so identical raw request IDs stay isolated.
+/// This owner tag is a routing boundary; it does not hide global application
+/// credentials or prove route anonymity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RequestOwner {
     Global,
@@ -1128,6 +1127,20 @@ enum Startup {
     Error(String),
 }
 
+fn request_worker_shutdown(sender: tokio_mpsc::Sender<Command>) {
+    // `blocking_send` must not run on a Tokio worker thread. A small standard
+    // thread lets shutdown wait for queue capacity even when the synchronous
+    // controller API is called from an async application runtime.
+    if let Ok(shutdown_sender) = thread::Builder::new()
+        .name("p2p-network-shutdown".to_owned())
+        .spawn(move || {
+            let _ = sender.blocking_send(Command::Shutdown);
+        })
+    {
+        let _ = shutdown_sender.join();
+    }
+}
+
 /// A running direct-connect worker. Dropping it shuts the Swarm down.
 pub struct Network {
     commands: tokio_mpsc::Sender<Command>,
@@ -1154,7 +1167,9 @@ pub struct Network {
     next_control_request_id: AtomicU64,
     worker: Option<thread::JoinHandle<()>>,
     pairwise_commands: HashMap<RequestOwner, tokio_mpsc::Sender<Command>>,
-    pairwise_workers: Vec<thread::JoinHandle<()>>,
+    pairwise_configs: HashMap<RequestOwner, NetworkConfig>,
+    pairwise_local_peers: HashMap<RequestOwner, PeerId>,
+    pairwise_workers: HashMap<RequestOwner, thread::JoinHandle<()>>,
     worker_event_senders: WorkerEventSenders,
 }
 
@@ -1211,6 +1226,18 @@ impl Network {
         } else {
             Self::parse_address(input)
         }
+    }
+
+    /// Parse and validate an address against the complete route policy that
+    /// will be used by one worker, including relay-only and managed-Tor rules.
+    pub fn parse_address_for_config(
+        input: &str,
+        config: &NetworkConfig,
+    ) -> Result<Multiaddr, NetworkError> {
+        let address = Multiaddr::from_str(input.trim())
+            .map_err(|error| NetworkError::InvalidAddress(error.to_string()))?;
+        expected_peer_for_config(config, &address)?;
+        Ok(address)
     }
 
     /// Start listening with the vault identity.
@@ -1322,7 +1349,9 @@ impl Network {
                 next_control_request_id: AtomicU64::new(1),
                 worker: Some(worker),
                 pairwise_commands: HashMap::new(),
-                pairwise_workers: Vec::new(),
+                pairwise_configs: HashMap::new(),
+                pairwise_local_peers: HashMap::new(),
+                pairwise_workers: HashMap::new(),
                 worker_event_senders,
             }),
             Ok(Startup::Error(reason)) => {
@@ -1339,14 +1368,14 @@ impl Network {
         }
     }
 
-    /// Phase 2 groundwork: register an additional worker for a pairwise owner.
-    /// The worker uses the supplied libp2p keypair (pairwise transport key) and
-    /// the supplied identity (used for PQ admission signing/proofs). This is not
-    /// a complete Phase 2 implementation: no automatic route selection, no
-    /// relationship-to-swarm lifecycle policy, and the caller is responsible for
-    /// constructing a safe `NetworkConfig` (Tor service isolation, pins, PQ
-    /// mapping). Fail-closed if the owner is already registered or if owner is
-    /// Global.
+    /// Register an additional worker for one pairwise owner. The supplied
+    /// keypair determines its libp2p PeerId, and the identity signs mandatory
+    /// PQ admission; they must identify the same peer. Controller routing can
+    /// select this worker after a remote endpoint binding is stored. The caller
+    /// still owns worker configuration and relationship lifecycle policy, and
+    /// this does not remove global identities from application frames or
+    /// provision a per-relationship Arti service. Fail-closed if the owner is
+    /// already registered or is Global.
     pub fn register_pairwise_worker(
         &mut self,
         owner: RequestOwner,
@@ -1366,9 +1395,15 @@ impl Network {
                         "pairwise worker already registered for this owner".to_owned(),
                     ));
                 }
+                if keypair.public().to_peer_id() != identity.peer_id() {
+                    return Err(NetworkError::InvalidPairwiseTransport(
+                        "worker keypair does not match its PQ authentication identity".to_owned(),
+                    ));
+                }
             }
         }
         validate_config(&config)?;
+        let local_peer = keypair.public().to_peer_id();
         let (command_tx, command_rx) = tokio_mpsc::channel(16);
         let (startup_tx, startup_rx) = mpsc::channel::<Startup>();
         let senders = self.worker_event_senders.clone();
@@ -1399,7 +1434,9 @@ impl Network {
         match startup_rx.recv() {
             Ok(Startup::Ready) => {
                 self.pairwise_commands.insert(owner, command_tx);
-                self.pairwise_workers.push(worker);
+                self.pairwise_configs.insert(owner, config);
+                self.pairwise_local_peers.insert(owner, local_peer);
+                self.pairwise_workers.insert(owner, worker);
                 Ok(())
             }
             Ok(Startup::Error(reason)) => {
@@ -1450,6 +1487,63 @@ impl Network {
         self.queue_dial(address, expected)
     }
 
+    /// Queue a dial on one relationship-specific worker. The expected remote
+    /// PeerId is taken from the address and checked against that worker's
+    /// transport policy and optional PQ pins before the command is queued.
+    pub fn dial_with_owner(
+        &mut self,
+        owner: RequestOwner,
+        address: Multiaddr,
+    ) -> Result<(), NetworkError> {
+        if owner == RequestOwner::Global {
+            return self.dial(address);
+        }
+        let config = self.pairwise_configs.get(&owner).ok_or_else(|| {
+            NetworkError::InvalidConfig(
+                "unknown pairwise request owner; worker not registered".to_owned(),
+            )
+        })?;
+        let expected = expected_peer_for_config(config, &address)?;
+        self.queue_dial_with_owner(owner, address, expected)
+    }
+
+    /// Whether a relationship worker with this owner, local transport PeerId,
+    /// and exact network policy is already running.
+    pub fn pairwise_worker_matches(
+        &self,
+        owner: RequestOwner,
+        local_peer: PeerId,
+        config: &NetworkConfig,
+    ) -> bool {
+        self.pairwise_commands.contains_key(&owner)
+            && self.pairwise_local_peers.get(&owner) == Some(&local_peer)
+            && self.pairwise_configs.get(&owner) == Some(config)
+    }
+
+    pub fn pairwise_worker_registered(&self, owner: RequestOwner) -> bool {
+        self.pairwise_commands.contains_key(&owner)
+    }
+
+    /// Stop and join one relationship-specific worker. Dropping its command
+    /// sender alone would allow buffered requests to drain, so shutdown is
+    /// queued on a helper thread that can wait for capacity even when the
+    /// caller is running inside an async executor.
+    pub fn unregister_pairwise_worker(&mut self, owner: RequestOwner) -> bool {
+        if owner == RequestOwner::Global {
+            return false;
+        }
+        let Some(sender) = self.pairwise_commands.remove(&owner) else {
+            return false;
+        };
+        self.pairwise_configs.remove(&owner);
+        self.pairwise_local_peers.remove(&owner);
+        request_worker_shutdown(sender);
+        if let Some(worker) = self.pairwise_workers.remove(&owner) {
+            let _ = worker.join();
+        }
+        true
+    }
+
     /// Address used to reach a PeerId through the first configured relay. This
     /// never proves the destination is reachable or that a relay is online.
     pub fn relayed_address(&self, peer: PeerId) -> Result<Multiaddr, NetworkError> {
@@ -1472,9 +1566,27 @@ impl Network {
     }
 
     fn queue_dial(&mut self, address: Multiaddr, expected: PeerId) -> Result<(), NetworkError> {
-        if let Some(pins) = &self.pq_pinned_peers
-            && !pins.contains(&expected)
-        {
+        self.queue_dial_with_owner(RequestOwner::Global, address, expected)
+    }
+
+    fn queue_dial_with_owner(
+        &mut self,
+        owner: RequestOwner,
+        address: Multiaddr,
+        expected: PeerId,
+    ) -> Result<(), NetworkError> {
+        let pinned = match owner {
+            RequestOwner::Global => self
+                .pq_pinned_peers
+                .as_ref()
+                .is_some_and(|pins| !pins.contains(&expected)),
+            RequestOwner::Pairwise { .. } => self
+                .pairwise_configs
+                .get(&owner)
+                .and_then(|config| config.pq_transport.as_ref())
+                .is_some_and(|pq| !pq.application_keys.contains_key(&expected)),
+        };
+        if pinned {
             return Err(NetworkError::InvalidConfig(format!(
                 "peer {expected} has no locally pinned ML-DSA-65 application key"
             )));
@@ -1486,7 +1598,14 @@ impl Network {
         {
             return Err(NetworkError::DuplicateAddress);
         }
-        if let Err(error) = self.commands.try_send(Command::Dial {
+        let command_tx = match self.command_sender_for_owner(owner) {
+            Ok(sender) => sender.clone(),
+            Err(error) => {
+                self.pending_addresses.remove(&address);
+                return Err(error);
+            }
+        };
+        if let Err(error) = command_tx.try_send(Command::Dial {
             address: address.clone(),
             expected,
         }) {
@@ -1947,7 +2066,7 @@ impl Network {
 
     /// Stop the worker and wait for it to exit.
     pub fn shutdown(mut self) {
-        let _ = self.commands.try_send(Command::Shutdown);
+        request_worker_shutdown(self.commands.clone());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -1956,14 +2075,19 @@ impl Network {
 
 impl Drop for Network {
     fn drop(&mut self) {
-        let _ = self.commands.try_send(Command::Shutdown);
-        for sender in self.pairwise_commands.values() {
-            let _ = sender.try_send(Command::Shutdown);
+        request_worker_shutdown(self.commands.clone());
+        let pairwise_senders = self
+            .pairwise_commands
+            .drain()
+            .map(|(_, sender)| sender)
+            .collect::<Vec<_>>();
+        for sender in pairwise_senders {
+            request_worker_shutdown(sender);
         }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        for worker in self.pairwise_workers.drain(..) {
+        for worker in self.pairwise_workers.drain().map(|(_, worker)| worker) {
             let _ = worker.join();
         }
     }
@@ -2288,6 +2412,34 @@ fn validate_config(config: &NetworkConfig) -> Result<(), NetworkError> {
         validate_direct_peer_address(address)?;
     }
     Ok(())
+}
+
+fn expected_peer_for_config(
+    config: &NetworkConfig,
+    address: &Multiaddr,
+) -> Result<PeerId, NetworkError> {
+    if config.transport_mode.is_managed_tor() {
+        return tor::address::parse_onion_peer_multiaddr(address).map(|target| target.peer);
+    }
+    match config.dial_policy {
+        DialPolicy::DirectAllowed => {
+            validate_direct_peer_address(address)?;
+            peer_from_address(address).ok_or_else(|| {
+                NetworkError::InvalidAddress("address has no /p2p/<peer-id>".to_owned())
+            })
+        }
+        DialPolicy::RelayOnly => {
+            if !address
+                .iter()
+                .any(|protocol| matches!(protocol, Protocol::P2pCircuit))
+            {
+                return Err(NetworkError::InvalidConfig(
+                    "relay-only policy rejects direct dials".to_owned(),
+                ));
+            }
+            validate_relayed_peer_address(address, &config.relay_servers)
+        }
+    }
 }
 
 fn expected_peer_key(address: &Multiaddr) -> String {
@@ -5499,7 +5651,9 @@ mod tests {
             next_control_request_id: AtomicU64::new(1),
             worker: None,
             pairwise_commands: HashMap::new(),
-            pairwise_workers: Vec::new(),
+            pairwise_configs: HashMap::new(),
+            pairwise_local_peers: HashMap::new(),
+            pairwise_workers: HashMap::new(),
             worker_event_senders,
         };
         (network, events, command_rx)
@@ -5878,6 +6032,52 @@ mod tests {
             .send_message_with_owner(owner, peer, vec![1, 2, 3])
             .expect_err("unregistered pairwise owner must fail closed");
         assert!(matches!(err, NetworkError::Message(_)));
+    }
+
+    #[test]
+    fn unregister_pairwise_worker_waits_for_shutdown_and_clears_policy() {
+        let (mut network, _events, _command_rx) = network_with_test_channels();
+        let owner = RequestOwner::Pairwise {
+            relationship_id: PairwiseRelationshipId::from_bytes(&[11u8; 16])
+                .expect("relationship id"),
+            generation: 2,
+        };
+        let (pairwise_tx, mut pairwise_rx) = tokio_mpsc::channel(1);
+        pairwise_tx
+            .try_send(Command::DisconnectAll)
+            .expect("queue one command before shutdown");
+        let exited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_exited = std::sync::Arc::clone(&exited);
+        let worker = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test worker runtime");
+            runtime.block_on(async move {
+                while let Some(command) = pairwise_rx.recv().await {
+                    if matches!(command, Command::Shutdown) {
+                        worker_exited.store(true, std::sync::atomic::Ordering::SeqCst);
+                        break;
+                    }
+                }
+            });
+        });
+        network.pairwise_commands.insert(owner, pairwise_tx);
+        network
+            .pairwise_configs
+            .insert(owner, NetworkConfig::direct());
+        network
+            .pairwise_local_peers
+            .insert(owner, generated_peer_id());
+        network.pairwise_workers.insert(owner, worker);
+
+        assert!(network.unregister_pairwise_worker(owner));
+        assert!(exited.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!network.pairwise_worker_registered(owner));
+        assert!(!network.pairwise_configs.contains_key(&owner));
+        assert!(!network.pairwise_local_peers.contains_key(&owner));
+        assert!(!network.pairwise_workers.contains_key(&owner));
+        assert!(!network.unregister_pairwise_worker(owner));
     }
 
     #[test]

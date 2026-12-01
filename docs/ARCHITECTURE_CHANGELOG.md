@@ -245,9 +245,50 @@ Phase 2 implementation.
   public for explicit, audited use by callers constructing pairwise workers.
 - Tests: unregistered pairwise owner fails closed; registered pairwise owner
   routes to its worker and does not leak to global.
-- **Not implemented / no claim**: no controller-driven pairwise lifecycle, no
+- **At this stage, not implemented / no claim**: no controller-driven pairwise lifecycle, no
   per-relationship Tor service selection bound to a pairwise route, no
   pairwise-derived Arti HSID, no relationship-qualified swarm lifecycle policy,
   no descriptor publication/reachability proof, no cross-correlation evidence,
   no unlinkability/anonymity/traffic-analysis resistance. Phase 2 remains
   **not implemented**.
+
+## 2026-11-30 — Recipient-authenticated pairwise endpoint exchange
+
+This follow-up advances the pairwise path but does not complete the pseudonymity
+or release goals.
+
+### Added
+
+- `PairwiseEndpointAnnouncement` in `crates/identity/src/pairwise_route.rs`:
+  a bounded, strict, recipient-bound endpoint frame signed with both the
+  sender's classical and ML-DSA account `Application` keys. The frame contains
+  the recipient PeerId, sender pairwise transport PeerId, pairwise PQ pin,
+  generation, and optional address; it omits the sender global PeerId and
+  public root proof.
+- Controller send/receive handling on the setup request-response path. The
+  receiver verifies the announcement against the already verified contact
+  record, requires it to arrive over that contact's global bootstrap channel,
+  stores an encrypted local binding, and acknowledges acceptance.
+- Pairwise route activation now fails closed unless the worker config contains
+  the exact contact-attested pairwise PQ pin.
+- `PairwiseRemotePeerRecord` stores both local and remote generations. Storage
+  rejects remote-generation rollback and same-generation endpoint equivocation;
+  schema V12 clears old endpoint rows signed only by the local pairwise key.
+- Focused tests for recipient binding, verified-contact gate, freshness, both
+  signatures, tampering, root identity omission, and storage rollback.
+
+### Verification and boundary
+
+- `cargo fmt --all -- --check`, workspace check, workspace clippy with
+  `-D warnings`, diagnostics, and `git diff --check` pass without warnings.
+- The endpoint identity and vault rollback tests pass. The controller exchange
+  has not been run because loopback socket creation is denied in this execution
+  environment.
+- Local pairwise workers now stop and join when routing is disabled or a
+  credential is rotated, revoked, deleted, or explicitly deactivated. A focused
+  network test covers shutdown with a queued command. Restart restoration and
+  remote contact rollover are still missing.
+- No per-contact Arti service
+  publication, global-identity removal from MLS/setup/file/message frames,
+  mailbox, cover traffic, mixnet, or independent assurance result is claimed.
+  See `docs/SECURITY_GOALS_STATUS.md`.

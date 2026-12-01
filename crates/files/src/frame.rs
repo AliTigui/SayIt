@@ -13,8 +13,8 @@ use libp2p_identity::PeerId;
 use p2p_crypto::{NONCE_LEN, TAG_LEN};
 use p2p_identity::{
     Identity, IdentityRole, MAX_IDENTITY_PROOF_BYTES, MAX_PQ_IDENTITY_PROOF_BYTES,
-    PQ_PUBLIC_KEY_BYTES, PQ_SIGNATURE_BYTES, unix_time_seconds, verify_application_signature,
-    verify_pq_application_signature,
+    PQ_PUBLIC_KEY_BYTES, PQ_SIGNATURE_BYTES, certified_pq_role_public_key, unix_time_seconds,
+    verify_application_signature, verify_pq_application_signature,
 };
 use zeroize::Zeroizing;
 
@@ -489,6 +489,31 @@ impl FileEnvelope {
         Ok(())
     }
 
+    /// Verify a file frame from a pairwise transport identity and bind the
+    /// embedded pairwise proof to the ML-DSA Application key that the contact's
+    /// verified root attested in its endpoint announcement.
+    pub fn verify_pairwise(
+        &self,
+        expected_transport_peer: &PeerId,
+        expected_application_key: &[u8],
+    ) -> Result<(), FileError> {
+        self.require_pq()?;
+        self.verify(expected_transport_peer)?;
+        if expected_application_key.len() != PQ_PUBLIC_KEY_BYTES {
+            return Err(FileError::InvalidField);
+        }
+        let certified_application_key = certified_pq_role_public_key(
+            &self.identity_proof,
+            IdentityRole::Application,
+            expected_transport_peer,
+            unix_time_seconds(),
+        )?;
+        if certified_application_key != expected_application_key {
+            return Err(FileError::InvalidField);
+        }
+        Ok(())
+    }
+
     fn signing_bytes(&self) -> Result<Vec<u8>, FileError> {
         let payload = self.message.payload()?;
         let mut bytes = Vec::with_capacity(payload.len() + 128);
@@ -735,6 +760,44 @@ mod tests {
         let original = offer(&sender);
         assert!(matches!(
             original.verify(&other.peer_id()),
+            Err(FileError::UnexpectedSender)
+        ));
+    }
+
+    #[test]
+    fn pairwise_frame_requires_the_root_attested_application_key() {
+        let root = Identity::generate().expect("root identity");
+        let contact = Identity::generate().expect("contact identity");
+        let pairwise = p2p_identity::PairwiseIdentityRecord::new_random(
+            &root,
+            contact.peer_id(),
+            unix_time_seconds(),
+        )
+        .expect("pairwise identity");
+        let frame = FileEnvelope::new(
+            pairwise.identity(),
+            FileMessage::Reject {
+                transfer_id: [23; 16],
+            },
+        )
+        .expect("pairwise signed frame");
+        let application_key = pairwise
+            .identity()
+            .pq_role_public_bytes(IdentityRole::Application)
+            .expect("pairwise application key");
+        frame
+            .verify_pairwise(&pairwise.pairwise_peer(), &application_key)
+            .expect("verify pairwise file identity");
+
+        let other_key = root
+            .pq_role_public_bytes(IdentityRole::Application)
+            .expect("root application key");
+        assert!(matches!(
+            frame.verify_pairwise(&pairwise.pairwise_peer(), &other_key),
+            Err(FileError::InvalidField)
+        ));
+        assert!(matches!(
+            frame.verify_pairwise(&root.peer_id(), &application_key),
             Err(FileError::UnexpectedSender)
         ));
     }

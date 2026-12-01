@@ -19,18 +19,19 @@ use p2p_groups::{
 };
 use p2p_identity::{
     ContactOnionRoute, ContactPayload, ContactTrustState, Identity, LocalOnionRotation,
-    PairwiseIdentityRecord, PairwiseIdentityState, PairwiseRelationshipId, PairwiseRouteRecord,
-    TrustChangeReason, TrustedContactRecord, VerificationOffer, VerificationSummary,
-    decode_onion_binding_proof, decode_onion_rotation_proof, decode_verification_offer,
-    decode_verification_response, encode_onion_binding_proof, encode_onion_rotation_proof,
-    encode_verification_offer, encode_verification_response, evaluate_contact_proof,
-    new_verification_offer, sas_matches, unix_time_seconds, verify_verification_response,
+    PairwiseEndpointAnnouncement, PairwiseIdentityRecord, PairwiseIdentityState,
+    PairwiseRelationshipId, PairwiseRemotePeerRecord, PairwiseRouteRecord, TrustChangeReason,
+    TrustedContactRecord, VerificationOffer, VerificationSummary, decode_onion_binding_proof,
+    decode_onion_rotation_proof, decode_verification_offer, decode_verification_response,
+    encode_onion_binding_proof, encode_onion_rotation_proof, encode_verification_offer,
+    encode_verification_response, evaluate_contact_proof, new_verification_offer, sas_matches,
+    unix_time_seconds, verify_verification_response,
 };
 use p2p_messaging::{DeliveryState, EnvelopeV4, MessageKind, ReceiptStatus, random_id};
 use p2p_network::{
     ConnectionState, FileEvent, FileRequestId, FileResponseId, MessageEvent, MessageRequestId,
-    Network, NetworkConfig, NetworkPrivacyStatus, PqTransportConfig, RequestOwner, SetupEvent,
-    SetupResponseId, TorEvent, TorStatus, hsid_from_onion_address, PairwiseTransportKeypair,
+    Network, NetworkConfig, NetworkPrivacyStatus, PairwiseTransportKeypair, PqTransportConfig,
+    RequestOwner, SetupEvent, SetupResponseId, TorEvent, TorStatus, hsid_from_onion_address,
 };
 use p2p_security::{ScanRequest, ScanStatus, SecurityConfig};
 use p2p_storage::{ControlRecordOutcome, GLOBAL_PROVIDER_GROUP, Session};
@@ -1329,16 +1330,69 @@ enum FileRequestKind {
     Offer {
         peer: PeerId,
         transfer_id: [u8; 16],
+        owner: RequestOwner,
+        transport_peer: PeerId,
     },
     Chunk {
         peer: PeerId,
         transfer_id: [u8; 16],
         index: u32,
+        owner: RequestOwner,
+        transport_peer: PeerId,
     },
     Manifest {
         peer: PeerId,
         transfer_id: [u8; 16],
+        owner: RequestOwner,
+        transport_peer: PeerId,
     },
+}
+
+impl FileRequestKind {
+    fn peer(self) -> PeerId {
+        match self {
+            Self::Offer { peer, .. } | Self::Chunk { peer, .. } | Self::Manifest { peer, .. } => {
+                peer
+            }
+        }
+    }
+
+    fn route(self) -> (RequestOwner, PeerId) {
+        match self {
+            Self::Offer {
+                owner,
+                transport_peer,
+                ..
+            }
+            | Self::Chunk {
+                owner,
+                transport_peer,
+                ..
+            }
+            | Self::Manifest {
+                owner,
+                transport_peer,
+                ..
+            } => (owner, transport_peer),
+        }
+    }
+}
+
+/// In-memory route snapshot used for one file exchange. It contains only the
+/// pairwise signer and the attested remote pin; no global identity is copied
+/// into the frame path.
+struct PairwiseFileRoute {
+    owner: RequestOwner,
+    transport_peer: PeerId,
+    local_identity: Identity,
+    /// Present for pairwise-routed transfers; absent for the global path.
+    remote_application_key: Option<Vec<u8>>,
+}
+
+impl PairwiseFileRoute {
+    fn is_global(&self) -> bool {
+        matches!(self.owner, RequestOwner::Global)
+    }
 }
 
 /// Inactivity deadline for one active file transfer. Only the public transfer
@@ -1434,6 +1488,7 @@ pub struct MessengerController {
     pending_channel_setups: HashMap<ChannelScope, PendingChannelMemberSetup>,
     pending_channel_policy_acks: HashMap<[u8; 16], PendingChannelPolicyAck>,
     outstanding_setup: HashMap<p2p_network::SetupRequestId, OutgoingSetup>,
+    outstanding_pairwise_endpoint_announcements: HashMap<p2p_network::SetupRequestId, PeerId>,
     group_requests: HashMap<p2p_network::SetupRequestId, GroupRequest>,
     outstanding_messages: HashMap<MessageRequestId, [u8; 16]>,
     message_conversations: HashMap<[u8; 16], [u8; 16]>,
@@ -1456,6 +1511,7 @@ pub struct MessengerController {
     outgoing_files: HashMap<PeerId, OutgoingFile>,
     incoming_files: HashMap<PeerId, IncomingFile>,
     file_requests: HashMap<FileRequestId, FileRequestKind>,
+    outgoing_file_routes: HashMap<(PeerId, [u8; 16]), (RequestOwner, PeerId)>,
     transfer_timeout: Duration,
     transfer_deadlines: HashMap<PeerId, TransferDeadline>,
     storage: Option<Session>,
@@ -2142,6 +2198,7 @@ impl MessengerController {
             pending_channel_setups: HashMap::new(),
             pending_channel_policy_acks: HashMap::new(),
             outstanding_setup: HashMap::new(),
+            outstanding_pairwise_endpoint_announcements: HashMap::new(),
             group_requests: HashMap::new(),
             outstanding_messages: HashMap::new(),
             message_conversations: restored.message_conversations,
@@ -2162,6 +2219,7 @@ impl MessengerController {
             outgoing_files: HashMap::new(),
             incoming_files: HashMap::new(),
             file_requests: HashMap::new(),
+            outgoing_file_routes: HashMap::new(),
             transfer_timeout,
             transfer_deadlines: HashMap::new(),
             storage,
@@ -2409,49 +2467,60 @@ impl MessengerController {
     /// reconnect, restart, bootstrap failure, or transport error rotates a
     /// credential implicitly.
     pub fn rotate_pairwise_identity(
-        &self,
+        &mut self,
         id: &PairwiseRelationshipId,
     ) -> Result<PairwiseIdentityRecord, ChatError> {
-        let storage = self.pairwise_storage()?;
-        let current = storage.pairwise_identity(id)?.ok_or_else(|| {
-            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
-        })?;
+        let current = self
+            .pairwise_storage()?
+            .pairwise_identity(id)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+            })?;
         current.validate_active_at(unix_time_seconds())?;
         let next = current.rotate(&self.identity, unix_time_seconds())?;
-        storage.store_pairwise_identity(&next)?;
+        self.stop_pairwise_route_for_peer(current.peer());
+        self.pairwise_storage()?.store_pairwise_identity(&next)?;
         Ok(next)
     }
 
     /// Explicitly revoke one generation. A revoked credential can never be
     /// reactivated or rotated in place.
     pub fn revoke_pairwise_identity(
-        &self,
+        &mut self,
         id: &PairwiseRelationshipId,
     ) -> Result<PairwiseIdentityRecord, ChatError> {
-        let storage = self.pairwise_storage()?;
-        let current = storage.pairwise_identity(id)?.ok_or_else(|| {
-            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
-        })?;
+        let current = self
+            .pairwise_storage()?
+            .pairwise_identity(id)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+            })?;
         if current.state() == PairwiseIdentityState::Revoked {
             return Err(ChatError::PairwiseIdentity(
                 "pairwise identity is already revoked".to_owned(),
             ));
         }
+        let peer = current.peer();
         let revoked = current.revoke()?;
-        storage.store_pairwise_identity(&revoked)?;
+        self.stop_pairwise_route_for_peer(peer);
+        self.pairwise_storage()?.store_pairwise_identity(&revoked)?;
         Ok(revoked)
     }
 
     /// Explicitly delete one relationship's stored credential. This is not a
     /// trust change and never selects a fallback identity.
-    pub fn delete_pairwise_identity(&self, id: &PairwiseRelationshipId) -> Result<(), ChatError> {
-        let storage = self.pairwise_storage()?;
-        if storage.pairwise_identity(id)?.is_none() {
+    pub fn delete_pairwise_identity(
+        &mut self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<(), ChatError> {
+        let current = self.pairwise_storage()?.pairwise_identity(id)?;
+        let Some(current) = current else {
             return Err(ChatError::PairwiseIdentity(
                 "unknown pairwise relationship".to_owned(),
             ));
-        }
-        storage.delete_pairwise_identity(id)?;
+        };
+        self.stop_pairwise_route_for_peer(current.peer());
+        self.pairwise_storage()?.delete_pairwise_identity(id)?;
         Ok(())
     }
 
@@ -2500,12 +2569,119 @@ impl MessengerController {
             .pairwise_routes(unix_time_seconds())?)
     }
 
+    /// Create an endpoint offer for the contact bound to this local pairwise
+    /// credential. Deliver it only inside the authenticated channel for that
+    /// contact; it contains the pairwise transport identity and PQ pin but no
+    /// sender root identity or public root proof.
+    pub fn create_pairwise_endpoint_announcement(
+        &self,
+        id: &PairwiseRelationshipId,
+        address: Option<String>,
+    ) -> Result<PairwiseEndpointAnnouncement, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        let credential = storage.pairwise_identity(id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
+        credential
+            .validate_active_at(now)
+            .map_err(|error| ChatError::PairwiseIdentity(error.to_string()))?;
+        if self.stored_contact_state(&credential.peer())? != ContactTrustState::Verified {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise endpoint announcements require an out-of-band verified contact"
+                    .to_owned(),
+            ));
+        }
+        Ok(PairwiseEndpointAnnouncement::new(
+            &self.identity,
+            &credential,
+            address,
+            now,
+        )?)
+    }
+
+    /// Send a recipient-bound pairwise endpoint offer over the currently
+    /// authenticated global contact channel. This is the bootstrap exchange
+    /// that lets both contacts move later traffic onto independent workers.
+    pub fn send_pairwise_endpoint_announcement(
+        &mut self,
+        id: &PairwiseRelationshipId,
+        address: Option<String>,
+    ) -> Result<p2p_network::SetupRequestId, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let credential = storage.pairwise_identity(id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
+        let announcement = self.create_pairwise_endpoint_announcement(id, address)?;
+        let recipient = credential.peer();
+        let request_id = self
+            .network
+            .send_setup(swarm_peer(&recipient)?, announcement.to_bytes()?)?;
+        self.outstanding_pairwise_endpoint_announcements
+            .insert(request_id, recipient);
+        Ok(request_id)
+    }
+
+    /// Verify a contact's recipient-specific endpoint offer against its
+    /// previously verified root and PQ pin, then persist a local encrypted
+    /// binding. Unsigned or merely locally asserted remote PeerIds cannot
+    /// activate a pairwise worker.
+    pub fn accept_pairwise_endpoint_announcement(
+        &self,
+        id: &PairwiseRelationshipId,
+        announcement: &PairwiseEndpointAnnouncement,
+    ) -> Result<PairwiseRemotePeerRecord, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        let credential = storage.pairwise_identity(id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
+        credential
+            .validate_active_at(now)
+            .map_err(|error| ChatError::PairwiseIdentity(error.to_string()))?;
+        let trusted = storage
+            .trusted_contact(&credential.peer())?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity("pairwise contact is not verified".to_owned())
+            })?;
+        announcement.verify_for_contact(&trusted, &self.identity.peer_id(), now)?;
+        let record = PairwiseRemotePeerRecord::new(
+            &credential,
+            announcement.generation(),
+            announcement.pairwise_peer(),
+            Some(*announcement.pq_application_key()),
+            announcement.address().map(str::to_owned),
+            now,
+        )?;
+        storage.store_pairwise_remote_peer(&record, &credential, now)?;
+        Ok(record)
+    }
+
+    /// Read the locally authenticated remote endpoint binding for a
+    /// relationship.
+    pub fn pairwise_remote_peer(
+        &self,
+        id: &PairwiseRelationshipId,
+    ) -> Result<Option<PairwiseRemotePeerRecord>, ChatError> {
+        Ok(self
+            .pairwise_storage()?
+            .pairwise_remote_peer(id, unix_time_seconds())?)
+    }
+
     /// Explicit Phase 2 opt-in. Default false. Enabling does not itself create
     /// workers or change routes; it only allows `resolve_pairwise_send` to use
     /// activated pairwise workers.
     pub fn set_pairwise_routing_enabled(&mut self, enabled: bool) {
         self.pairwise_routing_enabled = enabled;
         if !enabled {
+            let owners = self
+                .pairwise_route_owners
+                .values()
+                .map(|(owner, _)| *owner)
+                .collect::<std::collections::HashSet<_>>();
+            for owner in owners {
+                self.network.unregister_pairwise_worker(owner);
+            }
             self.pairwise_route_owners.clear();
         }
     }
@@ -2532,11 +2708,9 @@ impl MessengerController {
         }
         let now = unix_time_seconds();
         let storage = self.pairwise_storage()?;
-        let credential = storage
-            .pairwise_identity(relationship_id)?
-            .ok_or_else(|| {
-                ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
-            })?;
+        let credential = storage.pairwise_identity(relationship_id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
         credential
             .validate_active_at(now)
             .map_err(|error| ChatError::PairwiseIdentity(error.to_string()))?;
@@ -2553,51 +2727,251 @@ impl MessengerController {
                 "pairwise route does not match the active credential".to_owned(),
             ));
         }
-
         let owner = RequestOwner::Pairwise {
             relationship_id: *relationship_id,
             generation: credential.generation(),
         };
+        if self
+            .pairwise_route_owners
+            .get(&route.peer())
+            .is_some_and(|(registered, _)| *registered != owner)
+        {
+            return Err(ChatError::PairwiseIdentity(
+                "another pairwise route is already active for this contact".to_owned(),
+            ));
+        }
+
+        let remote = storage
+            .pairwise_remote_peer(relationship_id, now)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity(
+                    "remote pairwise transport identity has not been bound".to_owned(),
+                )
+            })?;
+        let expected_pq_key = remote.remote_pq_application_key().ok_or_else(|| {
+            ChatError::PairwiseIdentity(
+                "pairwise route has no root-authenticated PQ application pin".to_owned(),
+            )
+        })?;
+        let pq = worker_config.pq_transport.as_ref().ok_or_else(|| {
+            ChatError::PairwiseIdentity(
+                "pairwise route requires post-quantum transport authentication".to_owned(),
+            )
+        })?;
+        if pq.application_keys.get(&remote.remote_transport_peer()) != Some(&expected_pq_key) {
+            return Err(ChatError::PairwiseIdentity(
+                "worker PQ pin does not match the bound remote application key".to_owned(),
+            ));
+        }
+
         let transport = PairwiseTransportKeypair::from_record_at(&credential, now)
             .map_err(ChatError::Network)?;
         let worker_identity = credential.identity().clone();
-        self.network
-            .register_pairwise_worker(
-                owner,
-                transport.keypair().clone(),
-                worker_identity,
-                worker_config,
-            )
-            .map_err(ChatError::Network)?;
+        if self.network.pairwise_worker_registered(owner) {
+            if !self
+                .network
+                .pairwise_worker_matches(owner, transport.peer_id(), &worker_config)
+            {
+                return Err(ChatError::PairwiseIdentity(
+                    "an existing pairwise worker has a different identity or route policy"
+                        .to_owned(),
+                ));
+            }
+        } else {
+            self.network
+                .register_pairwise_worker(
+                    owner,
+                    transport.keypair().clone(),
+                    worker_identity,
+                    worker_config,
+                )
+                .map_err(ChatError::Network)?;
+        }
         self.pairwise_route_owners
-            .insert(route.peer(), (owner, route.pairwise_peer()));
+            .insert(route.peer(), (owner, remote.remote_transport_peer()));
         Ok(route)
     }
 
-    /// Remove a cached pairwise owner mapping. This does not stop the worker
-    /// (workers stop on Network drop); it only disables route selection.
-    pub fn deactivate_pairwise_route(&mut self, logical_peer: &PeerId) {
-        self.pairwise_route_owners.remove(logical_peer);
+    /// Activate and dial one pairwise route using the remote address bound to
+    /// that relationship. The address and PeerId are checked against the
+    /// worker's own route policy before the dial is queued.
+    pub fn connect_pairwise_route(
+        &mut self,
+        relationship_id: &PairwiseRelationshipId,
+        worker_config: NetworkConfig,
+    ) -> Result<PairwiseRouteRecord, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        let remote = storage
+            .pairwise_remote_peer(relationship_id, now)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity(
+                    "remote pairwise transport identity has not been bound".to_owned(),
+                )
+            })?;
+        let address = remote.remote_address().ok_or_else(|| {
+            ChatError::PairwiseIdentity(
+                "remote pairwise transport address has not been bound".to_owned(),
+            )
+        })?;
+        let address = Network::parse_address_for_config(address, &worker_config)?;
+        if address.iter().find_map(|protocol| match protocol {
+            libp2p::multiaddr::Protocol::P2p(peer) => Some(peer),
+            _ => None,
+        }) != Some(remote.remote_transport_peer())
+        {
+            return Err(ChatError::PairwiseIdentity(
+                "remote address does not match the bound pairwise transport identity".to_owned(),
+            ));
+        }
+        let route = self.activate_pairwise_route(relationship_id, worker_config)?;
+        let owner = RequestOwner::Pairwise {
+            relationship_id: *relationship_id,
+            generation: route.generation(),
+        };
+        self.network.dial_with_owner(owner, address)?;
+        Ok(route)
     }
 
-    fn resolve_pairwise_send(&self, logical_peer: &PeerId) -> (RequestOwner, PeerId) {
-        if !self.pairwise_routing_enabled {
-            return (RequestOwner::Global, *logical_peer);
+    /// Remove a cached pairwise owner mapping and stop its dedicated worker.
+    pub fn deactivate_pairwise_route(&mut self, logical_peer: &PeerId) {
+        self.stop_pairwise_route_for_peer(*logical_peer);
+    }
+
+    fn stop_pairwise_route_for_peer(&mut self, logical_peer: PeerId) {
+        if let Some((owner, _)) = self.pairwise_route_owners.remove(&logical_peer) {
+            self.network.unregister_pairwise_worker(owner);
         }
-        self.pairwise_route_owners
+    }
+
+    fn resolve_pairwise_send(
+        &self,
+        logical_peer: &PeerId,
+    ) -> Result<(RequestOwner, PeerId), ChatError> {
+        if !self.pairwise_routing_enabled {
+            return Ok((RequestOwner::Global, *logical_peer));
+        }
+        let route = self
+            .pairwise_route_owners
             .get(logical_peer)
             .copied()
-            .unwrap_or((RequestOwner::Global, *logical_peer))
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity(
+                    "pairwise routing is enabled but this contact has no active pairwise route"
+                        .to_owned(),
+                )
+            })?;
+        self.validate_pairwise_route_owner(*logical_peer, route.0, route.1)?;
+        Ok(route)
+    }
+
+    fn resolve_pairwise_owner(&self, logical_peer: &PeerId) -> Result<RequestOwner, ChatError> {
+        if let Some((owner, remote_transport_peer)) = self.pairwise_route_owners.get(logical_peer) {
+            self.validate_pairwise_route_owner(*logical_peer, *owner, *remote_transport_peer)?;
+            return Ok(*owner);
+        }
+        let mut owners = Vec::new();
+        if let Some(storage) = self.storage.as_ref() {
+            for record in storage.pairwise_remote_peers(unix_time_seconds())? {
+                if record.logical_peer() != *logical_peer {
+                    continue;
+                }
+                let active = storage
+                    .pairwise_identity(record.relationship_id())?
+                    .is_some_and(|credential| credential.state() == PairwiseIdentityState::Active);
+                if active {
+                    let owner = RequestOwner::Pairwise {
+                        relationship_id: *record.relationship_id(),
+                        generation: record.generation(),
+                    };
+                    self.validate_pairwise_route_owner(
+                        *logical_peer,
+                        owner,
+                        record.remote_transport_peer(),
+                    )?;
+                    owners.push(owner);
+                }
+            }
+        }
+        if owners.len() > 1 {
+            return Err(ChatError::PairwiseIdentity(
+                "multiple active pairwise routes match this contact".to_owned(),
+            ));
+        }
+        match owners.pop() {
+            Some(owner) => Ok(owner),
+            None if self.pairwise_routing_enabled => Err(ChatError::PairwiseIdentity(
+                "pairwise routing is enabled but this contact has no active pairwise route"
+                    .to_owned(),
+            )),
+            None => Ok(RequestOwner::Global),
+        }
+    }
+
+    fn validate_pairwise_route_owner(
+        &self,
+        logical_peer: PeerId,
+        owner: RequestOwner,
+        remote_transport_peer: PeerId,
+    ) -> Result<(), ChatError> {
+        let RequestOwner::Pairwise {
+            relationship_id,
+            generation,
+        } = owner
+        else {
+            return Err(ChatError::PairwiseIdentity(
+                "global worker cannot own a pairwise route".to_owned(),
+            ));
+        };
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        let credential = storage
+            .pairwise_identity(&relationship_id)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+            })?;
+        credential
+            .validate_active_at(now)
+            .map_err(|error| ChatError::PairwiseIdentity(error.to_string()))?;
+        if credential.generation() != generation || credential.peer() != logical_peer {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise route no longer matches the active credential".to_owned(),
+            ));
+        }
+        let route = storage
+            .pairwise_route(&relationship_id, now)?
+            .ok_or_else(|| ChatError::PairwiseIdentity("unknown pairwise route".to_owned()))?;
+        if route.state() != p2p_identity::PairwiseRouteState::Active
+            || route.peer() != logical_peer
+            || route.generation() != generation
+            || route.pairwise_peer() != credential.pairwise_peer()
+        {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise route is stale, revoked, or mismatched".to_owned(),
+            ));
+        }
+        let remote = storage
+            .pairwise_remote_peer(&relationship_id, now)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity("remote pairwise identity is not bound".to_owned())
+            })?;
+        if remote.remote_transport_peer() != remote_transport_peer
+            || remote.logical_peer() != logical_peer
+            || remote.generation() != generation
+        {
+            return Err(ChatError::PairwiseIdentity(
+                "remote pairwise route binding is stale or mismatched".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn logical_peer_for_transport(&self, transport: SwarmPeerId) -> Result<PeerId, ChatError> {
-        if let Some(storage) = self.storage.as_ref() {
-            if let Some(record) = storage.select_active_pairwise_identity_by_transport(
-                &transport,
-                unix_time_seconds(),
-            )? {
-                return Ok(record.peer());
-            }
+        if let Some(storage) = self.storage.as_ref()
+            && let Some(record) = storage
+                .select_active_pairwise_remote_peer_by_transport(&transport, unix_time_seconds())?
+        {
+            return Ok(record.logical_peer());
         }
         identity_peer(transport)
     }
@@ -2608,9 +2982,19 @@ impl MessengerController {
         &self,
         transport: PeerId,
     ) -> Result<Option<PairwiseRouteRecord>, ChatError> {
-        Ok(self
-            .pairwise_storage()?
-            .active_pairwise_route_for_transport(&transport, unix_time_seconds())?)
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        if let Some(remote) =
+            storage.select_active_pairwise_remote_peer_by_transport(&transport, now)?
+        {
+            let route = storage.pairwise_route(remote.relationship_id(), now)?;
+            return Ok(
+                route.filter(|route| route.state() == p2p_identity::PairwiseRouteState::Active)
+            );
+        }
+        // Preserve the local-credential lookup for callers that inspect their
+        // own published route by the local pairwise transport id.
+        Ok(storage.active_pairwise_route_for_transport(&transport, now)?)
     }
 
     /// Translate an authenticated pairwise transport `PeerId` to its logical
@@ -2620,9 +3004,16 @@ impl MessengerController {
         &self,
         transport: PeerId,
     ) -> Result<Option<PairwiseIdentityRecord>, ChatError> {
-        Ok(self
-            .pairwise_storage()?
-            .select_active_pairwise_identity_by_transport(&transport, unix_time_seconds())?)
+        let storage = self.pairwise_storage()?;
+        let Some(remote) = storage
+            .select_active_pairwise_remote_peer_by_transport(&transport, unix_time_seconds())?
+        else {
+            // Preserve the identity-local lookup for callers that inspect a
+            // locally generated pairwise credential by its own transport id.
+            return Ok(storage
+                .select_active_pairwise_identity_by_transport(&transport, unix_time_seconds())?);
+        };
+        Ok(storage.pairwise_identity(remote.relationship_id())?)
     }
 
     /// Logical contact `PeerId` for an authenticated pairwise transport peer.
@@ -3961,12 +4352,24 @@ impl MessengerController {
 
         let outgoing = OutgoingFile::new(path)?;
         let transfer_id = *outgoing.transfer_id();
-        let frame = outgoing.offer_frame(&self.identity)?;
-        let request_id = self
-            .network
-            .send_file(swarm_peer(&peer)?, frame.to_bytes()?)?;
-        self.file_requests
-            .insert(request_id, FileRequestKind::Offer { peer, transfer_id });
+        let route = self.pairwise_file_route_for_peer(&peer)?;
+        let frame = outgoing.offer_frame(&route.local_identity)?;
+        let request_id = self.network.send_file_with_owner(
+            route.owner,
+            swarm_peer(&route.transport_peer)?,
+            frame.to_bytes()?,
+        )?;
+        self.file_requests.insert(
+            request_id,
+            FileRequestKind::Offer {
+                peer,
+                transfer_id,
+                owner: route.owner,
+                transport_peer: route.transport_peer,
+            },
+        );
+        self.outgoing_file_routes
+            .insert((peer, transfer_id), (route.owner, route.transport_peer));
         self.outgoing_files.insert(peer, outgoing);
         self.start_transfer_deadline(peer, transfer_id);
         Ok(transfer_id)
@@ -4199,10 +4602,12 @@ impl MessengerController {
             return Err(ChatError::ConversationNotReady);
         }
 
-        let (owner, transport_peer) = self.resolve_pairwise_send(&item.peer);
-        let request_id = self
-            .network
-            .send_message_with_owner(owner, transport_peer, item.envelope_bytes.clone())?;
+        let (owner, transport_peer) = self.resolve_pairwise_send(&item.peer)?;
+        let request_id = self.network.send_message_with_owner(
+            owner,
+            transport_peer,
+            item.envelope_bytes.clone(),
+        )?;
         let channel_route = (item.channel_id != DEFAULT_CHANNEL_ID).then_some(item.channel_id);
         let transition = match self.message_group_delivery_state(
             item.conversation_id,
@@ -4808,10 +5213,10 @@ impl MessengerController {
         let kind = OutgoingSetupKind::from_message(&message)?;
         let scope = message.channel_scope();
         let frame = SetupEnvelope::new(&self.identity, message)?;
-        let (owner, transport_peer) = self.resolve_pairwise_send(peer);
-        let request_id = self
-            .network
-            .send_setup_with_owner(owner, transport_peer, frame.to_bytes()?)?;
+        let (owner, transport_peer) = self.resolve_pairwise_send(peer)?;
+        let request_id =
+            self.network
+                .send_setup_with_owner(owner, transport_peer, frame.to_bytes()?)?;
         self.outstanding_setup.insert(
             request_id,
             OutgoingSetup {
@@ -4827,12 +5232,14 @@ impl MessengerController {
     fn respond_setup(
         &self,
         response_id: SetupResponseId,
+        peer: PeerId,
         message: SetupMessage,
     ) -> Result<(), ChatError> {
         let frame = SetupEnvelope::new(&self.identity, message)?;
+        let owner = self.resolve_pairwise_owner(&peer)?;
         Ok(self
             .network
-            .respond_to_setup(response_id, frame.to_bytes()?)?)
+            .respond_to_setup_with_owner(owner, response_id, frame.to_bytes()?)?)
     }
 
     fn decode_setup(
@@ -5132,6 +5539,40 @@ impl MessengerController {
         )
     }
 
+    fn handle_pairwise_endpoint_announcement_request(
+        &mut self,
+        response_id: SetupResponseId,
+        transport_peer: SwarmPeerId,
+        bytes: &[u8],
+    ) -> Result<(), ChatError> {
+        let announcement = PairwiseEndpointAnnouncement::from_bytes(bytes)?;
+        let logical_peer = self.logical_peer_for_transport(transport_peer)?;
+        // Bootstrap announcements are sent over the verified global contact
+        // channel. Requiring that transport here makes the response ID's
+        // Global request owner unambiguous; pairwise worker events are not
+        // tagged with their owner in the public event type yet.
+        if identity_peer(transport_peer)? != logical_peer {
+            return Err(ChatError::PairwiseIdentity(
+                "endpoint announcement must arrive over the verified contact channel".to_owned(),
+            ));
+        }
+        let credential = self
+            .pairwise_storage()?
+            .select_active_pairwise_identity(&logical_peer, unix_time_seconds())?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity(
+                    "no active pairwise relationship for contact".to_owned(),
+                )
+            })?;
+        self.accept_pairwise_endpoint_announcement(credential.relationship_id(), &announcement)?;
+        self.network.respond_to_setup_with_owner(
+            RequestOwner::Global,
+            response_id,
+            p2p_identity::PAIRWISE_ENDPOINT_ACK_MAGIC.to_vec(),
+        )?;
+        Ok(())
+    }
+
     fn handle_setup_event(&mut self, event: SetupEvent) -> Result<(), ChatError> {
         match event {
             SetupEvent::RequestReceived {
@@ -5139,6 +5580,13 @@ impl MessengerController {
                 peer,
                 bytes,
             } => {
+                if PairwiseEndpointAnnouncement::is_frame(&bytes) {
+                    return self.handle_pairwise_endpoint_announcement_request(
+                        response_id,
+                        peer,
+                        &bytes,
+                    );
+                }
                 let (peer, frame) = self.decode_setup(peer, &bytes)?;
                 // A non-repeatable group request that was already applied has a
                 // durable ack. Answer the exact retry without re-applying the
@@ -5146,7 +5594,7 @@ impl MessengerController {
                 if let Some(key) = Self::group_request_outcome_key(&peer, &frame.message)
                     && let Some(response) = self.durable_group_ack(&key)?
                 {
-                    return self.respond_setup(response_id, response);
+                    return self.respond_setup(response_id, peer, response);
                 }
                 let repeatable = Self::is_repeatable_setup_message(&frame.message);
                 if !self.durable_control_allows(peer, &bytes, repeatable)? {
@@ -5167,6 +5615,23 @@ impl MessengerController {
                 peer,
                 bytes,
             } => {
+                if bytes == p2p_identity::PAIRWISE_ENDPOINT_ACK_MAGIC {
+                    let expected_contact = self
+                        .outstanding_pairwise_endpoint_announcements
+                        .remove(&request_id)
+                        .ok_or_else(|| {
+                            ChatError::PairwiseIdentity(
+                                "untracked pairwise endpoint acknowledgement".to_owned(),
+                            )
+                        })?;
+                    if identity_peer(peer)? != expected_contact {
+                        return Err(ChatError::PairwiseIdentity(
+                            "pairwise endpoint acknowledgement came from another contact"
+                                .to_owned(),
+                        ));
+                    }
+                    return Ok(());
+                }
                 // Decode and verify before removing correlation state, so a
                 // malformed or replayed response cannot clear a live request.
                 let (peer, frame) = self.decode_setup(peer, &bytes)?;
@@ -5188,6 +5653,8 @@ impl MessengerController {
             }
             SetupEvent::Failed { request_id, .. } => {
                 if let Some(request_id) = request_id {
+                    self.outstanding_pairwise_endpoint_announcements
+                        .remove(&request_id);
                     if let Some(request) = self.group_requests.remove(&request_id) {
                         self.last_error = Some(match request.kind {
                             GroupRequestKind::Welcome => {
@@ -5218,7 +5685,7 @@ impl MessengerController {
     ) -> Result<(), ChatError> {
         let outcome = self.process_setup_request(peer, frame)?;
         if let Some(message) = outcome.response {
-            self.respond_setup(response_id, message)?;
+            self.respond_setup(response_id, peer, message)?;
         }
         match outcome.rejection {
             Some(error) => Err(error),
@@ -6533,25 +7000,35 @@ impl MessengerController {
             FileEvent::SentToPeer { .. } => Ok(()),
             FileEvent::RequestReceived {
                 response_id,
-                peer,
+                peer: transport_peer,
                 bytes,
-            } => self.handle_file_request(response_id, identity_peer(peer)?, &bytes),
+            } => {
+                let peer = self.logical_peer_for_transport(transport_peer)?;
+                self.handle_file_request(response_id, peer, transport_peer, &bytes)
+            }
             FileEvent::ResponseReceived {
                 request_id,
-                peer,
+                peer: transport_peer,
                 bytes,
-            } => self.handle_file_response(request_id, identity_peer(peer)?, &bytes),
+            } => {
+                let peer = self.logical_peer_for_transport(transport_peer)?;
+                self.handle_file_response(request_id, peer, transport_peer, &bytes)
+            }
             FileEvent::Failed {
                 request_id: Some(request_id),
                 ..
             } => {
                 if let Some(kind) = self.file_requests.remove(&request_id) {
                     match kind {
-                        FileRequestKind::Offer { peer, transfer_id }
+                        FileRequestKind::Offer {
+                            peer, transfer_id, ..
+                        }
                         | FileRequestKind::Chunk {
                             peer, transfer_id, ..
                         }
-                        | FileRequestKind::Manifest { peer, transfer_id } => {
+                        | FileRequestKind::Manifest {
+                            peer, transfer_id, ..
+                        } => {
                             self.fail_file_transfer(&peer, &transfer_id, "File request failed");
                         }
                     }
@@ -6569,25 +7046,117 @@ impl MessengerController {
         }
     }
 
+    fn pairwise_file_route_for_peer(
+        &self,
+        logical_peer: &PeerId,
+    ) -> Result<PairwiseFileRoute, ChatError> {
+        let (owner, transport_peer) = self.resolve_pairwise_send(logical_peer)?;
+        let RequestOwner::Pairwise {
+            relationship_id,
+            generation,
+        } = owner
+        else {
+            return Ok(PairwiseFileRoute {
+                owner: RequestOwner::Global,
+                transport_peer,
+                local_identity: self.identity.clone(),
+                remote_application_key: None,
+            });
+        };
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        let credential = storage
+            .pairwise_identity(&relationship_id)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity("unknown pairwise file credential".to_owned())
+            })?;
+        credential
+            .validate_active_at(now)
+            .map_err(|error| ChatError::PairwiseIdentity(error.to_string()))?;
+        if credential.generation() != generation || credential.peer() != *logical_peer {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise file credential is stale or mismatched".to_owned(),
+            ));
+        }
+        let remote = storage
+            .pairwise_remote_peer(&relationship_id, now)?
+            .ok_or_else(|| {
+                ChatError::PairwiseIdentity(
+                    "remote pairwise file identity has not been bound".to_owned(),
+                )
+            })?;
+        let remote_application_key = remote.remote_pq_application_key().ok_or_else(|| {
+            ChatError::PairwiseIdentity(
+                "remote pairwise file identity has no authenticated PQ application pin".to_owned(),
+            )
+        })?;
+        if remote.remote_transport_peer() != transport_peer {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise file transport does not match the authenticated endpoint".to_owned(),
+            ));
+        }
+        Ok(PairwiseFileRoute {
+            owner,
+            transport_peer,
+            local_identity: credential.identity().clone(),
+            remote_application_key: Some(remote_application_key.to_vec()),
+        })
+    }
+
+    fn pairwise_file_route_for_transport(
+        &self,
+        logical_peer: PeerId,
+        transport_peer: PeerId,
+    ) -> Result<PairwiseFileRoute, ChatError> {
+        let route = self.pairwise_file_route_for_peer(&logical_peer)?;
+        if route.transport_peer != transport_peer {
+            return Err(ChatError::PairwiseIdentity(
+                "file frame arrived over an unexpected transport peer".to_owned(),
+            ));
+        }
+        if !route.is_global() && !self.network.pairwise_worker_registered(route.owner) {
+            return Err(ChatError::PairwiseIdentity(
+                "file frame arrived over an inactive or unrelated pairwise transport".to_owned(),
+            ));
+        }
+        Ok(route)
+    }
+
     fn handle_file_request(
         &mut self,
         response_id: FileResponseId,
         peer: PeerId,
+        transport_peer: PeerId,
         bytes: &[u8],
     ) -> Result<(), ChatError> {
         let frame = FileEnvelope::from_bytes(bytes)?;
         frame.require_pq()?;
-        frame.verify(&peer)?;
+        let route = self.pairwise_file_route_for_transport(peer, transport_peer)?;
+        if let Some(key) = route.remote_application_key.as_deref() {
+            frame.verify_pairwise(&transport_peer, key)?;
+        } else {
+            frame.verify(&peer)?;
+        }
         let transfer_id = *frame.transfer_id();
 
         match &frame.message {
             FileMessage::Offer { .. } => {
                 if peer == self.identity.peer_id() {
-                    self.respond_file(response_id, FileMessage::Reject { transfer_id })?;
+                    self.respond_file(
+                        response_id,
+                        peer,
+                        &route,
+                        FileMessage::Reject { transfer_id },
+                    )?;
                     return Err(ChatError::UnexpectedSender);
                 }
                 if !self.conversation_ready(&peer) {
-                    self.respond_file(response_id, FileMessage::Reject { transfer_id })?;
+                    self.respond_file(
+                        response_id,
+                        peer,
+                        &route,
+                        FileMessage::Reject { transfer_id },
+                    )?;
                     return Err(ChatError::ConversationNotReady);
                 }
                 if self
@@ -6599,14 +7168,31 @@ impl MessengerController {
                         .get(&peer)
                         .is_some_and(|transfer| transfer.status().active())
                 {
-                    self.respond_file(response_id, FileMessage::Reject { transfer_id })?;
+                    self.respond_file(
+                        response_id,
+                        peer,
+                        &route,
+                        FileMessage::Reject { transfer_id },
+                    )?;
                     return Err(ChatError::FileTransferLimit);
                 }
                 self.incoming_files.remove(&peer);
                 self.outgoing_files.remove(&peer);
-                let incoming = IncomingFile::new(&frame, peer, &self.file_config)?;
+                let incoming = if let Some(key) = route.remote_application_key.as_deref() {
+                    IncomingFile::new_pairwise(
+                        &frame,
+                        peer,
+                        transport_peer,
+                        key,
+                        &self.file_config,
+                    )?
+                } else {
+                    IncomingFile::new(&frame, peer, &self.file_config)?
+                };
                 self.respond_file(
                     response_id,
+                    peer,
+                    &route,
                     FileMessage::Accept {
                         transfer_id,
                         accepted: true,
@@ -6634,6 +7220,8 @@ impl MessengerController {
                 };
                 self.respond_file(
                     response_id,
+                    peer,
+                    &route,
                     FileMessage::ChunkAck {
                         transfer_id,
                         index: *index,
@@ -6664,6 +7252,8 @@ impl MessengerController {
                 };
                 self.respond_file(
                     response_id,
+                    peer,
+                    &route,
                     FileMessage::ManifestAck {
                         transfer_id,
                         accepted,
@@ -6677,12 +7267,22 @@ impl MessengerController {
             }
             FileMessage::Reject { .. } => {
                 self.fail_file_transfer(&peer, &transfer_id, "File transfer rejected by peer");
-                self.respond_file(response_id, FileMessage::Reject { transfer_id })
+                self.respond_file(
+                    response_id,
+                    peer,
+                    &route,
+                    FileMessage::Reject { transfer_id },
+                )
             }
             FileMessage::Accept { .. }
             | FileMessage::ChunkAck { .. }
             | FileMessage::ManifestAck { .. } => {
-                self.respond_file(response_id, FileMessage::Reject { transfer_id })?;
+                self.respond_file(
+                    response_id,
+                    peer,
+                    &route,
+                    FileMessage::Reject { transfer_id },
+                )?;
                 Err(ChatError::InvalidFileFrame("unexpected file request type"))
             }
         }
@@ -6692,14 +7292,27 @@ impl MessengerController {
         &mut self,
         request_id: FileRequestId,
         peer: PeerId,
+        transport_peer: PeerId,
         bytes: &[u8],
     ) -> Result<(), ChatError> {
-        let Some(kind) = self.file_requests.remove(&request_id) else {
+        let Some(kind) = self.file_requests.get(&request_id).copied() else {
             return Ok(());
         };
+        if kind.peer() != peer || kind.route().1 != transport_peer {
+            return Err(ChatError::UnexpectedSender);
+        }
+        let route = self.pairwise_file_route_for_transport(peer, transport_peer)?;
+        if kind.route().0 != route.owner {
+            return Err(ChatError::UnexpectedSender);
+        }
         let frame = FileEnvelope::from_bytes(bytes)?;
         frame.require_pq()?;
-        frame.verify(&peer)?;
+        if let Some(key) = route.remote_application_key.as_deref() {
+            frame.verify_pairwise(&transport_peer, key)?;
+        } else {
+            frame.verify(&peer)?;
+        }
+        self.file_requests.remove(&request_id);
 
         if let FileMessage::Reject { transfer_id } = &frame.message {
             self.fail_file_transfer(&peer, transfer_id, "File transfer rejected by peer");
@@ -6711,6 +7324,7 @@ impl MessengerController {
                 FileRequestKind::Offer {
                     peer: expected,
                     transfer_id: expected_id,
+                    ..
                 },
                 FileMessage::Accept {
                     transfer_id,
@@ -6737,6 +7351,7 @@ impl MessengerController {
                     peer: expected,
                     transfer_id: expected_id,
                     index,
+                    ..
                 },
                 FileMessage::ChunkAck {
                     transfer_id,
@@ -6772,6 +7387,7 @@ impl MessengerController {
                 FileRequestKind::Manifest {
                     peer: expected,
                     transfer_id: expected_id,
+                    ..
                 },
                 FileMessage::ManifestAck {
                     transfer_id,
@@ -6788,6 +7404,7 @@ impl MessengerController {
                 }
                 if *accepted {
                     self.clear_transfer_deadline(peer, expected_id);
+                    self.outgoing_file_routes.remove(&(peer, expected_id));
                 } else {
                     self.fail_file_transfer(&peer, &expected_id, "Manifest rejected by peer");
                 }
@@ -6800,12 +7417,14 @@ impl MessengerController {
     fn respond_file(
         &self,
         response_id: FileResponseId,
+        _peer: PeerId,
+        route: &PairwiseFileRoute,
         message: FileMessage,
     ) -> Result<(), ChatError> {
-        let frame = FileEnvelope::new(&self.identity, message)?;
+        let frame = FileEnvelope::new(&route.local_identity, message)?;
         Ok(self
             .network
-            .respond_to_file(response_id, frame.to_bytes()?)?)
+            .respond_to_file_with_owner(route.owner, response_id, frame.to_bytes()?)?)
     }
 
     fn send_next_outgoing_frame(
@@ -6813,6 +7432,22 @@ impl MessengerController {
         peer: PeerId,
         transfer_id: [u8; 16],
     ) -> Result<(), ChatError> {
+        let route = match self.pairwise_file_route_for_peer(&peer) {
+            Ok(route) => route,
+            Err(error) => {
+                self.fail_file_transfer(&peer, &transfer_id, "Pairwise file route unavailable");
+                return Err(error);
+            }
+        };
+        let expected_route = self
+            .outgoing_file_routes
+            .get(&(peer, transfer_id))
+            .copied()
+            .ok_or(ChatError::FileTransferMissing)?;
+        if expected_route != (route.owner, route.transport_peer) {
+            self.fail_file_transfer(&peer, &transfer_id, "Pairwise file route changed");
+            return Err(ChatError::UnexpectedSender);
+        }
         let step: Option<(Vec<u8>, FileRequestKind)> = {
             let Some(outgoing) = self.outgoing_files.get_mut(&peer) else {
                 return Err(ChatError::FileTransferMissing);
@@ -6826,7 +7461,7 @@ impl MessengerController {
             {
                 return Ok(());
             }
-            if let Some(chunk) = outgoing.next_chunk_frame(&self.identity)? {
+            if let Some(chunk) = outgoing.next_chunk_frame(&route.local_identity)? {
                 let index = match &chunk.message {
                     FileMessage::Chunk { index, .. } => *index,
                     _ => return Err(ChatError::InvalidFileFrame("expected a chunk frame")),
@@ -6837,24 +7472,37 @@ impl MessengerController {
                         peer,
                         transfer_id,
                         index,
+                        owner: route.owner,
+                        transport_peer: route.transport_peer,
                     },
                 ))
             } else if outgoing.all_chunks_acked() && !outgoing.manifest_sent() {
-                let manifest = outgoing.manifest_frame(&self.identity)?;
+                let manifest = outgoing.manifest_frame(&route.local_identity)?;
                 outgoing.mark_manifest_sent();
                 Some((
                     manifest.to_bytes()?,
-                    FileRequestKind::Manifest { peer, transfer_id },
+                    FileRequestKind::Manifest {
+                        peer,
+                        transfer_id,
+                        owner: route.owner,
+                        transport_peer: route.transport_peer,
+                    },
                 ))
             } else {
                 None
             }
         };
         if let Some((bytes, kind)) = step {
-            let (owner, transport_peer) = self.resolve_pairwise_send(&peer);
-            let request_id = self
-                .network
-                .send_file_with_owner(owner, transport_peer, bytes)?;
+            let (owner, transport_peer) = self.resolve_pairwise_send(&peer)?;
+            if (owner, transport_peer) != (route.owner, route.transport_peer) {
+                self.fail_file_transfer(&peer, &transfer_id, "Pairwise file route changed");
+                return Err(ChatError::UnexpectedSender);
+            }
+            let request_id = self.network.send_file_with_owner(
+                route.owner,
+                swarm_peer(&route.transport_peer)?,
+                bytes,
+            )?;
             self.file_requests.insert(request_id, kind);
         }
         Ok(())
@@ -6872,6 +7520,7 @@ impl MessengerController {
             incoming.mark_failed(reason);
         }
         self.clear_transfer_deadline(*peer, *transfer_id);
+        self.outgoing_file_routes.remove(&(*peer, *transfer_id));
     }
 
     fn start_transfer_deadline(&mut self, peer: PeerId, transfer_id: [u8; 16]) {
@@ -6942,6 +7591,7 @@ impl MessengerController {
             FileRequestKind::Offer {
                 peer: p,
                 transfer_id: id,
+                ..
             }
             | FileRequestKind::Chunk {
                 peer: p,
@@ -6951,6 +7601,7 @@ impl MessengerController {
             | FileRequestKind::Manifest {
                 peer: p,
                 transfer_id: id,
+                ..
             } => *p != peer || *id != transfer_id,
         });
         if outgoing_active {
@@ -6966,6 +7617,7 @@ impl MessengerController {
                 .abort(reason)?;
         }
         self.transfer_deadlines.remove(&peer);
+        self.outgoing_file_routes.remove(&(peer, transfer_id));
         Ok(())
     }
 
@@ -7138,11 +7790,18 @@ impl MessengerController {
         let mut sent_error = None;
         for recipient in &recipients {
             if self.is_connected(recipient) {
-                let (owner, transport_peer) = self.resolve_pairwise_send(recipient);
-                match self
-                    .network
-                    .send_message_with_owner(owner, transport_peer, envelope_bytes.clone())
-                {
+                let (owner, transport_peer) = match self.resolve_pairwise_send(recipient) {
+                    Ok(route) => route,
+                    Err(error) => {
+                        sent_error = Some(error);
+                        continue;
+                    }
+                };
+                match self.network.send_message_with_owner(
+                    owner,
+                    transport_peer,
+                    envelope_bytes.clone(),
+                ) {
                     Ok(request_id) => {
                         self.outstanding_messages.insert(request_id, message_id);
                     }
@@ -7203,11 +7862,7 @@ impl MessengerController {
         bytes: &[u8],
     ) -> Result<(), ChatError> {
         let peer = self.logical_peer_for_transport(swarm_peer)?;
-        let owner = self
-            .pairwise_route_owners
-            .get(&peer)
-            .map(|(owner, _)| *owner)
-            .unwrap_or(RequestOwner::Global);
+        let owner = self.resolve_pairwise_owner(&peer)?;
         let receipt_bytes = self.receive_message(peer, bytes)?;
         if let Some(receipt_bytes) = receipt_bytes {
             self.network
@@ -7800,6 +8455,7 @@ mod tests {
 
     #[test]
     fn legacy_v4_setup_frames_fail_the_controller_decode_gate() {
+        let (_, controller) = test_controller();
         let sender = Identity::generate().expect("sender");
         let frame = SetupEnvelope::legacy_v4_frame_for_tests(
             &sender,
@@ -7815,11 +8471,9 @@ mod tests {
             .expect("legacy codec still verifies as a frame");
         let bytes = frame.to_bytes().expect("encoded legacy setup frame");
 
-        let error = MessengerController::decode_setup(
-            swarm_peer(&sender.peer_id()).expect("swarm peer"),
-            &bytes,
-        )
-        .expect_err("a classical v4 setup frame must never enter the controller");
+        let error = controller
+            .decode_setup(swarm_peer(&sender.peer_id()).expect("swarm peer"), &bytes)
+            .expect_err("a classical v4 setup frame must never enter the controller");
         assert!(error.to_string().contains("post-quantum"));
     }
 
@@ -7841,7 +8495,12 @@ mod tests {
         let bytes = frame.to_bytes().expect("encoded legacy file frame");
 
         let error = controller
-            .handle_file_request(FileResponseId::for_tests(1), sender.peer_id(), &bytes)
+            .handle_file_request(
+                FileResponseId::for_tests(1),
+                sender.peer_id(),
+                sender.peer_id(),
+                &bytes,
+            )
             .expect_err("a classical v2 file frame must never enter the controller");
         assert!(error.to_string().contains("version"));
     }
@@ -9154,7 +9813,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temp dir");
         let (identity, vault, session) = vault_session(directory.path());
         let peer = Identity::generate().expect("peer");
-        let controller = MessengerController::start_with_control_log(
+        let mut controller = MessengerController::start_with_control_log(
             &identity,
             NetworkConfig::direct(),
             session,
@@ -9208,7 +9867,7 @@ mod tests {
 
         drop(controller);
         let restored_storage = vault.unlock("phase4-password").expect("unlock vault");
-        let restored = MessengerController::start_with_control_log(
+        let mut restored = MessengerController::start_with_control_log(
             &identity,
             NetworkConfig::direct(),
             restored_storage,
@@ -9237,7 +9896,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temp dir");
         let (identity, _vault, session) = vault_session(directory.path());
         let peer = Identity::generate().expect("peer");
-        let controller = MessengerController::start_with_control_log(
+        let mut controller = MessengerController::start_with_control_log(
             &identity,
             NetworkConfig::direct(),
             session,

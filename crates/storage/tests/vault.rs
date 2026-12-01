@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use p2p_crypto::{
     ARGON2_ID_V1, Argon2Params, SALT_LEN, derive_kek, fresh_salt, unwrap_key, wrap_key,
 };
-use p2p_identity::{Identity, PairwiseIdentityRecord, PairwiseRouteRecord, unix_time_seconds};
+use p2p_identity::{
+    Identity, PQ_PUBLIC_KEY_BYTES, PairwiseIdentityRecord, PairwiseRemotePeerRecord,
+    PairwiseRouteRecord, unix_time_seconds,
+};
 use p2p_storage::{ControlRecordOutcome, StorageError, Vault};
 use sha2::{Digest, Sha256};
 
@@ -2094,6 +2097,72 @@ fn strict_pairwise_selection_rejects_ambiguous_and_future_records() {
 }
 
 #[test]
+fn remote_pairwise_endpoint_store_rejects_generation_rollback_and_equivocation() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let local = Identity::generate().expect("local identity");
+    let contact = Identity::generate().expect("contact identity");
+    let remote_pairwise = Identity::generate().expect("remote pairwise identity");
+    let other_pairwise = Identity::generate().expect("other pairwise identity");
+    let now = unix_time_seconds();
+    let session = vault
+        .create("remote_endpoint_user", "remote_endpoint_password", &local)
+        .expect("create vault");
+    let credential = PairwiseIdentityRecord::new_random(&local, contact.peer_id(), now)
+        .expect("pairwise credential");
+    session
+        .store_pairwise_identity(&credential)
+        .expect("store local pairwise credential");
+
+    let current = PairwiseRemotePeerRecord::new(
+        &credential,
+        4,
+        remote_pairwise.peer_id(),
+        Some([7u8; PQ_PUBLIC_KEY_BYTES]),
+        None,
+        now,
+    )
+    .expect("current remote binding");
+    session
+        .store_pairwise_remote_peer(&current, &credential, now)
+        .expect("store current remote binding");
+    assert_eq!(
+        session
+            .pairwise_remote_peer(credential.relationship_id(), now + 1)
+            .expect("read encrypted remote binding"),
+        Some(current.clone())
+    );
+
+    let older = PairwiseRemotePeerRecord::new(
+        &credential,
+        3,
+        remote_pairwise.peer_id(),
+        Some([7u8; PQ_PUBLIC_KEY_BYTES]),
+        None,
+        now,
+    )
+    .expect("older remote generation");
+    assert!(matches!(
+        session.store_pairwise_remote_peer(&older, &credential, now),
+        Err(StorageError::PairwiseRouteDowngrade)
+    ));
+
+    let equivocation = PairwiseRemotePeerRecord::new(
+        &credential,
+        4,
+        other_pairwise.peer_id(),
+        Some([8u8; PQ_PUBLIC_KEY_BYTES]),
+        None,
+        now,
+    )
+    .expect("same-generation alternate identity");
+    assert!(matches!(
+        session.store_pairwise_remote_peer(&equivocation, &credential, now),
+        Err(StorageError::PairwiseRouteDowngrade)
+    ));
+}
+
+#[test]
 fn pairwise_route_store_enforces_record_cap() {
     let directory = tempfile::tempdir().expect("temp dir");
     let vault = Vault::open(directory.path()).expect("open vault");
@@ -2132,4 +2201,110 @@ fn pairwise_route_store_enforces_record_cap() {
         session.store_pairwise_route(&route, &credential, now),
         Err(StorageError::PairwiseRouteFull)
     ));
+}
+
+#[test]
+fn duress_password_unlock_wipes_vault() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let identity = Identity::generate().expect("identity");
+    let _session = vault
+        .create_with_options(
+            USERNAME,
+            PASSWORD,
+            &identity,
+            Some("DURESS_PASSWORD_99"),
+            0i64,
+        )
+        .expect("create vault");
+    drop(_session);
+    assert!(vault.exists());
+
+    let err = vault.unlock("DURESS_PASSWORD_99").unwrap_err();
+    assert!(matches!(err, StorageError::DuressTriggered));
+    assert!(!vault.exists(), "vault should be wiped after duress");
+    assert!(
+        !directory.path().join("profile.db").exists(),
+        "database should be removed"
+    );
+}
+
+#[test]
+fn expired_vault_unlock_wipes_vault() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let identity = Identity::generate().expect("identity");
+    let past = unix_time_seconds().saturating_sub(10) as i64;
+    let session = vault
+        .create_with_options(USERNAME, PASSWORD, &identity, None, past)
+        .expect("create vault");
+    drop(session);
+    assert!(vault.exists());
+
+    let err = vault.unlock(PASSWORD).unwrap_err();
+    assert!(matches!(err, StorageError::VaultExpired));
+    assert!(!vault.exists(), "expired vault should be wiped");
+}
+
+#[test]
+fn session_destroy_wipes_vault_best_effort() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let identity = Identity::generate().expect("identity");
+    let session = vault
+        .create(USERNAME, PASSWORD, &identity)
+        .expect("create vault");
+    assert!(vault.exists());
+    session.destroy().expect("destroy");
+    assert!(!vault.exists());
+    assert!(!directory.path().join("profile.db").exists());
+}
+
+#[test]
+fn vault_wipe_removes_local_data_best_effort() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let identity = Identity::generate().expect("identity");
+    let session = vault
+        .create(USERNAME, PASSWORD, &identity)
+        .expect("create vault");
+    drop(session);
+    assert!(vault.exists());
+    vault.wipe().expect("wipe");
+    assert!(!vault.exists());
+}
+
+#[test]
+fn duress_password_can_be_set_and_cleared() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let identity = Identity::generate().expect("identity");
+    let session = vault
+        .create(USERNAME, PASSWORD, &identity)
+        .expect("create vault");
+    assert!(!session.has_duress_password().expect("has duress"));
+    session
+        .set_duress_password(PASSWORD, "DURESS_SET_99")
+        .expect("set duress");
+    assert!(session.has_duress_password().expect("has duress"));
+    session
+        .clear_duress_password(PASSWORD)
+        .expect("clear duress");
+    assert!(!session.has_duress_password().expect("has duress"));
+}
+
+#[test]
+fn auto_delete_expiry_can_be_updated() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let vault = Vault::open(directory.path()).expect("open vault");
+    let identity = Identity::generate().expect("identity");
+    let session = vault
+        .create(USERNAME, PASSWORD, &identity)
+        .expect("create vault");
+    assert_eq!(session.expires_at_unix().expect("expires"), 0);
+    let ts = (unix_time_seconds() + 3600) as i64;
+    session.set_expires_at_unix(ts).expect("set expires");
+    assert_eq!(session.expires_at_unix().expect("expires"), ts);
+    session.set_expires_at_unix(0).expect("clear expires");
+    assert_eq!(session.expires_at_unix().expect("expires"), 0);
 }

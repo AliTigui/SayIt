@@ -1,6 +1,6 @@
 # Current security test results
 
-Date: 2026-11-29; Phase 2 groundwork added 2026-11-30. Tree: uncommitted work based on
+Date: 2026-11-30. Tree: uncommitted work based on
 `17f927a46ff3fd75b47cf7e6eabc498a9a89e2dd`. All results below are local-only.
 No commit, push, PR, CI run, release, external review, clean-tree evidence, or
 production-readiness claim is made.
@@ -41,7 +41,7 @@ The current local results are:
 
 | Gate | Result |
 | --- | --- |
-| Formatting, diff hygiene, workspace `check`/`clippy`, diagnostics | Pass; 89 Rust source files checked. Logs `/tmp/opencode/phase2-service-config-fmt-check.log`, `/tmp/opencode/phase2-service-config-workspace-check.log`, `/tmp/opencode/phase2-service-config-clippy-workspace.log`, and `/tmp/opencode/phase2-service-config-diagnostics.log`. |
+| Formatting, diff hygiene, workspace `check`/`clippy`, diagnostics | Pass on the current worktree; 89 Rust source files checked. Current commands: `cargo fmt --all -- --check`, `git diff --check`, `cargo check --locked --workspace --all-targets`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `python3 scripts/check_diagnostics.py`. Earlier log paths remain historical. |
 | Desktop `gui` and `native` check/clippy/build | Pass. No visual GUI or native-dialog execution is claimed. Log `/tmp/opencode/phase1-final-focused.log`. |
 | Identity library | 95 passed, 0 failed, 0 ignored, including pairwise derivation, root exclusion, cross-relationship separation, tampering, and rotation/revocation tests. |
 | Vault integration | 36 passed, 0 failed, 0 ignored, including schema-V9 pairwise encryption, restart, 256-record cap, and downgrade rejection. |
@@ -66,6 +66,20 @@ All results are local commands on a dirty worktree; they are not clean-tree CI
 or external verification. Network observations in section 17 of
 `SECURITY_TESTS.md` are explicitly earlier-tree evidence and are not rerun for
 Phase 1.
+
+## Pairwise endpoint update on 2026-11-30
+
+The later endpoint-announcement implementation adds the following current
+local evidence beyond the historical rows above:
+
+| Area | Evidence | Result | Boundary |
+|---|---|---|---|
+| Recipient-bound endpoint announcement | `pairwise_route::tests::endpoint_announcement_is_recipient_scoped_and_dual_signed` | **1 passed**; both signatures verify against the already verified contact record; wrong recipient, unverified contact, stale offer, tampering, and global sender PeerId/root-secret leakage are rejected/absent | Identity codec/authentication test only; the controller event exchange was not run |
+| Remote endpoint rollback | `p2p-storage --test vault remote_pairwise_endpoint_store_rejects_generation_rollback_and_equivocation` | **1 passed**; lower remote generation and same-generation endpoint substitution are rejected | Storage API test; does not prove the remote offered the endpoint unless the controller verification path is used |
+| Pairwise worker shutdown | `p2p-network unregister_pairwise_worker_waits_for_shutdown_and_clears_policy` | **1 passed**; unregister waits for a full queue to drain, sends shutdown, joins the worker, and clears its identity/config | Unit test uses a controlled worker; does not exercise live network connections |
+| Workspace compile and lint | `cargo check --locked --workspace --all-targets`; `cargo clippy --locked --workspace --all-targets -- -D warnings` | **PASS**; no warnings | Static checks only |
+| Runtime endpoint exchange | Local TCP bind probe | **Unavailable**: socket creation is denied with `PermissionError: [Errno 1] Operation not permitted` | No two-endpoint network behavior is claimed |
+| Dependency/release gates | `cargo audit --no-fetch --stale --file Cargo.lock`; `cargo deny --frozen --manifest-path Cargo.toml check` | Audit still reports three vulnerabilities; deny could not acquire the advisory database lock under the read-only Cargo home | No fresh advisory fetch, waiver, CI, external audit, signed release, or reproducible-builder result |
 
 ## Non-claims
 
