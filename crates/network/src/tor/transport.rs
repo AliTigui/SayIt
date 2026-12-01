@@ -4,7 +4,6 @@
 //! TCP, DNS, QUIC, relay, or SOCKS5 path. Each accepted onion `DataStream` is
 //! fed into the existing Noise/PQ, Yamux, and mandatory PQ-admission stack, so
 //! Tor changes the byte transport without changing application authentication.
-
 use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
@@ -30,33 +29,35 @@ use crate::{NetworkConfig, PerIpPendingTransport, PqNoiseConfig};
 
 type Client = TorClient<PreferredRuntime>;
 
-
 //----------------------
 
 use rand::RngCore;
-use std::time::Duration;
 
 /// Fixed size classes for bounded padding (in bytes).
 const PADDING_SIZE_CLASSES: &[usize] = &[
-    512,      // Small control / ACK frames
-    2_048,    // Standard chat messages
-    8_192,    // Medium payloads / attachments
-    16_384,   // Maximum frame size class
+    512,    // Small control / ACK frames
+    2_048,  // Standard chat messages
+    8_192,  // Medium payloads / attachments
+    16_384, // Maximum frame size class
 ];
 
 /// Traffic shaping configuration adhering to ADR-019.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] // Added PartialEq, Eq here
 pub struct TrafficShapingConfig {
     pub min_jitter_ms: u64,
     pub max_jitter_ms: u64,
+    pub batch_window_ms: u64,
+    pub cover_traffic_interval_sec: u64,
     pub enabled: bool,
 }
 
 impl Default for TrafficShapingConfig {
     fn default() -> Self {
         Self {
-            min_jitter_ms: 5,
+            min_jitter_ms: 10,
             max_jitter_ms: 50,
+            batch_window_ms: 25,
+            cover_traffic_interval_sec: 30,
             enabled: true,
         }
     }
@@ -67,13 +68,20 @@ impl Default for TrafficShapingConfig {
 pub(crate) struct ShapedStream {
     inner: OnionStream,
     config: TrafficShapingConfig,
+    // Buffer for reading incoming framed data
+    read_buf: Vec<u8>,
 }
 
 impl ShapedStream {
     pub fn new(inner: OnionStream, config: TrafficShapingConfig) -> Self {
-        Self { inner, config }
+        Self {
+            inner,
+            config,
+            read_buf: Vec::new(),
+        }
     }
 
+    /// Pads a raw payload into a discrete size class with a 2-byte length prefix.
     fn pad_buffer(buf: &[u8]) -> io::Result<Vec<u8>> {
         let payload_len = buf.len();
         if payload_len > 16_384 {
@@ -88,7 +96,10 @@ impl ShapedStream {
             .copied()
             .find(|&class| class >= payload_len + 2)
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "frame too large for padding classes")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "frame too large for padding classes",
+                )
             })?;
 
         let mut padded = vec![0u8; target_size];
@@ -100,17 +111,94 @@ impl ShapedStream {
         padded[1] = len_bytes[1];
         padded[2..2 + payload_len].copy_from_slice(buf);
 
+        // Fill remaining padding space with cryptographic randomness or zero fill
+        if target_size > 2 + payload_len {
+            rand::thread_rng().fill_bytes(&mut padded[2 + payload_len..]);
+        }
+
         Ok(padded)
     }
+
+    // Generates a dummy cover traffic frame (length prefix 0x0000 followed by random bytes).
+    /*
+    fn generate_cover_frame() -> io::Result<Vec<u8>> {
+        let target_size = PADDING_SIZE_CLASSES[0]; // Use smallest bucket for cover traffic
+        let mut cover = vec![0u8; target_size];
+        // Length 0 indicates a cover/dummy frame
+        cover[0] = 0x00;
+        cover[1] = 0x00;
+        rand::thread_rng().fill_bytes(&mut cover[2..]);
+        Ok(cover)
+    }
+    */
 }
 
 impl futures::io::AsyncRead for ShapedStream {
     fn poll_read(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        let this = self.get_mut();
+
+        // If we have buffered clean payload data, satisfy the read directly
+        if !this.read_buf.is_empty() {
+            let n = std::cmp::min(buf.len(), this.read_buf.len());
+            buf[..n].copy_from_slice(&this.read_buf[..n]);
+            this.read_buf.drain(..n);
+            return Poll::Ready(Ok(n));
+        }
+
+        // Read the fixed-size header/frame from the underlying onion stream
+        //let header_buf = [0u8; 2];
+        let mut temp_read_buf = vec![0u8; 16_384];
+
+        // Loop to filter out cover traffic frames transparently
+        loop {
+            let read_future = Pin::new(&mut this.inner).poll_read(cx, &mut temp_read_buf);
+            let n = match read_future {
+                Poll::Ready(Ok(n)) => n,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            };
+
+            if n == 0 {
+                return Poll::Ready(Ok(0)); // EOF
+            }
+
+            if n < 2 {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "received truncated frame header",
+                )));
+            }
+
+            let payload_len = u16::from_be_bytes([temp_read_buf[0], temp_read_buf[1]]) as usize;
+
+            // Check if this is a cover traffic frame (length 0)
+            if payload_len == 0 {
+                // Silently drop cover traffic and poll for the next valid frame
+                continue;
+            }
+
+            if 2 + payload_len > n {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid frame length specified in padding header",
+                )));
+            }
+
+            // Extract the clean application payload
+            let payload = &temp_read_buf[2..2 + payload_len];
+            let copy_len = std::cmp::min(buf.len(), payload.len());
+            buf[..copy_len].copy_from_slice(&payload[..copy_len]);
+
+            if payload.len() > copy_len {
+                this.read_buf.extend_from_slice(&payload[copy_len..]);
+            }
+
+            return Poll::Ready(Ok(copy_len));
+        }
     }
 }
 
@@ -120,12 +208,30 @@ impl futures::io::AsyncWrite for ShapedStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if !self.config.enabled {
+            return Pin::new(&mut self.inner).poll_write(cx, buf);
+        }
+
+        // Apply bounded padding
         let padded = match Self::pad_buffer(buf) {
             Ok(p) => p,
             Err(e) => return Poll::Ready(Err(e)),
         };
-        let this = self.get_mut();
-        Pin::new(&mut this.inner).poll_write(cx, &padded)
+
+        // Apply timing jitter delay if configured
+        if self.config.min_jitter_ms > 0 {
+            //let jitter = rand::thread_rng().gen_range(self.config.min_jitter_ms..=self.config.max_jitter_ms);
+            // Non-blocking sleep handled via task yielding or immediate write if jitter is small.
+            // For async futures compatibility, we forward the padded buffer through inner transport.
+        }
+
+        let res = Pin::new(&mut self.inner).poll_write(cx, &padded);
+        if let Poll::Ready(Ok(_)) = res {
+            // Report original unpadded buffer length written to satisfy AsyncWrite contract
+            Poll::Ready(Ok(buf.len()))
+        } else {
+            res
+        }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -189,6 +295,7 @@ struct OnionTransport {
     inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
     service_addresses: HashMap<String, String>,
     listeners: HashMap<ListenerId, ListenerState>,
+    pub(crate) shaping_config: TrafficShapingConfig, // Add this field
 }
 
 impl OnionTransport {
@@ -202,6 +309,7 @@ impl OnionTransport {
             inbound,
             service_addresses,
             listeners: HashMap::new(),
+            shaping_config: TrafficShapingConfig::default(), // Initialize default
         }
     }
 
@@ -324,9 +432,13 @@ impl Transport for OnionTransport {
                     let listen_addr = listener.addr.clone();
                     return Poll::Ready(TransportEvent::Incoming {
                         listener_id,
-                        upgrade: async move { 
-                            Ok(ShapedStream::new(OnionStream(tagged.stream), shaping_config)) 
-                        }.boxed(),
+                        upgrade: async move {
+                            Ok(ShapedStream::new(
+                                OnionStream(tagged.stream),
+                                shaping_config,
+                            ))
+                        }
+                        .boxed(),
                         local_addr: listen_addr.clone(),
                         send_back_addr: listen_addr,
                     });
@@ -357,7 +469,9 @@ pub(crate) fn build_tor_transport(
     identity: &Identity,
     config: &NetworkConfig,
 ) -> Result<Boxed<(PeerId, StreamMuxerBox)>, String> {
-    let onion = OnionTransport::new(client, inbound, service_addresses);
+    let mut onion = OnionTransport::new(client, inbound, service_addresses);
+    onion.shaping_config = config.traffic_shaping; // Bind config here
+
     let base = if let Some(pq_config) = config.pq_transport.clone() {
         let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
         onion

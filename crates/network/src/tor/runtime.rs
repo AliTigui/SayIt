@@ -34,16 +34,13 @@ use crate::{NetworkError, tor::address::hsid_from_onion_address};
 
 use super::{TorEvent, TorServiceStatus, TorStatus};
 
-/// Onion-service identity lifecycle policy.
-///
-/// Only [`Self::Persistent`] is implemented. The other variants are explicit,
-/// fail-closed placeholders so callers cannot accidentally assume that a
-/// rotation or ephemeral policy exists. See
-/// `docs/NETWORK_PRIVACY_AUDIT.md` for the lifecycle architecture.
-
-
-//-----------------------
-use serde::{Serialize, Deserialize};
+// Onion-service identity lifecycle policy.
+//
+// Only [`Self::Persistent`] is implemented. The other variants are explicit,
+// fail-closed placeholders so callers cannot accidentally assume that a
+// rotation or ephemeral policy exists. See
+// `docs/NETWORK_PRIVACY_AUDIT.md` for the lifecycle architecture.
+//use serde::{Serialize, Deserialize};
 
 /// Onion-service identity lifecycle policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,6 +73,7 @@ impl OnionIdentityLifecycle {
 
 /// Cryptographic proof signed by a node's long-term identity key to authorize
 /// migration from an old .onion address to a new successor .onion address.
+/*
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct OnionSuccessorProof {
     pub old_hsid: [u8; 32],
@@ -90,11 +88,11 @@ impl OnionSuccessorProof {
         payload.extend_from_slice(&self.old_hsid);
         payload.extend_from_slice(&self.new_hsid);
         payload.extend_from_slice(&self.valid_until.to_le_bytes());
-        
+
         peer_public_key.verify(&payload, &self.signature)
     }
 }
-
+*/
 //-----------------
 /// One operator-installed pluggable transport binary. Arti does not ship PT
 /// binaries; the path must be absolute, literal (no shell/environment expansion)
@@ -211,6 +209,7 @@ impl ManagedTorConfig {
         self.data_dir()?;
         Ok(())
     }
+    /*
     pub(crate) fn effective_data_dir(&self) -> Result<(PathBuf, Option<tempfile::TempDir>), NetworkError> {
         if matches!(self.identity_lifecycle, OnionIdentityLifecycle::Ephemeral) {
             let tmp = tempfile::TempDir::new().map_err(|e| {
@@ -231,7 +230,7 @@ impl ManagedTorConfig {
                     )
                 }),
         }
-    }
+    }*/
     fn validate_additional_services(&self) -> Result<(), NetworkError> {
         const MAX_ADDITIONAL_SERVICES: usize = 8;
         if self.additional_services.len() > MAX_ADDITIONAL_SERVICES {
@@ -397,14 +396,16 @@ impl TorRuntime {
         event_tx: tokio::sync::mpsc::Sender<TorEvent>,
     ) -> Result<Self, String> {
         config.validate().map_err(|error| error.to_string())?;
-        
-        let (data_dir, ephemeral_dir) = if matches!(config.identity_lifecycle, OnionIdentityLifecycle::Ephemeral) {
-            let tmp = tempfile::TempDir::new().map_err(|e| format!("failed to create ephemeral tor tempdir: {e}"))?;
-            let path = tmp.path().to_path_buf();
-            (path, Some(tmp))
-        } else {
-            (config.data_dir().map_err(|error| error.to_string())?, None)
-        };
+
+        let (data_dir, ephemeral_dir) =
+            if matches!(config.identity_lifecycle, OnionIdentityLifecycle::Ephemeral) {
+                let tmp = tempfile::TempDir::new()
+                    .map_err(|e| format!("failed to create ephemeral tor tempdir: {e}"))?;
+                let path = tmp.path().to_path_buf();
+                (path, Some(tmp))
+            } else {
+                (config.data_dir().map_err(|error| error.to_string())?, None)
+            };
 
         let tor_config = build_client_config(&data_dir, &config.bridge_mode)?;
         // Create the client without waiting for full bootstrap so the UI can
@@ -578,7 +579,6 @@ impl TorRuntime {
             tasks,
             ephemeral_dir,
         })
-    
     }
 
     /// Client handle used by the outbound onion transport.
@@ -1302,13 +1302,15 @@ mod tests {
             matches!(config.validate(), Err(NetworkError::InvalidConfig(_))),
             "Rotating lifecycle must not be accepted as implemented"
         );
-        
+
         // Ephemeral should now validate successfully
         let ephemeral_config = ManagedTorConfig {
             identity_lifecycle: OnionIdentityLifecycle::Ephemeral,
             ..ManagedTorConfig::default()
         };
-        ephemeral_config.validate().expect("Ephemeral lifecycle should be accepted");
+        ephemeral_config
+            .validate()
+            .expect("Ephemeral lifecycle should be accepted");
     }
 
     #[test]

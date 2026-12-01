@@ -473,10 +473,7 @@ pub(crate) fn public_key(
     Ok(public)
 }
 
-pub fn sign_seed(
-    seed: &[u8; PQ_SEED_BYTES],
-    message: &[u8],
-) -> Result<Vec<u8>, IdentityError> {
+pub fn sign_seed(seed: &[u8; PQ_SEED_BYTES], message: &[u8]) -> Result<Vec<u8>, IdentityError> {
     let seed: &Seed = seed
         .as_slice()
         .try_into()

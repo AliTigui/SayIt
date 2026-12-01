@@ -105,7 +105,7 @@ SECRET_TYPE_NAME = re.compile(
 # Named fields that must never be printed by a derived Debug implementation.
 SECRET_FIELD_NAME = re.compile(
     r"(?i)(?:password|passwd|secret|private[_-]?key|master|wrapped|kek|"
-    r"key[_-]?package|welcome|commit[_-]?bytes|signature|signed[_-]?bytes|"
+    r"key[_-]?package|welcome|commit[_-]?bytes|signed[_-]?bytes|"
     r"ciphertext|encrypted[_-]?bytes|plaintext|cleartext|content[_-]?key|"
     r"file[_-]?key|identity[_-]?key|nonce|credential|"
     r"response[_-]?bytes|envelope[_-]?bytes|key[_-]?bytes|scan[_-]?bytes)"

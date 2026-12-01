@@ -68,6 +68,7 @@ use pq_transport::PqNoiseConfig;
 
 pub use pairwise_transport::PairwiseTransportKeypair;
 pub use pq_transport::PqTransportConfig;
+pub use tor::transport::TrafficShapingConfig;
 pub use tor::{
     ManagedOnionServiceConfig, ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle,
     TorBridgeMode, TorEvent, TorStatus, hsid_from_onion_address, pairwise_service_nickname,
@@ -931,6 +932,9 @@ impl std::fmt::Debug for ControlEvent {
 /// Configuration for a direct-connect network worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkConfig {
+    pub pq_transport: Option<PqTransportConfig>,
+    /// ADR-0019 traffic shaping configuration (batching, jitter, padding).
+    pub traffic_shaping: TrafficShapingConfig,
     /// Direct TCP listen address. Ephemeral ports are allowed. In direct mode a
     /// same-port UDP/QUIC listener is also derived; proxy and relay-only modes
     /// use no direct listener.
@@ -1003,11 +1007,10 @@ pub struct NetworkConfig {
     pub enable_dcutr: bool,
     /// Hard cap on simultaneously established relayed connections.
     pub max_relayed_connections: usize,
-    /// Optional pinned PQ transport mode. When set, every accepted connection
-    /// must present an ML-DSA-65 `Application` signature from a locally pinned
-    /// key and complete an authenticated ML-KEM-768 exchange. QUIC and relay
-    /// paths are disabled in this mode so no classical-only transport remains.
-    pub pq_transport: Option<PqTransportConfig>,
+    // Optional pinned PQ transport mode. When set, every accepted connection
+    // must present an ML-DSA-65 `Application` signature from a locally pinned
+    // key and complete an authenticated ML-KEM-768 exchange. QUIC and relay
+    // paths are disabled in this mode so no classical-only transport remains.
 }
 
 impl NetworkConfig {
@@ -1065,6 +1068,7 @@ impl Default for NetworkConfig {
             enable_dcutr: false,
             max_relayed_connections: 4,
             pq_transport: None,
+            traffic_shaping: TrafficShapingConfig::default(),
         }
     }
 }

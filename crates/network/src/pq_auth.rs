@@ -754,8 +754,9 @@ mod tests {
         let nonce = random_nonce().expect("nonce");
 
         // Generate a legitimate request first
-        let valid_bytes = encode_request(&alice, alice.peer_id(), bob.peer_id(), &nonce).expect("valid request");
-        
+        let valid_bytes =
+            encode_request(&alice, alice.peer_id(), bob.peer_id(), &nonce).expect("valid request");
+
         // Simulate a downgrade/strip attack: Tamper with or truncate the PQ proof section
         let mut downgrade_bytes = valid_bytes.clone();
         if downgrade_bytes.len() > 10 {
@@ -764,7 +765,7 @@ mod tests {
 
         // Attempt to decode the downgraded/stripped request
         let decoded_result = decode_request(&downgrade_bytes);
-        
+
         match decoded_result {
             Ok(request) => {
                 let verification_result = verify_request(
@@ -779,8 +780,8 @@ mod tests {
                 );
             }
             Err(_) => {
-                assert!(true); // Correct behavior: malformed/stripped frames rejected
-            }
+                // Expected behavior: malformed or stripped frames are rejected.
+}
         }
     }
 }

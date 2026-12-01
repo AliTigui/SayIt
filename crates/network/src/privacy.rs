@@ -8,6 +8,150 @@
 
 use libp2p::{Multiaddr, PeerId};
 
+//----- added
+/*
+use serde::{Deserialize, Serialize};
+use rand::Rng;
+use tokio::time::{Duration, sleep};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrafficShaperConfig {
+    pub enabled: bool,
+    pub batch_window_ms: u64,
+    pub min_jitter_ms: u64,
+    pub max_jitter_ms: u64,
+    pub cover_traffic_interval_sec: u64,
+    pub padding_buckets: Vec<usize>,
+}
+
+impl Default for TrafficShaperConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            batch_window_ms: 50,
+            min_jitter_ms: 10,
+            max_jitter_ms: 100,
+            cover_traffic_interval_sec: 30,
+            // Standard padding buckets: 512B, 2KB, 8KB, 32KB
+            padding_buckets: vec![512, 2048, 8192, 32768],
+        }
+    }
+}
+
+/// Pads a raw payload to the next highest configured bucket size.
+pub fn apply_bounded_padding(payload: &[u8], buckets: &[usize]) -> Vec<u8> {
+    let target_size = buckets
+        .iter()
+        .copied()
+        .find(|&b| b >= payload.len())
+        .unwrap_or_else(|| {
+            // If larger than max bucket, pad to multiple of the largest bucket or cap
+            let max_b = *buckets.last().unwrap_or(&32768);
+            ((payload.len() + max_b - 1) / max_b) * max_b
+        });
+
+    let mut padded = vec![0u8; target_size];
+    let len_prefix = (payload.len() as u32).to_be_bytes();
+
+    // Format: [4-byte actual length][payload bytes][random padding bytes]
+    padded[..4].copy_from_slice(&len_prefix);
+    padded[4..4 + payload.len()].copy_from_slice(payload);
+
+    // Fill remainder with cryptographic randomness or pseudo-random fill
+    if padded.len() > 4 + payload.len() {
+        rand::thread_rng().fill(&mut padded[4 + payload.len()..]);
+    }
+
+    padded
+}
+
+/// Unpads a received payload.
+pub fn remove_bounded_padding(padded: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if padded.len() < 4 {
+        return Err("Packet too short for padding header");
+    }
+    let actual_len = u32::from_be_bytes([padded[0], padded[1], padded[2], padded[3]]) as usize;
+    if 4 + actual_len > padded.len() {
+        return Err("Invalid payload length specified in padding header");
+    }
+    Ok(padded[4..4 + actual_len].to_vec())
+}
+
+use tokio::sync::mpsc;
+
+pub struct TrafficShaperWorker {
+    config: TrafficShaperConfig,
+    rx: mpsc::Receiver<Vec<u8>>,
+    tx_network: mpsc::Sender<Vec<u8>>,
+}
+
+impl TrafficShaperWorker {
+    pub fn new(
+        config: TrafficShaperConfig,
+        rx: mpsc::Receiver<Vec<u8>>,
+        tx_network: mpsc::Sender<Vec<u8>>,
+    ) -> Self {
+        Self { config, rx, tx_network }
+    }
+
+    pub async fn run(mut self) {
+        let mut batch = Vec::new();
+        let mut interval = tokio::time::interval(Duration::from_millis(self.config.batch_window_ms));
+
+        loop {
+            tokio::select! {
+                Some(msg) = self.rx.recv() => {
+                    batch.push(msg);
+                }
+                _ = interval.tick() => {
+                    if !batch.is_empty() {
+                        self.flush_batch(&mut batch).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn flush_batch(&self, batch: &mut Vec<Vec<u8>>) {
+        // Apply jitter delay
+        let jitter_ms = rand::thread_rng().gen_range(self.config.min_jitter_ms..=self.config.max_jitter_ms);
+        sleep(Duration::from_millis(jitter_ms)).await;
+
+        for msg in batch.drain(..) {
+            let padded = apply_bounded_padding(&msg, &self.config.padding_buckets);
+            let _ = self.tx_network.send(padded).await;
+        }
+    }
+}
+
+pub async fn run_cover_traffic_generator(
+    config: TrafficShaperConfig,
+    tx_network: mpsc::Sender<Vec<u8>>,
+) {
+    if !config.enabled || config.cover_traffic_interval_sec == 0 {
+        return;
+    }
+
+    loop {
+        // Add randomness to cover traffic interval (Poisson-like distribution)
+        let base_secs = config.cover_traffic_interval_sec;
+        let jitter_offset = rand::thread_rng().gen_range(-(base_secs as i64 / 2)..=(base_secs as i64 / 2));
+        let actual_interval = std::cmp::max(5, (base_secs as i64 + jitter_offset) as u64);
+
+        sleep(Duration::from_secs(actual_interval)).await;
+
+        // Generate dummy cover frame padded to smallest or random bucket size
+        let dummy_payload = vec![0xFF; rand::thread_rng().gen_range(64..256)];
+        let padded_cover = apply_bounded_padding(&dummy_payload, &config.padding_buckets);
+
+        if tx_network.send(padded_cover).await.is_err() {
+            break; // Network channel closed
+        }
+    }
+}
+*/
+
+//------------
 /// Requested transport privacy mode. This is configuration only: it never
 /// claims that a requested hidden route was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
