@@ -15,9 +15,13 @@ use p2p_chat::{
     SETUP_VERSION, ScanRequest, ScanResult, ScanStatus, SecurityConfig, SetupEnvelope,
     SetupMessage, TransferDirection, TransferStatus, parse_address,
 };
-use p2p_identity::Identity;
+use p2p_identity::{
+    Identity, accept_verification_offer, new_verification_offer, unix_time_seconds,
+    verify_verification_response,
+};
 use p2p_messaging::DeliveryState;
 use p2p_network::{ConnectionState, NetworkConfig};
+use p2p_identity::TrustedContactRecord;
 use p2p_storage::Vault;
 use std::str::FromStr;
 
@@ -60,6 +64,39 @@ where
     panic!("{label} was not met before the timeout");
 }
 
+
+fn start_pq_controller(
+    identity: &Identity,
+    config: NetworkConfig,
+    pin_for: &[Identity],
+) -> MessengerController {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault = Vault::open(dir.path()).expect("vault");
+    let session = vault
+        .create("tester", "password", identity)
+        .expect("session");
+    let now = unix_time_seconds();
+    let peers: Vec<&Identity> = if pin_for.is_empty() {
+        // Need at least one verified PQ pin to satisfy mandatory PQ.
+        let dummy = Box::leak(Box::new(Identity::generate().expect("dummy")));
+        vec![dummy]
+    } else {
+        pin_for.iter().collect()
+    };
+    for peer in peers {
+        let offer = new_verification_offer(identity, peer.peer_id(), now).expect("offer");
+        let response = accept_verification_offer(peer, &offer, now).expect("response");
+        let summary = verify_verification_response(&offer, &response, now).expect("summary");
+        let mut record =
+            TrustedContactRecord::new_unverified(peer.peer_id(), peer.public_key_bytes(), None)
+                .expect("record");
+        record.apply_verified(&summary, now).expect("verified");
+        session.store_trusted_contact(&record).expect("store");
+    }
+    let controller = MessengerController::start_with_control_log(identity, config, session).expect("controller");
+    std::mem::forget(dir);
+    controller
+}
 fn connected_controllers() -> (
     Identity,
     Identity,
@@ -81,8 +118,8 @@ fn connected_controllers_with_config(
 ) {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = MessengerController::start(&alice_identity, alice_config).expect("alice");
-    let mut bob = MessengerController::start(&bob_identity, local_config()).expect("bob");
+    let mut alice = start_pq_controller(&alice_identity, alice_config, &[bob_identity.clone()]);
+    let mut bob = start_pq_controller(&bob_identity, local_config(), &[alice_identity.clone()]);
     let target = connect_controllers(&mut alice, &mut bob, &bob_identity);
     (alice_identity, bob_identity, alice, bob, target)
 }
@@ -262,7 +299,7 @@ fn mls_setup_exchange_and_text_delivery_work_end_to_end() {
 fn setup_requires_an_authenticated_connection() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = MessengerController::start(&alice_identity, local_config()).expect("alice");
+    let mut alice = start_pq_controller(&alice_identity, local_config(), &[bob_identity.clone()]);
 
     assert!(matches!(
         alice.start_conversation(bob_identity.peer_id()),
@@ -447,7 +484,7 @@ fn vault_backed_offline_queue_and_receipts_restore_after_restart() {
         session.try_clone().expect("clone session"),
     )
     .expect("vault-backed alice");
-    let mut bob = MessengerController::start(&bob_identity, local_config()).expect("bob");
+    let mut bob = start_pq_controller(&bob_identity, local_config(), &[alice_identity.clone()]);
     let target = connect_controllers(&mut alice, &mut bob, &bob_identity);
 
     let bob_peer = bob_identity.peer_id();
@@ -529,8 +566,7 @@ fn vault_backed_offline_queue_and_receipts_restore_after_restart() {
 fn automatic_redial_is_bounded_and_reports_honest_state() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice =
-        MessengerController::start(&alice_identity, redial_config()).expect("alice controller");
+    let mut alice = start_pq_controller(&alice_identity, redial_config(), &[bob_identity.clone()]);
     let bob_peer = bob_identity.peer_id();
 
     wait_for(
@@ -1080,8 +1116,7 @@ struct Trio {
 fn three_connected_controllers() -> Trio {
     let (alice_identity, bob_identity, mut alice, mut bob, _bob_target) = connected_controllers();
     let charlie_identity = Identity::generate().expect("charlie identity");
-    let mut charlie =
-        MessengerController::start(&charlie_identity, local_config()).expect("charlie");
+    let mut charlie = start_pq_controller(&charlie_identity, local_config(), &[alice_identity.clone(), bob_identity.clone()]);
 
     wait_for(
         "charlie listening",

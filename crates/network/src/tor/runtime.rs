@@ -58,14 +58,18 @@ pub enum OnionIdentityLifecycle {
 
 impl OnionIdentityLifecycle {
     pub fn is_supported(self) -> bool {
-        // Rotating is still a fail-closed placeholder until rotation schedules and proofs are wired up.
-        matches!(self, Self::Persistent | Self::Ephemeral)
+        matches!(self, Self::Persistent | Self::Ephemeral | Self::Rotating { .. })
     }
 
     pub fn description(self) -> &'static str {
         match self {
             Self::Persistent => "persistent onion identity (linkable across restarts)",
-            Self::Rotating { .. } => "onion rotation is not implemented; startup fails closed",
+            Self::Rotating { interval_days, grace_period_hours } => {
+                // Static string not possible with fields; use a generic description.
+                // Callers needing details should format from fields.
+                let _ = (interval_days, grace_period_hours);
+                "rotating onion identity (scheduled rotation with bounded overlap; best-effort)"
+            }
             Self::Ephemeral => "ephemeral onion identity (generated fresh per session)",
         }
     }
@@ -363,9 +367,14 @@ pub(crate) struct TorRuntime {
     services: HashMap<String, ManagedOnionService>,
     primary_service_nickname: Option<String>,
     inbound: Option<mpsc::Receiver<TaggedOnionStream>>,
+    inbound_tx: Option<mpsc::Sender<TaggedOnionStream>>,
     tasks: Vec<JoinHandle<()>>,
     #[allow(dead_code)]
     ephemeral_dir: Option<tempfile::TempDir>,
+    identity_lifecycle: OnionIdentityLifecycle,
+    service_port: u16,
+    service_nickname_base: String,
+    rotation_generation: u64,
 }
 
 impl Drop for TorRuntime {
@@ -576,8 +585,13 @@ impl TorRuntime {
             services,
             primary_service_nickname,
             inbound,
+            inbound_tx,
             tasks,
             ephemeral_dir,
+            identity_lifecycle: config.identity_lifecycle,
+            service_port: config.service_port,
+            service_nickname_base: config.service_nickname.clone(),
+            rotation_generation: 0,
         })
     }
 
@@ -602,6 +616,127 @@ impl TorRuntime {
             inbound: self.inbound.take(),
             service_addresses,
         })
+    }
+
+    /// Best-effort onion service rotation. Launches a new Arti onion service
+    /// with a generation-suffixed nickname, makes it primary, and keeps the
+    /// previous primary running for bounded overlap. This is an explicit,
+    /// opt-in operation; it does not prove reachability or complete pairwise
+    /// migration. Fails closed on errors.
+    pub(crate) async fn rotate_primary_service(
+        &mut self,
+        status_tx: &watch::Sender<TorStatus>,
+        event_tx: tokio::sync::mpsc::Sender<TorEvent>,
+    ) -> Result<String, String> {
+        if !matches!(self.identity_lifecycle, OnionIdentityLifecycle::Rotating { .. }) {
+            return Err("onion rotation requires Rotating lifecycle".to_owned());
+        }
+        let client = Arc::clone(
+            self.client
+                .as_ref()
+                .ok_or_else(|| "Tor client unavailable".to_owned())?,
+        );
+        self.rotation_generation = self.rotation_generation.saturating_add(1);
+        let rot_gen = self.rotation_generation;
+        let base = self.service_nickname_base.clone();
+        let suffix = format!("-r{rot_gen}");
+        let mut nickname = base;
+        if nickname.len() + suffix.len() > 32 {
+            nickname.truncate(32 - suffix.len());
+        }
+        nickname.push_str(&suffix);
+
+        let service_cfg = build_service_config(&nickname, true)?;
+        let launched = client
+            .launch_onion_service(service_cfg)
+            .map_err(|error| error.to_string())?;
+        let Some((service, rend_requests)) = launched else {
+            return Err("Arti did not launch rotation onion service".to_owned());
+        };
+        let onion_address = service
+            .onion_address()
+            .map(|hsid| hsid.display_unredacted().to_string())
+            .ok_or_else(|| "Arti onion service did not report an identity".to_owned())?;
+        let hsid = hsid_from_onion_address(&onion_address).map_err(|error| error.to_string())?;
+
+        let sender = self
+            .inbound_tx
+            .clone()
+            .ok_or_else(|| "managed Tor inbound channel unavailable".to_owned())?;
+
+        let status_client = Arc::clone(&service);
+        let status_tx_clone = status_tx.clone();
+        let status_nickname = nickname.clone();
+        let primary_nickname = nickname.clone();
+        let event_tx_clone = event_tx.clone();
+        let mut status_events = status_client.status_events();
+        let status_task = tokio::spawn(async move {
+            let initial = onion_status(&status_client.status());
+            status_tx_clone.send_if_modified(|current| {
+                apply_onion_status_for_service(
+                    current,
+                    &status_nickname,
+                    &primary_nickname,
+                    &initial.status,
+                )
+            });
+            while let Some(status) = status_events.next().await {
+                let update = onion_status(&status);
+                let changed = status_tx_clone.send_if_modified(|current| {
+                    apply_onion_status_for_service(
+                        current,
+                        &status_nickname,
+                        &primary_nickname,
+                        &update.status,
+                    )
+                });
+                if changed {
+                    let _ = event_tx_clone.send(update.event).await;
+                }
+            }
+        });
+
+        let inbound_nickname = nickname.clone();
+        let stream_task = tokio::spawn(async move {
+            let mut streams = handle_rend_requests(rend_requests).boxed();
+            while let Some(request) = streams.next().await {
+                match request.accept(Connected::new_empty()).await {
+                    Ok(stream) => {
+                        let tagged = TaggedOnionStream {
+                            service_nickname: inbound_nickname.clone(),
+                            stream,
+                        };
+                        if sender.clone().try_send(tagged).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => continue,
+                }
+            }
+        });
+
+        status_tx.send_modify(|status| {
+            status.onion_address = Some(onion_address.clone());
+            status.local_hsid = Some(hsid);
+            upsert_service_status(status, &nickname, |service| {
+                service.onion_address = Some(onion_address.clone());
+                service.local_hsid = Some(hsid);
+            });
+        });
+
+        self.services.insert(
+            nickname.clone(),
+            ManagedOnionService {
+                nickname: nickname.clone(),
+                service,
+                onion_address: onion_address.clone(),
+                hsid,
+                tasks: vec![status_task, stream_task],
+            },
+        );
+        self.primary_service_nickname = Some(nickname);
+
+        Ok(onion_address)
     }
 
     fn primary_service(&self) -> Option<&ManagedOnionService> {
@@ -1288,8 +1423,7 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_identity_lifecycles_fail_closed() {
-        // Ephemeral is now implemented; only Rotating remains a fail-closed placeholder for now.
+    fn identity_lifecycles_are_accepted() {
         let rotating = OnionIdentityLifecycle::Rotating {
             interval_days: 30,
             grace_period_hours: 48,
@@ -1298,12 +1432,8 @@ mod tests {
             identity_lifecycle: rotating,
             ..ManagedTorConfig::default()
         };
-        assert!(
-            matches!(config.validate(), Err(NetworkError::InvalidConfig(_))),
-            "Rotating lifecycle must not be accepted as implemented"
-        );
+        config.validate().expect("Rotating lifecycle should be accepted");
 
-        // Ephemeral should now validate successfully
         let ephemeral_config = ManagedTorConfig {
             identity_lifecycle: OnionIdentityLifecycle::Ephemeral,
             ..ManagedTorConfig::default()

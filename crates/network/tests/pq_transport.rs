@@ -33,7 +33,7 @@ fn pin_identity(config: &mut PqTransportConfig, identity: &Identity) {
 fn config_with_pins(pins: PqTransportConfig) -> NetworkConfig {
     NetworkConfig {
         listen_addr: Multiaddr::from_str("/ip4/127.0.0.1/tcp/0").expect("valid multiaddr"),
-        pq_transport: Some(pins),
+        pq_transport: pins,
         ..NetworkConfig::direct()
     }
 }
@@ -304,19 +304,35 @@ fn classical_noise_downgrade_is_failed_closed() {
 }
 
 #[test]
-fn pinned_transport_rejects_empty_pin_table_and_relay_paths() {
+fn empty_pin_table_starts_but_authorizes_no_peer_and_rejects_relay_paths() {
     let identity = Identity::generate().expect("identity");
 
+    // A fresh install may start before any contact is verified.
     let mut empty = config_with_pins(PqTransportConfig::default());
-    let error = match Network::start(&identity, empty.clone()) {
-        Ok(_) => panic!("empty pin table was accepted"),
-        Err(error) => error,
+    let mut network = match Network::start(&identity, empty.clone()) {
+        Ok(network) => network,
+        Err(error) => panic!("empty pin table blocked startup: {error}"),
     };
-    assert!(error.to_string().contains("at least one"));
+    let target = format!(
+        "/ip4/127.0.0.1/tcp/4001/p2p/{}",
+        peer_id(&Identity::generate().expect("peer"))
+    )
+    .parse::<Multiaddr>()
+    .expect("target");
+    let error = network
+        .dial(target)
+        .expect_err("empty pin table must not authorize a dial");
+    assert!(
+        error
+            .to_string()
+            .contains("no locally pinned ML-DSA-65 application key"),
+        "unexpected dial error: {error}"
+    );
+    drop(network);
 
     let mut pins = PqTransportConfig::default();
     pin_identity(&mut pins, &identity);
-    empty.pq_transport = Some(pins);
+    empty.pq_transport = pins;
     empty.relay_mode = p2p_network::RelayMode::Client;
     let error = match Network::start(&identity, empty) {
         Ok(_) => panic!("relay with pinned PQ transport was accepted"),

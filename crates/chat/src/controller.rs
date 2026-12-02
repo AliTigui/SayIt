@@ -2312,44 +2312,20 @@ impl MessengerController {
         Ok(pins)
     }
 
-    /// When PQ transport is enabled, replace caller-supplied pins with the
-    /// verified-contact table. Any caller pin not backed by a verified record
-    /// is rejected; a vault is mandatory so pins survive restart only through
-    /// the encrypted trusted-contact records.
+    /// Replace caller-supplied pins with the verified-contact table. PQ
+    /// transport is mandatory, so caller pins are never trusted directly: only
+    /// a verified contact record, stored in the encrypted vault, can authorize
+    /// a peer. An empty table is valid before the first contact is verified and
+    /// authorizes no peer; every connection then fails closed.
     fn apply_trusted_pq_pins(
         mut config: NetworkConfig,
         storage: Option<&Session>,
     ) -> Result<NetworkConfig, ChatError> {
-        if config.pq_transport.is_none() {
-            return Ok(config);
-        }
-        let storage = storage.ok_or_else(|| {
-            ChatError::TrustedContact(
-                "pinned PQ transport requires a vault-backed trusted-contact store".to_owned(),
-            )
-        })?;
-        let records = storage.trusted_contacts()?;
-        let trusted = Self::verified_pq_pins(&records)?;
-        if trusted.application_keys.is_empty() {
-            return Err(ChatError::TrustedContact(
-                "pinned PQ transport requires at least one verified contact with a PQ pin"
-                    .to_owned(),
-            ));
-        }
-        let configured = config
-            .pq_transport
-            .as_ref()
-            .expect("pq_transport was checked")
-            .application_keys
-            .clone();
-        for (peer, key) in configured {
-            if trusted.application_keys.get(&peer) != Some(&key) {
-                return Err(ChatError::TrustedContact(
-                    "configured PQ pin is not backed by a verified contact".to_owned(),
-                ));
-            }
-        }
-        config.pq_transport = Some(trusted);
+        let trusted = match storage {
+            Some(storage) => Self::verified_pq_pins(&storage.trusted_contacts()?)?,
+            None => PqTransportConfig::default(),
+        };
+        config.pq_transport = trusted;
         Ok(config)
     }
 
@@ -2753,11 +2729,12 @@ impl MessengerController {
                 "pairwise route has no root-authenticated PQ application pin".to_owned(),
             )
         })?;
-        let pq = worker_config.pq_transport.as_ref().ok_or_else(|| {
-            ChatError::PairwiseIdentity(
+        let pq = &worker_config.pq_transport;
+        if pq.application_keys.is_empty() {
+            return Err(ChatError::PairwiseIdentity(
                 "pairwise route requires post-quantum transport authentication".to_owned(),
-            )
-        })?;
+            ));
+        }
         if pq.application_keys.get(&remote.remote_transport_peer()) != Some(&expected_pq_key) {
             return Err(ChatError::PairwiseIdentity(
                 "worker PQ pin does not match the bound remote application key".to_owned(),
@@ -8521,8 +8498,7 @@ mod tests {
             .expect("legacy v3 compose");
         let bytes = envelope.to_bytes().expect("encoded v3");
 
-        let mut controller =
-            MessengerController::start(&allowed, NetworkConfig::direct()).expect("controller");
+        let mut controller = start_pq_controller(&allowed, NetworkConfig::direct());
         let members = [admin.peer_id(), allowed.peer_id()];
         controller.conversations.insert(
             parent,
@@ -8559,8 +8535,7 @@ mod tests {
         let bytes = envelope.to_bytes().expect("encode source frame");
 
         let receiver = MlsConversation::new(&local).expect("unrelated local group");
-        let mut controller =
-            MessengerController::start(&local, NetworkConfig::direct()).expect("controller");
+        let mut controller = start_pq_controller(&local, NetworkConfig::direct());
         controller.conversations.insert(
             receiver.id(),
             ConversationState::new(
@@ -8623,8 +8598,7 @@ mod tests {
         let bytes = envelope.to_bytes().expect("encode frame");
         drop(vault);
 
-        let mut controller =
-            MessengerController::start(&admin, NetworkConfig::direct()).expect("controller");
+        let mut controller = start_pq_controller(&admin, NetworkConfig::direct());
         for (alias, group) in [[0xB1u8; 16], [0xB2u8; 16]]
             .into_iter()
             .zip([first, second])
@@ -8649,8 +8623,7 @@ mod tests {
     #[test]
     fn default_controller_privacy_status_is_all_off_and_unobserved() {
         let identity = Identity::generate().expect("identity");
-        let controller =
-            MessengerController::start(&identity, NetworkConfig::direct()).expect("controller");
+        let controller = start_pq_controller(&identity, NetworkConfig::direct());
         let status = controller.network_privacy_status();
 
         assert!(!status.identify_enabled);
@@ -8916,10 +8889,42 @@ mod tests {
         assert!(controller.refresh_due_conversations().is_empty());
     }
 
+    fn seed_dummy_pq_pin(session: &p2p_storage::Session, identity: &Identity) {
+        // Tests that only exercise controller/storage behavior still need a
+        // verified PQ pin because PQ transport is mandatory at startup.
+        if !session.trusted_contacts().expect("trusted contacts").is_empty() {
+            return;
+        }
+        let peer = Identity::generate().expect("peer identity");
+        let now = unix_time_seconds();
+        let offer = new_verification_offer(identity, peer.peer_id(), now).expect("offer");
+        let response =
+            p2p_identity::accept_verification_offer(&peer, &offer, now).expect("response");
+        let summary =
+            p2p_identity::verify_verification_response(&offer, &response, now).expect("summary");
+        let mut record =
+            TrustedContactRecord::new_unverified(peer.peer_id(), peer.public_key_bytes(), None)
+                .expect("record");
+        record.apply_verified(&summary, now).expect("verified");
+        session.store_trusted_contact(&record).expect("store");
+    }
+
+    fn start_pq_controller(identity: &Identity, config: NetworkConfig) -> MessengerController {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = p2p_storage::Vault::open(dir.path()).expect("vault");
+        let session = vault
+            .create("tester", "password", identity)
+            .expect("session");
+        seed_dummy_pq_pin(&session, identity);
+        let controller = MessengerController::start_with_control_log(identity, config, session)
+            .expect("controller");
+        std::mem::forget(dir);
+        controller
+    }
+
     fn test_controller() -> (Identity, MessengerController) {
         let identity = Identity::generate().expect("identity");
-        let controller =
-            MessengerController::start(&identity, NetworkConfig::direct()).expect("controller");
+        let controller = start_pq_controller(&identity, NetworkConfig::direct());
         (identity, controller)
     }
 
@@ -9185,8 +9190,7 @@ mod tests {
             .expect("compose channel ciphertext");
         let ciphertext = envelope.to_bytes().expect("encode channel ciphertext");
 
-        let mut controller =
-            MessengerController::start(&allowed, NetworkConfig::direct()).expect("controller");
+        let mut controller = start_pq_controller(&allowed, NetworkConfig::direct());
         let allowed_members = [admin.peer_id(), allowed.peer_id()];
         let state = channel_parent_state(&allowed, admin.peer_id(), channel, &allowed_members);
         controller.conversations.insert(parent, state);
@@ -9264,8 +9268,7 @@ mod tests {
             )
             .expect("compose parent-group frame");
         let ciphertext = envelope.to_bytes().expect("encode parent-group frame");
-        let mut controller =
-            MessengerController::start(&member, NetworkConfig::direct()).expect("controller");
+        let mut controller = start_pq_controller(&member, NetworkConfig::direct());
         controller.conversations.insert(parent, state);
 
         let receipt = controller
@@ -9393,6 +9396,7 @@ mod tests {
         let mut session = vault
             .create("controller", "vault-password", &identity)
             .expect("create vault");
+        seed_dummy_pq_pin(&session, &identity);
         assert_eq!(
             session
                 .record_control_frame(&peer.peer_id().to_bytes(), &digest, false)
@@ -9758,6 +9762,7 @@ mod tests {
         let mut session = vault
             .create("controller", "vault-password", &identity)
             .expect("create vault");
+        seed_dummy_pq_pin(&session, &identity);
         assert_eq!(
             session
                 .record_control_frame(&peer.peer_id().to_bytes(), &digest, true)
@@ -9791,6 +9796,7 @@ mod tests {
         let session = vault
             .create("phase4", "phase4-password", &identity)
             .expect("vault session");
+        seed_dummy_pq_pin(&session, &identity);
         (identity, vault, session)
     }
 
@@ -11195,6 +11201,7 @@ mod tests {
         let session = vault
             .create("phase4", "phase4-password", &identity)
             .expect("vault session");
+        seed_dummy_pq_pin(&session, &identity);
         let parent = [0x91u8; 16];
         let channel = [0x92u8; 16];
         let binding = ChannelGroupBinding::new(parent, channel);
@@ -11310,6 +11317,8 @@ mod tests {
 
     fn reopen_vault(vault: &Vault, identity: &Identity) -> Result<MessengerController, ChatError> {
         let storage = vault.unlock("phase4-password")?;
+        // PQ is mandatory; test fixtures that predate PQ pinning need a seed.
+        seed_dummy_pq_pin(&storage, identity);
         MessengerController::start_with_control_log(identity, NetworkConfig::direct(), storage)
     }
 
@@ -11323,6 +11332,8 @@ mod tests {
         let session = vault
             .create("phase4", "phase4-password", &identity)
             .expect("vault session");
+        seed_dummy_pq_pin(&session, &identity);
+        seed_dummy_pq_pin(&session, &identity);
         let parent = [0x97u8; 16];
         let channel = [0x98u8; 16];
         let binding = ChannelGroupBinding::new(parent, channel);
@@ -11763,6 +11774,7 @@ mod tests {
         let session = vault
             .create("rotation", "rotation-password", &local)
             .expect("vault session");
+        seed_dummy_pq_pin(&session, &local);
         let mut controller =
             MessengerController::start_with_control_log(&local, NetworkConfig::direct(), session)
                 .expect("controller");

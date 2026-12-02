@@ -12,6 +12,7 @@ use std::task::{Context, Poll};
 
 use arti_client::{DataStream, StreamPrefs, TorClient};
 use futures::channel::mpsc;
+use futures::io::AsyncWrite;
 use futures::{FutureExt, Stream, future::BoxFuture};
 use libp2p::core::muxing::StreamMuxerBox;
 use libp2p::core::transport::{
@@ -32,6 +33,8 @@ type Client = TorClient<PreferredRuntime>;
 //----------------------
 
 use rand::RngCore;
+use std::time::{Duration, Instant};
+use tokio::time::Sleep;
 
 /// Fixed size classes for bounded padding (in bytes).
 const PADDING_SIZE_CLASSES: &[usize] = &[
@@ -42,7 +45,7 @@ const PADDING_SIZE_CLASSES: &[usize] = &[
 ];
 
 /// Traffic shaping configuration adhering to ADR-019.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)] // Added PartialEq, Eq here
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrafficShapingConfig {
     pub min_jitter_ms: u64,
     pub max_jitter_ms: u64,
@@ -63,13 +66,23 @@ impl Default for TrafficShapingConfig {
     }
 }
 
-/// Shaped stream wrapper providing bounded padding and timing jitter.
+/// Shaped stream wrapper providing bounded padding, jitter, and cover-traffic
+/// frame support. It fails closed on malformed/oversized frames.
 #[derive(Debug)]
 pub(crate) struct ShapedStream {
     inner: OnionStream,
     config: TrafficShapingConfig,
-    // Buffer for reading incoming framed data
-    read_buf: Vec<u8>,
+    /// Buffered decrypted application payload bytes already extracted from frames.
+    app_read_buf: Vec<u8>,
+    /// Raw bytes read from the underlying stream, not yet parsed into a frame.
+    raw_read_buf: Vec<u8>,
+    /// Pending padded frame bytes not yet fully written.
+    write_buf: Vec<u8>,
+    write_offset: usize,
+    /// Pending jitter delay before writing the next frame.
+    jitter_sleep: Option<Pin<Box<Sleep>>>,
+    /// Last time a real or cover frame was written.
+    last_cover_sent: Instant,
 }
 
 impl ShapedStream {
@@ -77,14 +90,20 @@ impl ShapedStream {
         Self {
             inner,
             config,
-            read_buf: Vec::new(),
+            app_read_buf: Vec::new(),
+            raw_read_buf: Vec::with_capacity(16_384),
+            write_buf: Vec::new(),
+            write_offset: 0,
+            jitter_sleep: None,
+            last_cover_sent: Instant::now(),
         }
     }
 
     /// Pads a raw payload into a discrete size class with a 2-byte length prefix.
     fn pad_buffer(buf: &[u8]) -> io::Result<Vec<u8>> {
         let payload_len = buf.len();
-        if payload_len > 16_384 {
+        let max_payload = 16_384usize.saturating_sub(2);
+        if payload_len > max_payload {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "frame exceeds maximum padding size class (fail-closed)",
@@ -106,31 +125,92 @@ impl ShapedStream {
         let len_u16 = u16::try_from(payload_len).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "payload length overflows u16")
         })?;
-        let len_bytes = len_u16.to_be_bytes();
-        padded[0] = len_bytes[0];
-        padded[1] = len_bytes[1];
+        padded[0..2].copy_from_slice(&len_u16.to_be_bytes());
         padded[2..2 + payload_len].copy_from_slice(buf);
-
-        // Fill remaining padding space with cryptographic randomness or zero fill
         if target_size > 2 + payload_len {
             rand::thread_rng().fill_bytes(&mut padded[2 + payload_len..]);
         }
-
         Ok(padded)
     }
 
-    // Generates a dummy cover traffic frame (length prefix 0x0000 followed by random bytes).
-    /*
+    /// Generates a dummy cover traffic frame (length prefix 0x0000).
     fn generate_cover_frame() -> io::Result<Vec<u8>> {
-        let target_size = PADDING_SIZE_CLASSES[0]; // Use smallest bucket for cover traffic
+        let target_size = PADDING_SIZE_CLASSES[0];
         let mut cover = vec![0u8; target_size];
-        // Length 0 indicates a cover/dummy frame
         cover[0] = 0x00;
         cover[1] = 0x00;
         rand::thread_rng().fill_bytes(&mut cover[2..]);
         Ok(cover)
     }
-    */
+
+    fn frame_target_size(payload_len: usize) -> Option<usize> {
+        PADDING_SIZE_CLASSES
+            .iter()
+            .copied()
+            .find(|&class| class >= payload_len + 2)
+    }
+
+    fn poll_flush_write_buf(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while self.write_offset < self.write_buf.len() {
+            match Pin::new(&mut self.inner)
+                .poll_write(cx, &self.write_buf[self.write_offset..])
+            {
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "failed to write padded frame",
+                    )));
+                }
+                Poll::Ready(Ok(n)) => {
+                    self.write_offset += n;
+                }
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        self.write_buf.clear();
+        self.write_offset = 0;
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_jitter(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(sleep) = &mut self.jitter_sleep {
+            match sleep.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    self.jitter_sleep = None;
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn maybe_schedule_jitter(&mut self) {
+        if !self.config.enabled || self.jitter_sleep.is_some() {
+            return;
+        }
+        let min = self.config.min_jitter_ms;
+        let max = self.config.max_jitter_ms.max(min);
+        if max == 0 {
+            return;
+        }
+        let jitter = if min == max {
+            min
+        } else {
+            let span = max - min + 1;
+            (rand::random::<u64>() % span) + min
+        };
+        self.jitter_sleep = Some(Box::pin(tokio::time::sleep(Duration::from_millis(jitter))));
+    }
+
+    fn cover_due(&self) -> bool {
+        self.config.enabled
+            && self.config.cover_traffic_interval_sec > 0
+            && self.last_cover_sent.elapsed()
+                >= Duration::from_secs(self.config.cover_traffic_interval_sec)
+    }
 }
 
 impl futures::io::AsyncRead for ShapedStream {
@@ -141,63 +221,73 @@ impl futures::io::AsyncRead for ShapedStream {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
 
-        // If we have buffered clean payload data, satisfy the read directly
-        if !this.read_buf.is_empty() {
-            let n = std::cmp::min(buf.len(), this.read_buf.len());
-            buf[..n].copy_from_slice(&this.read_buf[..n]);
-            this.read_buf.drain(..n);
+        if !this.app_read_buf.is_empty() {
+            let n = std::cmp::min(buf.len(), this.app_read_buf.len());
+            buf[..n].copy_from_slice(&this.app_read_buf[..n]);
+            this.app_read_buf.drain(..n);
             return Poll::Ready(Ok(n));
         }
 
-        // Read the fixed-size header/frame from the underlying onion stream
-        //let header_buf = [0u8; 2];
-        let mut temp_read_buf = vec![0u8; 16_384];
-
-        // Loop to filter out cover traffic frames transparently
         loop {
-            let read_future = Pin::new(&mut this.inner).poll_read(cx, &mut temp_read_buf);
-            let n = match read_future {
-                Poll::Ready(Ok(n)) => n,
+            if this.raw_read_buf.len() >= 2 {
+                let payload_len =
+                    u16::from_be_bytes([this.raw_read_buf[0], this.raw_read_buf[1]]) as usize;
+                let max_payload = 16_384usize.saturating_sub(2);
+                if payload_len > max_payload {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid padded frame length",
+                    )));
+                }
+                let target_size = match Self::frame_target_size(payload_len) {
+                    Some(size) => size,
+                    None => {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "frame too large for padding classes",
+                        )));
+                    }
+                };
+
+                if this.raw_read_buf.len() >= target_size {
+                    let frame: Vec<u8> = this.raw_read_buf.drain(..target_size).collect();
+                    if payload_len == 0 {
+                        // Cover traffic frame - drop and continue parsing.
+                        continue;
+                    }
+                    let payload = &frame[2..2 + payload_len];
+                    let copy_len = std::cmp::min(buf.len(), payload.len());
+                    buf[..copy_len].copy_from_slice(&payload[..copy_len]);
+                    if payload.len() > copy_len {
+                        this.app_read_buf.extend_from_slice(&payload[copy_len..]);
+                    }
+                    return Poll::Ready(Ok(copy_len));
+                }
+            }
+
+            let mut temp = [0u8; 4096];
+            match Pin::new(&mut this.inner).poll_read(cx, &mut temp) {
+                Poll::Ready(Ok(0)) => {
+                    if this.raw_read_buf.is_empty() {
+                        return Poll::Ready(Ok(0));
+                    }
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated padded frame",
+                    )));
+                }
+                Poll::Ready(Ok(n)) => {
+                    this.raw_read_buf.extend_from_slice(&temp[..n]);
+                    if this.raw_read_buf.len() > 16_384 * 2 {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "padded read buffer exceeded bound",
+                        )));
+                    }
+                }
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => return Poll::Pending,
-            };
-
-            if n == 0 {
-                return Poll::Ready(Ok(0)); // EOF
             }
-
-            if n < 2 {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "received truncated frame header",
-                )));
-            }
-
-            let payload_len = u16::from_be_bytes([temp_read_buf[0], temp_read_buf[1]]) as usize;
-
-            // Check if this is a cover traffic frame (length 0)
-            if payload_len == 0 {
-                // Silently drop cover traffic and poll for the next valid frame
-                continue;
-            }
-
-            if 2 + payload_len > n {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid frame length specified in padding header",
-                )));
-            }
-
-            // Extract the clean application payload
-            let payload = &temp_read_buf[2..2 + payload_len];
-            let copy_len = std::cmp::min(buf.len(), payload.len());
-            buf[..copy_len].copy_from_slice(&payload[..copy_len]);
-
-            if payload.len() > copy_len {
-                this.read_buf.extend_from_slice(&payload[copy_len..]);
-            }
-
-            return Poll::Ready(Ok(copy_len));
         }
     }
 }
@@ -212,33 +302,83 @@ impl futures::io::AsyncWrite for ShapedStream {
             return Pin::new(&mut self.inner).poll_write(cx, buf);
         }
 
-        // Apply bounded padding
+        if self.write_offset < self.write_buf.len() {
+            match self.as_mut().get_mut().poll_flush_write_buf(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+
+        match self.as_mut().get_mut().poll_jitter(cx) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => return Poll::Pending,
+        }
+
+        let this = self.as_mut().get_mut();
+
+        // Opportunistic cover traffic when interval elapsed and no pending data.
+        if this.write_buf.is_empty() && this.cover_due() {
+            let cover = match Self::generate_cover_frame() {
+                Ok(f) => f,
+                Err(e) => return Poll::Ready(Err(e)),
+            };
+            this.write_buf = cover;
+            this.write_offset = 0;
+            this.last_cover_sent = Instant::now();
+            match this.poll_flush_write_buf(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+
         let padded = match Self::pad_buffer(buf) {
             Ok(p) => p,
             Err(e) => return Poll::Ready(Err(e)),
         };
 
-        // Apply timing jitter delay if configured
-        if self.config.min_jitter_ms > 0 {
-            //let jitter = rand::thread_rng().gen_range(self.config.min_jitter_ms..=self.config.max_jitter_ms);
-            // Non-blocking sleep handled via task yielding or immediate write if jitter is small.
-            // For async futures compatibility, we forward the padded buffer through inner transport.
-        }
+        this.write_buf = padded;
+        this.write_offset = 0;
+        this.last_cover_sent = Instant::now();
+        this.maybe_schedule_jitter();
 
-        let res = Pin::new(&mut self.inner).poll_write(cx, &padded);
-        if let Poll::Ready(Ok(_)) = res {
-            // Report original unpadded buffer length written to satisfy AsyncWrite contract
-            Poll::Ready(Ok(buf.len()))
-        } else {
-            res
+        match this.poll_flush_write_buf(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(buf.len())),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => {
+                // We accepted the buffer; report full write to avoid caller retrying with same bytes.
+                // The remaining bytes are in write_buf and will be flushed on next write/flush.
+                Poll::Ready(Ok(buf.len()))
+            }
         }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_offset < self.write_buf.len() {
+            match self.as_mut().get_mut().poll_flush_write_buf(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        match self.as_mut().get_mut().poll_jitter(cx) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => return Poll::Pending,
+        }
         Pin::new(&mut self.inner).poll_flush(cx)
     }
 
     fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_offset < self.write_buf.len() {
+            match self.as_mut().get_mut().poll_flush_write_buf(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
         Pin::new(&mut self.inner).poll_close(cx)
     }
 }
@@ -384,14 +524,14 @@ impl Transport for OnionTransport {
             Err(_) => return Err(TransportError::MultiaddrNotSupported(addr)),
         };
         let client = Arc::clone(&self.client);
-        let shaping_config = TrafficShapingConfig::default(); // Added
+        let shaping_config = self.shaping_config;
         Ok(async move {
             let (host, port) = target.target();
             let stream = client
                 .connect_with_prefs((host.as_str(), port), &onion_prefs())
                 .await
                 .map_err(|error| io::Error::other(error.to_string()))?;
-            Ok(ShapedStream::new(OnionStream(stream), shaping_config)) // Wrapped here
+            Ok(ShapedStream::new(OnionStream(stream), shaping_config))
         }
         .boxed())
     }
@@ -428,7 +568,7 @@ impl Transport for OnionTransport {
                         // Unknown service tag - fail closed by dropping the stream.
                         continue;
                     };
-                    let shaping_config = TrafficShapingConfig::default();
+                    let shaping_config = this.shaping_config;
                     let listen_addr = listener.addr.clone();
                     return Poll::Ready(TransportEvent::Incoming {
                         listener_id,

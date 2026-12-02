@@ -1,16 +1,19 @@
-//! Optional pinned post-quantum transport security over libp2p Noise.
+//! Mandatory pinned post-quantum transport security over libp2p Noise.
 //!
-//! This is a local, opt-in transport experiment. It first runs ordinary Noise
-//! to learn the classically authenticated PeerId, then requires that PeerId to
-//! have a locally pinned ML-DSA-65 `Application` verifying key. Both endpoints
-//! authenticate a fresh ML-KEM-768 exchange with those pinned keys, and all
-//! subsequent bytes are additionally encrypted with keys derived from the
-//! ML-KEM shared secret. A quantum attacker who can forge the classical
-//! transport signature still cannot pass this layer without the pinned PQ key.
+//! This is the only transport upgrade this build constructs. It first runs
+//! ordinary Noise to learn the classically authenticated PeerId, then requires
+//! that PeerId to have a locally pinned ML-DSA-65 `Application` verifying key.
+//! Both endpoints authenticate a fresh ML-KEM-768 exchange with those pinned
+//! keys, and all subsequent bytes are additionally encrypted with keys derived
+//! from the ML-KEM shared secret. A quantum attacker who can forge the
+//! classical transport signature still cannot pass this layer without the
+//! pinned PQ key.
 //!
+//! The pin table may be empty before the first contact is verified. An empty
+//! table authorizes no peer: the upgrade fails closed for every unpinned peer.
 //! This is not a vendored Noise handshake: the classical and PQ layers are
-//! composed, not mixed into one Noise KDF. The QUIC path is disabled when this
-//! mode is enabled so every accepted connection uses the pinned upgrade.
+//! composed, not mixed into one Noise KDF. The QUIC path is disabled so every
+//! accepted connection uses the pinned upgrade.
 
 use std::collections::BTreeMap;
 use std::future::Future;

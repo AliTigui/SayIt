@@ -1007,10 +1007,12 @@ pub struct NetworkConfig {
     pub enable_dcutr: bool,
     /// Hard cap on simultaneously established relayed connections.
     pub max_relayed_connections: usize,
-    // Optional pinned PQ transport mode. When set, every accepted connection
-    // must present an ML-DSA-65 `Application` signature from a locally pinned
-    // key and complete an authenticated ML-KEM-768 exchange. QUIC and relay
-    // paths are disabled in this mode so no classical-only transport remains.
+    // Mandatory pinned PQ transport mode. Every accepted connection must
+    // present an ML-DSA-65 `Application` signature from a locally pinned key
+    // and complete an authenticated ML-KEM-768 exchange. QUIC and relay paths
+    // are disabled so no classical-only transport remains. The table may be
+    // empty before the first contact is verified, but an empty table authorizes
+    // no peer.
 }
 
 impl NetworkConfig {
@@ -1255,6 +1257,11 @@ impl Network {
     /// an explicit address from the user. If the user explicitly configures
     /// DHT bootstrap peers or relay servers, those user-supplied peers may be
     /// contacted during startup. No developer-operated default exists.
+    ///
+    /// The pinned PQ transport is mandatory and always active. An empty pin
+    /// table is valid for startup so a fresh install can run locally, but it
+    /// authorizes no peer: every dial and every inbound upgrade still requires
+    /// a locally pinned ML-DSA-65 application key.
     pub fn start(identity: &Identity, config: NetworkConfig) -> Result<Self, NetworkError> {
         validate_config(&config)?;
         let privacy_status = privacy_status_from_config(&config);
@@ -2362,12 +2369,10 @@ fn validate_config(config: &NetworkConfig) -> Result<(), NetworkError> {
             "PQ connection admission requires max_connections_per_peer == 1".to_owned(),
         ));
     }
-    if config.pq_transport.application_keys.is_empty() {
-        return Err(NetworkError::InvalidConfig(
-        "PQ transport is mandatory: at least one local ML-DSA-65 application key pin is required"
-            .to_owned(),
-    ));
-    }
+    // PQ transport is mandatory, but the pin table may start empty so a fresh
+    // install can create its local network before any contact has been
+    // verified. An empty table authorizes no peer: the pinned PQ upgrade still
+    // runs and rejects every unpinned peer at connection time.
     if config.relay_mode != RelayMode::Off
         || !config.relay_servers.is_empty()
         || config.dial_policy == DialPolicy::RelayOnly
