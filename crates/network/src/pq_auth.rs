@@ -781,7 +781,7 @@ mod tests {
             }
             Err(_) => {
                 // Expected behavior: malformed or stripped frames are rejected.
-}
+            }
         }
     }
 }

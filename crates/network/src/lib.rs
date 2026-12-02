@@ -932,7 +932,7 @@ impl std::fmt::Debug for ControlEvent {
 /// Configuration for a direct-connect network worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkConfig {
-    pub pq_transport: Option<PqTransportConfig>,
+    pub pq_transport: PqTransportConfig,
     /// ADR-0019 traffic shaping configuration (batching, jitter, padding).
     pub traffic_shaping: TrafficShapingConfig,
     /// Direct TCP listen address. Ephemeral ports are allowed. In direct mode a
@@ -1067,7 +1067,7 @@ impl Default for NetworkConfig {
             enable_autonat: false,
             enable_dcutr: false,
             max_relayed_connections: 4,
-            pq_transport: None,
+            pq_transport: PqTransportConfig::default(),
             traffic_shaping: TrafficShapingConfig::default(),
         }
     }
@@ -1262,8 +1262,10 @@ impl Network {
         let relay_servers = config.relay_servers.clone();
         let pq_pinned_peers = config
             .pq_transport
-            .as_ref()
-            .map(|pq| pq.application_keys.keys().copied().collect::<BTreeSet<_>>());
+            .application_keys
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>();
         // libp2p 0.56 uses an older `libp2p-identity` than the identity crate.
         // The protobuf keypair encoding is a stable, version-independent
         // boundary; importing it preserves the exact vault PeerId.
@@ -1345,7 +1347,7 @@ impl Network {
                 privacy_status,
                 dial_policy,
                 relay_servers,
-                pq_pinned_peers,
+                pq_pinned_peers: Some(pq_pinned_peers),
                 pending_addresses: HashMap::new(),
                 next_request_id: AtomicU64::new(1),
                 next_setup_request_id: AtomicU64::new(1),
@@ -1587,7 +1589,7 @@ impl Network {
             RequestOwner::Pairwise { .. } => self
                 .pairwise_configs
                 .get(&owner)
-                .and_then(|config| config.pq_transport.as_ref())
+                .map(|config| &config.pq_transport)
                 .is_some_and(|pq| !pq.application_keys.contains_key(&expected)),
         };
         if pinned {
@@ -2104,10 +2106,11 @@ fn peer_from_address(address: &Multiaddr) -> Option<PeerId> {
     })
 }
 
-/// Derive a QUIC listener from the configured direct TCP listener. A listener
-/// explicitly configured as `/quic-v1` is left alone; a TCP listener becomes a
-/// UDP listener with the same port. This is address derivation only and does not
-/// make the configured peer an authority on any cryptographic identity.
+// Derive a QUIC listener from the configured direct TCP listener. A listener
+// explicitly configured as `/quic-v1` is left alone; a TCP listener becomes a
+// UDP listener with the same port. This is address derivation only and does not
+// make the configured peer an authority on any cryptographic identity.
+/*
 fn quic_listen_addr(address: &Multiaddr) -> Option<Multiaddr> {
     let mut derived = Multiaddr::empty();
     let mut have_ip = false;
@@ -2134,6 +2137,7 @@ fn quic_listen_addr(address: &Multiaddr) -> Option<Multiaddr> {
     }
     (have_ip && have_transport).then_some(derived)
 }
+*/
 
 fn validate_direct_peer_address(address: &Multiaddr) -> Result<(), NetworkError> {
     let protocols: Vec<_> = address.iter().collect();
@@ -2358,22 +2362,20 @@ fn validate_config(config: &NetworkConfig) -> Result<(), NetworkError> {
             "PQ connection admission requires max_connections_per_peer == 1".to_owned(),
         ));
     }
-    if let Some(pq) = &config.pq_transport {
-        if pq.application_keys.is_empty() {
-            return Err(NetworkError::InvalidConfig(
-                "pinned PQ transport requires at least one local ML-DSA-65 application key"
-                    .to_owned(),
-            ));
-        }
-        if config.relay_mode != RelayMode::Off
-            || !config.relay_servers.is_empty()
-            || config.dial_policy == DialPolicy::RelayOnly
-        {
-            return Err(NetworkError::InvalidConfig(
-                "pinned PQ transport does not support relay paths; disable relay mode and relay-only routing"
-                    .to_owned(),
-            ));
-        }
+    if config.pq_transport.application_keys.is_empty() {
+        return Err(NetworkError::InvalidConfig(
+        "PQ transport is mandatory: at least one local ML-DSA-65 application key pin is required"
+            .to_owned(),
+    ));
+    }
+    if config.relay_mode != RelayMode::Off
+        || !config.relay_servers.is_empty()
+        || config.dial_policy == DialPolicy::RelayOnly
+    {
+        return Err(NetworkError::InvalidConfig(
+        "pinned PQ transport does not support relay paths; disable relay mode and relay-only routing"
+            .to_owned(),
+    ));
     }
     if config.max_pending_incoming_connections == 0 || config.max_pending_outgoing_connections == 0
     {
@@ -2539,13 +2541,6 @@ fn run_worker(
             && config.dial_policy != DialPolicy::RelayOnly
         {
             if let Err(error) = swarm.listen_on(config.listen_addr.clone()) {
-                let _ = startup.send(Startup::Error(error.to_string()));
-                return;
-            }
-            if config.pq_transport.is_none()
-                && let Some(quic_addr) = quic_listen_addr(&config.listen_addr)
-                && let Err(error) = swarm.listen_on(quic_addr)
-            {
                 let _ = startup.send(Startup::Error(error.to_string()));
                 return;
             }
@@ -3924,91 +3919,52 @@ fn build_swarm(
     // direct route below. Managed Tor and external SOCKS5 never instantiate a
     // direct transport object, so no construction-time or retry path can reuse
     // one after a privacy-mode selection.
-    let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> =
-        if config.transport_mode.is_managed_tor() {
-            // Managed Tor registers exactly one Arti onion transport. It has
-            // no direct, proxy, relay, or discovery fallback.
-            let parts = tor_parts
-                .ok_or_else(|| "managed Tor transport handles were not initialized".to_owned())?;
-            tor::transport::build_tor_transport(
-                parts.client,
-                parts.inbound,
-                parts.service_addresses,
-                keypair,
-                identity,
-                config,
-            )?
-        } else if config.transport_mode.uses_external_socks5() {
-            // Fail closed on a missing proxy in `validate_config`; never build
-            // a direct TCP fallback transport in external SOCKS5 route mode.
-            let proxy = config
-                .socks5_proxy
-                .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
-            if let Some(pq_config) = config.pq_transport.clone() {
-                let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-                PerIpPendingTransport::new(
-                    socks5::Socks5OnlyTransport::new(proxy)
-                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                        .authenticate(security)
-                        .multiplex(libp2p::yamux::Config::default())
-                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                    config.max_connections_per_ip,
-                )
-                .boxed()
-            } else {
-                let noise_proxy =
-                    libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-                PerIpPendingTransport::new(
-                    socks5::Socks5OnlyTransport::new(proxy)
-                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                        .authenticate(noise_proxy)
-                        .multiplex(libp2p::yamux::Config::default())
-                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                    config.max_connections_per_ip,
-                )
-                .boxed()
-            }
-        } else {
-            // The standard builder applies libp2p's connection limits only after
-            // the transport emits an inbound connection. Wrap direct transports so
-            // one source IP cannot occupy the whole pre-authentication budget with
-            // stalled sockets before authentication. Default QUIC uses the pinned
-            // libp2p-tls stack with X25519MLKEM768, but its PeerId authentication
-            // remains classical; pinned PQ mode omits QUIC.
-            if let Some(pq_config) = config.pq_transport.clone() {
-                let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-                PerIpPendingTransport::new(
-                    libp2p::tcp::tokio::Transport::new(Default::default())
-                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                        .authenticate(security)
-                        .multiplex(libp2p::yamux::Config::default())
-                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
-                    config.max_connections_per_ip,
-                )
-                .boxed()
-            } else {
-                let noise_direct =
-                    libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-                let tcp_transport = libp2p::tcp::tokio::Transport::new(Default::default())
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(noise_direct)
-                    .multiplex(libp2p::yamux::Config::default())
-                    .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
-                let quic_transport =
-                    libp2p::quic::tokio::Transport::new(libp2p::quic::Config::new(keypair))
-                        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)));
-                PerIpPendingTransport::new(
-                    libp2p::core::transport::OrTransport::new(tcp_transport, quic_transport).map(
-                        |connection, _| match connection {
-                            libp2p::futures::future::Either::Left(connection)
-                            | libp2p::futures::future::Either::Right(connection) => connection,
-                        },
-                    ),
-                    config.max_connections_per_ip,
-                )
-                .boxed()
-            }
-        };
+    let transport: libp2p::core::transport::Boxed<(PeerId, StreamMuxerBox)> = if config
+        .transport_mode
+        .is_managed_tor()
+    {
+        // Managed Tor registers exactly one Arti onion transport. It has
+        // no direct, proxy, relay, or discovery fallback.
+        let parts = tor_parts
+            .ok_or_else(|| "managed Tor transport handles were not initialized".to_owned())?;
+        tor::transport::build_tor_transport(
+            parts.client,
+            parts.inbound,
+            parts.service_addresses,
+            keypair,
+            identity,
+            config,
+        )?
+    } else if config.transport_mode.uses_external_socks5() {
+        // Fail closed on a missing proxy in `validate_config`; never build
+        // a direct TCP fallback transport in external SOCKS5 route mode.
+        let proxy = config
+            .socks5_proxy
+            .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
+
+        let security = PqNoiseConfig::new(keypair, identity.clone(), config.pq_transport.clone())?;
+        PerIpPendingTransport::new(
+            socks5::Socks5OnlyTransport::new(proxy)
+                .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                .authenticate(security)
+                .multiplex(libp2p::yamux::Config::default())
+                .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+            config.max_connections_per_ip,
+        )
+        .boxed()
+    } else {
+        // Direct mode — PQ is mandatory.
+        let security = PqNoiseConfig::new(keypair, identity.clone(), config.pq_transport.clone())?;
+        PerIpPendingTransport::new(
+            libp2p::tcp::tokio::Transport::new(Default::default())
+                .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                .authenticate(security)
+                .multiplex(libp2p::yamux::Config::default())
+                .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection))),
+            config.max_connections_per_ip,
+        )
+        .boxed()
+    };
 
     let make_behaviour = |key: &libp2p::identity::Keypair,
                           relay_client: Option<relay::client::Behaviour>| {
@@ -4098,7 +4054,9 @@ fn build_swarm(
         }
     };
 
-    let swarm = if config.pq_transport.is_some() || config.transport_mode.is_managed_tor() {
+    let swarm = if !config.pq_transport.application_keys.is_empty()
+        || config.transport_mode.is_managed_tor()
+    {
         // Pinned PQ and managed-Tor modes deliberately omit the relay transport. Validation
         // rejects relay configuration in this mode, so no classical-only path
         // is constructed.

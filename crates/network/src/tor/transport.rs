@@ -472,23 +472,13 @@ pub(crate) fn build_tor_transport(
     let mut onion = OnionTransport::new(client, inbound, service_addresses);
     onion.shaping_config = config.traffic_shaping; // Bind config here
 
-    let base = if let Some(pq_config) = config.pq_transport.clone() {
-        let security = PqNoiseConfig::new(keypair, identity.clone(), pq_config)?;
-        onion
-            .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-            .authenticate(security)
-            .multiplex(libp2p::yamux::Config::default())
-            .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
-            .boxed()
-    } else {
-        let security = libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
-        onion
-            .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-            .authenticate(security)
-            .multiplex(libp2p::yamux::Config::default())
-            .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
-            .boxed()
-    };
+    let security = PqNoiseConfig::new(keypair, identity.clone(), config.pq_transport.clone())?;
+    let base = onion
+        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+        .authenticate(security)
+        .multiplex(libp2p::yamux::Config::default())
+        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
+        .boxed();
     Ok(PerIpPendingTransport::new(base, config.max_connections_per_ip).boxed())
 }
 
