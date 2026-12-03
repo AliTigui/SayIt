@@ -9,4 +9,4 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
-zeroize.workspace = true
+

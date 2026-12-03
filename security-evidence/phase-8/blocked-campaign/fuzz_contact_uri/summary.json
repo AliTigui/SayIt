@@ -1,0 +1,62 @@
+{
+  "target": "fuzz_contact_uri",
+  "command": [
+    "/opt/pyvenv/bin/python3",
+    "/mnt/data/phase8/p2p-main/scripts/run_locked_command.py",
+    "--fuzz",
+    "--",
+    "cargo",
+    "+nightly-2026-12-01",
+    "fuzz",
+    "run",
+    "--sanitizer",
+    "address",
+    "fuzz_contact_uri",
+    "/mnt/data/phase8/p2p-main/security-evidence/phase-8/blocked-campaign/fuzz_contact_uri/corpus",
+    "--",
+    "-max_total_time=30",
+    "-max_len=131072",
+    "-timeout=10",
+    "-rss_limit_mb=2048",
+    "-seed=12345",
+    "-print_final_stats=1",
+    "-artifact_prefix=/mnt/data/phase8/p2p-main/security-evidence/phase-8/blocked-campaign/fuzz_contact_uri/artifacts/"
+  ],
+  "requested_fuzz_seconds": 30,
+  "command_wall_seconds": 0.0,
+  "returncode": 127,
+  "external_timeout": false,
+  "seed": 12345,
+  "max_len": 131072,
+  "lockfile_sha256_before": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "lockfile_sha256_after": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "initial_corpus": {
+    "files": 0,
+    "bytes": 0,
+    "entries": []
+  },
+  "final_corpus": {
+    "files": 0,
+    "bytes": 0,
+    "entries": []
+  },
+  "artifacts": {
+    "files": 0,
+    "bytes": 0,
+    "entries": []
+  },
+  "reported_stats": {
+    "executed_units": null,
+    "coverage_counter_reported": null,
+    "features_reported": null,
+    "fuzzer_reported_seconds": null,
+    "done_line": false
+  },
+  "status": "FAILED_OR_BLOCKED"
+}

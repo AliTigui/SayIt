@@ -142,6 +142,7 @@ impl MessengerController {
         // Library-owned, bounded refresh scheduling. Runs after event drains so
         // connectivity and ack state are current, and never from inside an
         // inbound handler. Peer frames cannot supply timing or start a commit.
+        self.maybe_retry_pending_update();
         self.maybe_refresh_due_key();
     }
 
@@ -226,6 +227,20 @@ impl MessengerController {
                 }) if now >= deadline => attempt,
                 _ => continue,
             };
+            // Cached addresses belong to the global worker. A migrated
+            // contact must reconnect through its dedicated route instead.
+            match self.requires_pairwise_route(&peer) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.redial.insert(peer, RedialSlot::Suppressed);
+                    continue;
+                }
+                Err(error) => {
+                    self.last_error = Some(error.to_string());
+                    self.redial.insert(peer, RedialSlot::Suppressed);
+                    continue;
+                }
+            }
             if self.is_connected(&peer) {
                 self.redial.insert(peer, RedialSlot::Idle);
                 continue;

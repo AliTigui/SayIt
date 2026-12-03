@@ -158,6 +158,7 @@ fn vault_controller(
     directory: &Path,
     password: &str,
     create: bool,
+    peers: &[&Identity],
 ) -> MessengerController {
     let vault = Vault::open(directory).expect("open vault");
     let storage = if create {
@@ -167,6 +168,9 @@ fn vault_controller(
     } else {
         vault.unlock(password).expect("unlock vault")
     };
+    if create {
+        seed_verified_contacts(&storage, identity, peers);
+    }
     MessengerController::start_with_control_log(identity, local_config(), storage)
         .unwrap_or_else(|error| panic!("{label}: {error:?}"))
 }
@@ -300,14 +304,19 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
         alice_dir.path(),
         password,
         true,
+        &[&bob_identity, &charlie_identity],
     );
-    let mut bob = vault_controller("bob initial", &bob_identity, bob_dir.path(), password, true);
+    let mut bob = vault_controller(
+        "bob initial", &bob_identity, bob_dir.path(), password, true,
+        &[&alice_identity, &charlie_identity],
+    );
     let mut charlie = vault_controller(
         "charlie initial",
         &charlie_identity,
         charlie_dir.path(),
         password,
         true,
+        &[&alice_identity, &bob_identity],
     );
     connect_vault_peer(&mut alice, &mut bob, &bob_identity);
     connect_vault_peer(&mut alice, &mut charlie, &charlie_identity);
@@ -382,6 +391,7 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
         alice_dir.path(),
         password,
         false,
+        &[],
     );
     let mut bob = vault_controller(
         "bob restart",
@@ -389,6 +399,7 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
         bob_dir.path(),
         password,
         false,
+        &[],
     );
     let mut charlie = vault_controller(
         "charlie restart",
@@ -396,6 +407,7 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
         charlie_dir.path(),
         password,
         false,
+        &[],
     );
     connect_vault_peer(&mut alice, &mut bob, &bob_identity);
     connect_vault_peer(&mut alice, &mut charlie, &charlie_identity);
@@ -467,6 +479,7 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
         alice_dir.path(),
         password,
         false,
+        &[],
     );
     let mut bob = vault_controller(
         "bob final restart",
@@ -474,6 +487,7 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
         bob_dir.path(),
         password,
         false,
+        &[],
     );
     connect_vault_peer(&mut alice, &mut bob, &bob_identity);
     for controller in [&alice, &bob] {

@@ -17,20 +17,14 @@ fn configured_scanner_releases_only_after_validation_and_approval() {
         .with_scanner(FixedScanner(ScanResult::CleanNoThreatDetected))
         .with_release_policy(ReleasePolicy::new(u64::MAX, vec!["txt".to_owned()]));
 
-    let mut alice = MessengerController::start_with_security_config(
-        &alice_identity,
-        local_config(),
-        file_config.clone(),
-        SecurityConfig::default(),
-    )
-    .expect("alice controller");
-    let mut bob = MessengerController::start_with_security_config(
-        &bob_identity,
-        local_config(),
-        file_config,
-        security,
-    )
-    .expect("bob controller");
+    let mut alice = start_file_controller(
+        &alice_identity, &bob_identity, &directory.path().join("alice-controller-vault"),
+        file_config.clone(), SecurityConfig::default(), p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
+    );
+    let mut bob = start_file_controller(
+        &bob_identity, &alice_identity, &directory.path().join("bob-controller-vault"),
+        file_config, security, p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
+    );
     connect_controllers(&mut alice, &mut bob, &bob_identity);
 
     let alice_peer = alice_identity.peer_id();
@@ -156,20 +150,14 @@ fn released_file_is_stored_encrypted_and_quarantine_deleted_only_on_request() {
         .with_scanner(FixedScanner(ScanResult::CleanNoThreatDetected))
         .with_release_policy(ReleasePolicy::new(u64::MAX, vec!["txt".to_owned()]));
 
-    let mut alice = MessengerController::start_with_security_config(
-        &alice_identity,
-        local_config(),
-        file_config.clone(),
-        SecurityConfig::default(),
-    )
-    .expect("alice controller");
-    let mut bob = MessengerController::start_with_security_config(
-        &bob_identity,
-        local_config(),
-        file_config,
-        security,
-    )
-    .expect("bob controller");
+    let mut alice = start_file_controller(
+        &alice_identity, &bob_identity, &directory.path().join("alice-controller-vault"),
+        file_config.clone(), SecurityConfig::default(), p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
+    );
+    let mut bob = start_file_controller(
+        &bob_identity, &alice_identity, &directory.path().join("bob-controller-vault"),
+        file_config, security, p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
+    );
     connect_controllers(&mut alice, &mut bob, &bob_identity);
 
     let alice_peer = alice_identity.peer_id();
@@ -271,13 +259,19 @@ struct Trio {
 }
 
 fn three_connected_controllers() -> Trio {
-    let (alice_identity, bob_identity, mut alice, mut bob, _bob_target) = connected_controllers();
+    let alice_identity = Identity::generate().expect("alice identity");
+    let bob_identity = Identity::generate().expect("bob identity");
     let charlie_identity = Identity::generate().expect("charlie identity");
-    let mut charlie = start_pq_controller(
-        &charlie_identity,
-        local_config(),
-        &[alice_identity.clone(), bob_identity.clone()],
+    let mut alice = start_pq_controller(
+        &alice_identity, local_config(), &[&bob_identity, &charlie_identity],
     );
+    let mut bob = start_pq_controller(
+        &bob_identity, local_config(), &[&alice_identity, &charlie_identity],
+    );
+    let mut charlie = start_pq_controller(
+        &charlie_identity, local_config(), &[&alice_identity, &bob_identity],
+    );
+    connect_controllers(&mut alice, &mut bob, &bob_identity);
 
     wait_for(
         "charlie listening",

@@ -628,7 +628,9 @@ impl IdentityBundle {
                     || IdentityError::InvalidEnvelope("identity bundle is truncated".to_owned()),
                 )?)?;
             let seeds: Vec<_> = pq_seed_slice
-                .chunks_exact(crate::PQ_SEED_BYTES)
+                .as_chunks::<{ crate::PQ_SEED_BYTES }>()
+                .0
+                .iter()
                 .map(|chunk| {
                     let mut seed = Zeroizing::new([0u8; crate::PQ_SEED_BYTES]);
                     seed.copy_from_slice(chunk);

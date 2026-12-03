@@ -1,0 +1,37 @@
+Phase 11 actual commands and exit status
+cargo lookup exit=1
+rustc lookup exit=1
+rustup lookup exit=1
+Diagnostic guard passed: 170 Rust source file(s) checked.
+diagnostic exit=0
+fuzz_channel
+fuzz_contact_uri
+fuzz_envelope
+fuzz_file
+fuzz_identity_certificates
+fuzz_identity_export
+fuzz_pairwise_identity
+fuzz_pairwise_lifecycle
+fuzz_pairwise_routes
+fuzz_pq_proof
+fuzz_setup
+fuzz_trust_contact
+fuzz_v3_envelope
+fuzz_v4_envelope
+fuzz_vault_db
+fuzz inventory exit=0
+advisory exit=1
+graph exit=1
+trace exit=0
+BLOCKED shaping-regression
+BLOCKED pq-record-regression
+BLOCKED chat-pairwise
+BLOCKED identity-pairwise
+BLOCKED network-pairwise
+BLOCKED storage-pairwise
+BLOCKED chat-refresh
+BLOCKED mls
+NOT_EXECUTED live-tor
+filtered integration exit=1
+workflow YAML parsing passed
+YAML exit=0

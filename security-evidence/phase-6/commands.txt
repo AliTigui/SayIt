@@ -1,0 +1,77 @@
+Python 3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]
+SQLite 3.46.1
+
+$ python3 -m unittest discover -s scripts -p test_*.py -v
+test_coexisting_vulnerable_version (test_crypto_advisories.CryptoGateTests.test_coexisting_vulnerable_version) ... ok
+test_empty_lock_fails_closed (test_crypto_advisories.CryptoGateTests.test_empty_lock_fails_closed) ... Cannot validate dependency policy: fuzz/Cargo.lock: empty or invalid package inventory
+ok
+test_exception_rejected (test_crypto_advisories.CryptoGateTests.test_exception_rejected) ... ok
+test_fuzz_only_vulnerability (test_crypto_advisories.CryptoGateTests.test_fuzz_only_vulnerability) ... ok
+test_missing_lock_fails_closed (test_crypto_advisories.CryptoGateTests.test_missing_lock_fails_closed) ... Cannot validate dependency policy: [Errno 2] No such file or directory: '/tmp/tmpirephdik/fuzz/Cargo.lock'
+ok
+test_numeric_not_lexical (test_crypto_advisories.CryptoGateTests.test_numeric_not_lexical) ... ok
+test_patched (test_crypto_advisories.CryptoGateTests.test_patched) ... ok
+test_prerelease_and_malformed (test_crypto_advisories.CryptoGateTests.test_prerelease_and_malformed) ... ok
+test_removal_allowed (test_crypto_advisories.CryptoGateTests.test_removal_allowed) ... ok
+test_checksum_mismatch (test_locked_graphs.LockPolicyTests.test_checksum_mismatch) ... ok
+test_duplicate_and_empty_locks_rejected (test_locked_graphs.LockPolicyTests.test_duplicate_and_empty_locks_rejected) ... ok
+test_guard_success_failure_and_mutation (test_locked_graphs.LockPolicyTests.test_guard_success_failure_and_mutation) ... ok
+test_identical (test_locked_graphs.LockPolicyTests.test_identical) ... ok
+test_multiple_versions_detected (test_locked_graphs.LockPolicyTests.test_multiple_versions_detected) ... ok
+test_source_mismatch (test_locked_graphs.LockPolicyTests.test_source_mismatch) ... ok
+test_version_mismatch (test_locked_graphs.LockPolicyTests.test_version_mismatch) ... ok
+test_workspace_only_dependency_allowed (test_locked_graphs.LockPolicyTests.test_workspace_only_dependency_allowed) ... ok
+test_disk_wal_and_main_file_sentinel (test_private_metadata_schema.PrivateMetadataSchemaTests.test_disk_wal_and_main_file_sentinel) ... ok
+test_legacy_sql_fails (test_private_metadata_schema.PrivateMetadataSchemaTests.test_legacy_sql_fails) ... ok
+test_reject_integer_and_wrong_length (test_private_metadata_schema.PrivateMetadataSchemaTests.test_reject_integer_and_wrong_length) ... ok
+test_rollback_after_drop_and_version_update (test_private_metadata_schema.PrivateMetadataSchemaTests.test_rollback_after_drop_and_version_update) ... ok
+test_schema_and_payload_preservation (test_private_metadata_schema.PrivateMetadataSchemaTests.test_schema_and_payload_preservation) ... ok
+test_transaction_rollback_preserves_v13 (test_private_metadata_schema.PrivateMetadataSchemaTests.test_transaction_rollback_preserves_v13) ... ok
+test_auc_ties_and_separation (test_traffic_shaping_model.TrafficModelTests.test_auc_ties_and_separation) ... ok
+test_batching_preserves_bytes_and_accounts_for_unfinished (test_traffic_shaping_model.TrafficModelTests.test_batching_preserves_bytes_and_accounts_for_unfinished) ... ok
+test_fixed_cover_is_independent_of_messages_in_ideal_model (test_traffic_shaping_model.TrafficModelTests.test_fixed_cover_is_independent_of_messages_in_ideal_model) ... ok
+test_random_cover_schedule_is_independent_of_messages_in_ideal_model (test_traffic_shaping_model.TrafficModelTests.test_random_cover_schedule_is_independent_of_messages_in_ideal_model) ... ok
+test_seed_reproducibility (test_traffic_shaping_model.TrafficModelTests.test_seed_reproducibility) ... ok
+
+----------------------------------------------------------------------
+Ran 28 tests in 0.043s
+
+OK
+
+exit 0
+
+$ python3 scripts/check_diagnostics.py
+Diagnostic guard passed: 166 Rust source file(s) checked.
+
+exit 0
+
+$ python3 scripts/list_fuzz_targets.py
+fuzz_channel
+fuzz_contact_uri
+fuzz_envelope
+fuzz_file
+fuzz_identity_export
+fuzz_pq_proof
+fuzz_setup
+fuzz_trust_contact
+fuzz_v3_envelope
+fuzz_v4_envelope
+fuzz_vault_db
+
+exit 0
+
+$ python3 scripts/check_crypto_advisories.py --output security-evidence/phase-6/advisories.json
+
+exit 1
+
+$ python3 scripts/check_locked_graphs.py --output security-evidence/phase-6/locked-graphs.json
+
+exit 1
+
+$ cargo test --locked -p p2p-storage
+BLOCKED: executable not found
+
+Workflow YAML parse: PASS
+Cargo manifests parse: PASS
+Cargo.lock byte-for-byte preserved: PASS
+fuzz/Cargo.lock byte-for-byte preserved: PASS

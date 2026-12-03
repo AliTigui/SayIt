@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -112,7 +113,7 @@ def namespace_script(
         stop_flap = "kill -9 $flap 2>/dev/null || true\nsleep 0.1"
 
     return f"""
-set -u
+set -eu
 CHROOT={quote(chroot)}
 export PROBE_CASE={quote(case)}
 export PROBE_HOLD_MS={quote(hold_ms)}
@@ -141,10 +142,9 @@ tcp=$!
 sleep 0.4
 status=0
 strace -ff -qq -e trace=network,openat -o {quote(trace)} chroot "$CHROOT" /bin/probe > {quote(stdout)} 2>&1 || status=$?
-kill -9 $tcp 2>/dev/null || true
-# `wait` can block indefinitely for a traced namespace child after strace
-# detaches. The namespace teardown reaps it; only give tcpdump a moment to
-# flush the capture buffer before leaving.
+kill -INT "$tcp"
+wait "$tcp" || true
+# Capture completion is required; the outer timeout bounds wait.
 sleep 0.1
 {stop_flap}
 exit $status
@@ -192,6 +192,17 @@ def read_files(pattern: Path) -> str:
         except OSError as error:
             parts.append(f"unreadable trace file {path}: {error}")
     return "\n".join(parts)
+
+
+def observation_complete(capture: str, trace: str) -> bool:
+    """Require per-case capture startup, shutdown and readable syscall evidence."""
+    return (
+        "listening on " in capture
+        and bool(re.search(r"(?m)^\s*\d+ packets? captured\s*$", capture))
+        and bool(re.search(r"(?m)^\s*0 packets? dropped by kernel\s*$", capture))
+        and bool(re.search(r"(?m)\b(?:socket|connect|bind|openat)\(", trace))
+        and "unreadable trace file" not in trace
+    )
 
 
 def run_case(
@@ -250,9 +261,10 @@ def run_case(
     ready = "PROBE startup=ready" in probe_stdout
     dial_ok = expected_dial in probe_stdout
 
+    complete = observation_complete(capture, trace)
     if packets or syscalls:
         verdict = "FAIL"
-    elif not started or status != 0 or not ready or not dial_ok:
+    elif not started or status != 0 or not ready or not dial_ok or not complete:
         verdict = "INCONCLUSIVE"
     else:
         verdict = "PASS"
@@ -263,6 +275,7 @@ def run_case(
         "verdict": verdict,
         "probe_exit_status": status,
         "probe_ready": ready,
+        "observation_complete": complete,
         "expected_dial_marker": expected_dial,
         "dial_marker_present": dial_ok,
         "external_evidence": {
@@ -288,7 +301,7 @@ def detector_self_test(out_dir: Path, timeout: int) -> dict[str, Any]:
     cap = case_dir / "capture.txt"
     trace = case_dir / "strace"
     script = f"""
-set -u
+set -eu
 ip link set lo up
 ip link add veth0 type veth peer name veth1
 ip addr add 10.99.0.1/24 dev veth0
@@ -300,7 +313,8 @@ tcpdump -Z root -i any -nn -tttt -l > {quote(cap)} 2>&1 &
 tcp=$!
 sleep 0.4
 strace -ff -qq -e trace=network,openat -o {quote(trace)} python3 -c 'import socket; s=socket.socket(); s.settimeout(0.2); s.bind(("10.99.0.1", 0)); s.connect(("10.99.0.2", 4001)); s.close()' > {quote(case_dir / "control.stdout")} 2>&1 || true
-kill -9 $tcp 2>/dev/null || true
+kill -INT "$tcp"
+wait "$tcp" || true
 sleep 0.1
 """
     status = 0
@@ -320,7 +334,7 @@ sleep 0.1
     packets = endpoint_hits(capture)
     syscalls = syscall_hits(trace_text)
     detected = bool(packets or syscalls)
-    verdict = "PASS" if detected and status == 0 else "INCONCLUSIVE"
+    verdict = "PASS" if packets and syscalls and status == 0 and observation_complete(capture, trace_text) else "INCONCLUSIVE"
     report = {
         "verdict": verdict,
         "probe_exit_status": status,
@@ -352,7 +366,7 @@ def main() -> int:
     parser.add_argument(
         "--skip-self-test",
         action="store_true",
-        help="skip the positive control that verifies leak detection",
+        help="debug only: skip positive control; final status cannot pass",
     )
     args = parser.parse_args()
 
@@ -406,7 +420,7 @@ def main() -> int:
         return 1
     if summary["counts"]["INCONCLUSIVE"]:
         return 2
-    if self_test_report is not None and self_test_report["verdict"] != "PASS":
+    if self_test_report is None or self_test_report["verdict"] != "PASS":
         return 2
     return 0
 

@@ -807,7 +807,6 @@ impl MessengerController {
                     .and_then(|state| state.pending_operation.as_mut())
                     .ok_or(ChatError::InvalidSetup("no group operation is pending"))?
                     .welcome_acked = true;
-                self.persist_conversation(conversation_id)?;
                 self.finish_operation_if_ready(conversation_id)?;
                 Ok(())
             }
@@ -853,7 +852,6 @@ impl MessengerController {
                     .get_mut(&peer)
                     .ok_or(ChatError::UnexpectedSender)?;
                 *awaited = true;
-                self.persist_conversation(conversation_id)?;
                 self.finish_operation_if_ready(conversation_id)?;
                 Ok(())
             }

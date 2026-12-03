@@ -1,0 +1,49 @@
+Phase 3 validation evidence (local)
+Thu Dec  3 13:31:43 UTC 2026
+Rust tool availability:
+cargo: unavailable
+rustc: unavailable
+rustfmt: unavailable
+rustup: unavailable
+Python tests:
+.Cannot validate dependency policy: fuzz/Cargo.lock: empty or invalid package inventory
+...Cannot validate dependency policy: [Errno 2] No such file or directory: '/tmp/tmpmp0j3p21/fuzz/Cargo.lock'
+..................
+----------------------------------------------------------------------
+Ran 22 tests in 0.012s
+
+OK
+Diagnostic guard:
+Diagnostic guard passed: 164 Rust source file(s) checked.
+Fuzz inventory:
+fuzz_channel
+fuzz_contact_uri
+fuzz_envelope
+fuzz_file
+fuzz_identity_export
+fuzz_pq_proof
+fuzz_setup
+fuzz_trust_contact
+fuzz_v3_envelope
+fuzz_v4_envelope
+fuzz_vault_db
+Rust candidate tests (not executed):
+crates/network/src/traffic_shaping.rs:    fn record_format_and_bounds() {
+crates/network/src/traffic_shaping.rs:    async fn timer_emits_idle_and_batches_before_flush() {
+crates/network/src/traffic_shaping.rs:    async fn cover_is_discarded_and_data_order_preserved() {
+crates/network/src/traffic_shaping.rs:    async fn dropping_connection_stops_cover() {
+crates/network/src/traffic_shaping.rs:    async fn saturated_queue_does_not_burst() {
+crates/network/src/traffic_shaping.rs:    async fn graceful_close_drains_pending_data() {
+crates/network/src/traffic_shaping.rs:    async fn jitter_precedes_submission() {
+crates/network/src/traffic_shaping.rs:    async fn stalled_transport_fails_closed() {
+crates/network/src/traffic_shaping.rs:    fn missed_slots_do_not_catch_up() {
+crates/network/src/pq_transport.rs:    async fn shaped_records_traverse_real_pq_aead() {
+crates/network/src/pq_transport.rs:    fn fixed_pq_records_reject_v1_and_wrong_sizes() {
+crates/network/src/pq_transport.rs:    fn shaped_real_and_dummy_have_equal_ciphertext_lengths_and_tampering_fails() {
+Lockfile hashes before and after:
+d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee  Cargo.lock
+45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870  fuzz/Cargo.lock
+d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee  /mnt/data/phase2/p2p-main/Cargo.lock
+45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870  /mnt/data/phase2/p2p-main/fuzz/Cargo.lock
+CI YAML/Cargo TOML parsed: pass
+No Rust compiler, tests, formatter, actual Tor, or CI execution.

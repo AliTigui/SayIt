@@ -58,7 +58,7 @@ fn relayed_inbound_file_request_emits_only_a_failed_event() {
         None
     );
     assert_eq!(next_response_id, 8);
-    let event = received.try_recv().expect("failed event");
+    let event = received.try_recv().expect("failed event").event;
     assert!(
         matches!(
             &event,
@@ -373,6 +373,7 @@ fn pairwise_owner_commands_route_to_registered_worker() {
             id: got_id,
             peer: got_peer,
             bytes,
+            ..
         } => {
             assert_eq!(got_owner, owner);
             assert_eq!(got_id, id);
@@ -385,4 +386,36 @@ fn pairwise_owner_commands_route_to_registered_worker() {
         global_rx.try_recv().is_err(),
         "global worker must not receive pairwise command"
     );
+}
+
+#[test]
+fn revoked_generation_cannot_release_buffered_protocol_payloads_or_dials() {
+    let (mut network, _events, mut commands) = network_with_test_channels();
+    let remote = generated_peer_id();
+    let pin = [7u8; p2p_identity::PQ_PUBLIC_KEY_BYTES];
+    let registry = PqPinRegistry::default();
+    network.pq_pinned_peers = Some(registry.clone());
+    network.set_verified_application_pin(remote, Some(&pin)).expect("pin");
+    let old = registry.acquire(&remote).expect("old lease");
+    let target = format!("/ip4/127.0.0.1/tcp/9/p2p/{remote}");
+    network.dial(Network::parse_address(&target).expect("target")).expect("dial queued");
+    emit_authorized(&network.worker_event_senders.message_events, MessageEvent::RequestReceived {
+        response_id: MessageResponseId(1),
+        peer: remote,
+        bytes: vec![1],
+    }, &old);
+    network.set_verified_application_pin(remote, None).expect("revoke");
+    network.set_verified_application_pin(remote, Some(&pin)).expect("reverify");
+    assert!(network.poll_message_event().is_none(), "old payload must stay invalid");
+    match commands.try_recv().expect("old dial") {
+        Command::Dial { authorization: Some(lease), .. } => assert!(lease.check().is_err()),
+        _ => panic!("expected queued dial with its original authorization"),
+    }
+    let fresh = registry.acquire(&remote).expect("fresh lease");
+    emit_authorized(&network.worker_event_senders.message_events, MessageEvent::RequestReceived {
+        response_id: MessageResponseId(2),
+        peer: remote,
+        bytes: vec![2],
+    }, &fresh);
+    assert!(matches!(network.poll_message_event(), Some(MessageEvent::RequestReceived { response_id: MessageResponseId(2), .. })));
 }

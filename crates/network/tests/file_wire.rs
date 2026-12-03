@@ -1,6 +1,8 @@
 //! Milestone 7 wire acceptance test: the separate file protocol carries signed
 //! frames over the same Noise-authenticated direct connection.
 
+mod common;
+
 use std::str::FromStr;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -56,8 +58,8 @@ where
 fn connected_networks() -> (Identity, Identity, Network, Network) {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = Network::start(&alice_identity, local_config()).expect("alice network");
-    let mut bob = Network::start(&bob_identity, local_config()).expect("bob network");
+    let mut alice = Network::start(&alice_identity, common::with_pins(local_config(), &[&bob_identity])).expect("alice network");
+    let mut bob = Network::start(&bob_identity, common::with_pins(local_config(), &[&alice_identity])).expect("bob network");
     let listening = |state: &ConnectionState| matches!(state, ConnectionState::Listening { addresses } if !addresses.is_empty());
     assert!(wait_until(&mut alice, listening, Duration::from_secs(10)));
     assert!(wait_until(&mut bob, listening, Duration::from_secs(10)));

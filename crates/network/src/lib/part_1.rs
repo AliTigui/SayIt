@@ -3,18 +3,11 @@
 // A [`Network`] owns a libp2p Swarm on a dedicated Tokio runtime thread. It
 // listens on a local address and dials only addresses the user supplies. No
 // bootstrap nodes, DHT servers, relays, or developer-operated services are
-// configured by default. Direct TCP/SOCKS5/relay connections use Noise and
-// direct QUIC uses libp2p TLS; both authenticate the remote PeerId. The pinned
-// QUIC stack negotiates X25519MLKEM768 for hybrid key exchange, but PeerId
-// authentication remains classical. The caller's identity keypair is reused so
-// the network identity matches the vault.
-//
-// Every accepted connection must first complete a mandatory ML-DSA-65
-// admission exchange (`/p2p-messenger/pq-auth/1`). It proves possession of the
-// certified PQ application key bound to the classical PeerId and withholds all
-// application protocol events until verification succeeds. It is an admission
-// gate, not quantum-resistant PeerId authentication: Noise and libp2p TLS
-// remain classical.
+// configured by default. Direct TCP, external SOCKS5 and managed Tor use the
+// pinned PQ Noise upgrade with ML-DSA-65 authentication and ML-KEM-768 key
+// exchange. QUIC and relay paths are disabled; no classical fallback is
+// offered. The local identity keypair is reused so the PeerId matches the vault.
+// Application protocols remain gated on authenticated connection admission.
 //
 // Three explicit protocols then share the libp2p connection: message
 // delivery, MLS setup, and encrypted file transfer. All carry
@@ -73,13 +66,14 @@ use tokio::sync::watch;
 
 use pending_admission::PerIpPendingTransport;
 
-use pq_transport::PqNoiseConfig;
+use pq_transport::{PinLease, PqNoiseConfig, PqPinRegistry};
+use std::sync::Arc;
 
 pub use pairwise_transport::PairwiseTransportKeypair;
 
 pub use pq_transport::PqTransportConfig;
 
-pub use tor::transport::TrafficShapingConfig;
+pub use traffic_shaping::TrafficShapingConfig;
 
 pub use tor::{
     ManagedOnionServiceConfig, ManagedPtTransport, ManagedTorConfig, OnionIdentityLifecycle,

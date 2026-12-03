@@ -13,6 +13,7 @@ use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use super::metadata;
 use super::{
     Session, StorageError, fixed, index_input, now_seconds, random_bytes, reject_symlink,
     tagged_aad,
@@ -96,12 +97,20 @@ impl Session {
         };
         let encrypted_meta = encrypt_bytes(&file_key, &encode_meta(&meta), &meta_aad)?;
 
+        let encrypted_time = metadata::seal_time(
+            &self.subkeys.derive(Purpose::Db),
+            &self.profile_id,
+            metadata::ATTACHMENT_TIME,
+            &blind,
+            None,
+            now_seconds()?,
+        )?;
         let blob_path = self.attachment_blob_path(&blind);
         write_new_restricted(&blob_path, &ciphertext)?;
         if let Err(error) = self.conn.execute(
-            "INSERT INTO attachments (attachment_bi, wrapped_key, encrypted_metadata, inserted_at)
+            "INSERT INTO attachments (attachment_bi, wrapped_key, encrypted_metadata, encrypted_inserted_at)
              VALUES (?1, ?2, ?3, ?4)",
-            params![blind.to_vec(), wrapped_key, encrypted_meta, now_seconds()?,],
+            params![blind.to_vec(), wrapped_key, encrypted_meta, encrypted_time,],
         ) {
             let _ = fs::remove_file(&blob_path);
             return Err(error.into());
@@ -112,22 +121,30 @@ impl Session {
     /// List encrypted attachments with only non-secret metadata exposed.
     pub fn attachment_infos(&self) -> Result<Vec<AttachmentInfo>, StorageError> {
         let mut statement = self.conn.prepare(
-            "SELECT attachment_bi, wrapped_key, encrypted_metadata, inserted_at
-             FROM attachments ORDER BY inserted_at, rowid",
+            "SELECT attachment_bi, wrapped_key, encrypted_metadata, encrypted_inserted_at
+             FROM attachments ORDER BY rowid",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
-                row.get::<_, i64>(3)?,
+                row.get::<_, Vec<u8>>(3)?,
             ))
         })?;
 
         let mut infos = Vec::new();
         for row in rows {
-            let (blind_bytes, wrapped_key, encrypted_meta, inserted_at) = row?;
+            let (blind_bytes, wrapped_key, encrypted_meta, encrypted_time) = row?;
             let blind = fixed::<32>(&blind_bytes, "attachment id")?;
+            let inserted_at = metadata::open_time(
+                &self.subkeys.derive(Purpose::Db),
+                &self.profile_id,
+                metadata::ATTACHMENT_TIME,
+                &blind,
+                None,
+                &encrypted_time,
+            )?;
             let file_key = self.unwrap_attachment_key(&wrapped_key, &blind)?;
             let meta_aad = attachment_aad(ATTACHMENT_META_AAD, &self.profile_id, &blind);
             let meta_bytes = decrypt_bytes(&file_key, &encrypted_meta, &meta_aad)?;
@@ -140,6 +157,7 @@ impl Session {
                 inserted_at,
             });
         }
+        infos.sort_by_key(|info| info.inserted_at);
         Ok(infos)
     }
 

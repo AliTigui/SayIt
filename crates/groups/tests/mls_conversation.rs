@@ -381,3 +381,93 @@ fn commit_with_a_different_declared_operation_is_rejected() {
         .expect_err("declared operation must match the MLS commit");
     assert!(matches!(error, GroupError::UnexpectedCommit));
 }
+
+#[test]
+fn delayed_refresh_commit_catches_up_and_replay_cannot_advance_epoch() {
+    let Trio {
+        alice_identity,
+        bob_identity,
+        mut alice,
+        mut bob,
+        mut charlie,
+        ..
+    } = trio();
+    let old_epoch = charlie.epoch();
+    let commit = alice.self_update_commit().expect("admin refresh");
+    bob.process_commit(
+        &commit,
+        &alice_identity.peer_id(),
+        &mls_key(&alice_identity),
+        GroupOperation::Update,
+        None,
+    )
+    .expect("online recipient applies commit");
+    let new_message = bob
+        .compose(&bob_identity, MessageKind::Text, b"new epoch")
+        .expect("new epoch payload");
+    assert!(charlie.receive(new_message.clone()).is_err());
+    assert_eq!(charlie.epoch(), old_epoch);
+    charlie
+        .process_commit(
+            &commit,
+            &alice_identity.peer_id(),
+            &mls_key(&alice_identity),
+            GroupOperation::Update,
+            None,
+        )
+        .expect("delayed member catches up");
+    assert_eq!(charlie.epoch(), old_epoch + 1);
+    assert_eq!(
+        charlie
+            .receive(new_message)
+            .expect("new epoch decrypts")
+            .plaintext
+            .as_slice(),
+        b"new epoch"
+    );
+    assert!(
+        charlie
+            .process_commit(
+                &commit,
+                &alice_identity.peer_id(),
+                &mls_key(&alice_identity),
+                GroupOperation::Update,
+                None,
+            )
+            .is_err()
+    );
+    assert_eq!(charlie.epoch(), old_epoch + 1);
+}
+
+#[test]
+fn competing_commit_from_old_epoch_is_not_merged() {
+    let (alice_identity, bob_identity, mut alice, mut bob) = pair();
+    let alice_commit = alice.self_update_commit().expect("alice refresh");
+    let bob_commit = bob.self_update_commit().expect("bob competing refresh");
+    let epoch = alice.epoch();
+    assert_eq!(epoch, bob.epoch());
+    assert!(
+        alice
+            .process_commit(
+                &bob_commit,
+                &bob_identity.peer_id(),
+                &mls_key(&bob_identity),
+                GroupOperation::Update,
+                None
+            )
+            .is_err()
+    );
+    assert!(
+        bob.process_commit(
+            &alice_commit,
+            &alice_identity.peer_id(),
+            &mls_key(&alice_identity),
+            GroupOperation::Update,
+            None
+        )
+        .is_err()
+    );
+    assert_eq!(alice.epoch(), epoch);
+    assert_eq!(bob.epoch(), epoch);
+    // Rejecting a conflicting commit does not resolve the fork.
+}

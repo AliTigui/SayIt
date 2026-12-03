@@ -1,0 +1,204 @@
+{
+  "scope": "synthetic local integration suites; live Tor only when opted in",
+  "results": [
+    {
+      "name": "shaping-regression",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-network",
+        "--lib",
+        "traffic_shaping::tests",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "shaping-regression.txt"
+    },
+    {
+      "name": "pq-record-regression",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-network",
+        "--lib",
+        "pq_transport::tests",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "pq-record-regression.txt"
+    },
+    {
+      "name": "chat-pairwise",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-chat",
+        "pairwise",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "chat-pairwise.txt"
+    },
+    {
+      "name": "identity-pairwise",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-identity",
+        "pairwise",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "identity-pairwise.txt"
+    },
+    {
+      "name": "network-pairwise",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-network",
+        "pairwise",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "network-pairwise.txt"
+    },
+    {
+      "name": "storage-pairwise",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-storage",
+        "pairwise",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "storage-pairwise.txt"
+    },
+    {
+      "name": "chat-refresh",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-chat",
+        "refresh",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "chat-refresh.txt"
+    },
+    {
+      "name": "mls",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-groups",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "mls.txt"
+    },
+    {
+      "name": "live-tor",
+      "status": "NOT_EXECUTED",
+      "reason": "explicit opt-in required"
+    }
+  ],
+  "lockfiles_before": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "lockfiles_after": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "lockfiles_unchanged": true
+}

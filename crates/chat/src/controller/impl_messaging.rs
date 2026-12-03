@@ -239,7 +239,7 @@ impl MessengerController {
         swarm_peer: SwarmPeerId,
         bytes: &[u8],
     ) -> Result<(), ChatError> {
-        let peer = self.logical_peer_for_transport(swarm_peer)?;
+        let peer = self.application_peer_for_transport(swarm_peer)?;
         let owner = self.resolve_pairwise_owner(&peer)?;
         let receipt_bytes = self.receive_message(peer, bytes)?;
         if let Some(receipt_bytes) = receipt_bytes {
@@ -487,10 +487,10 @@ impl MessengerController {
         swarm_peer: SwarmPeerId,
         bytes: &[u8],
     ) -> Result<(), ChatError> {
+        let peer = self.application_peer_for_transport(swarm_peer)?;
         let Some(local_message_id) = self.outstanding_messages.remove(&request_id) else {
             return Ok(());
         };
-        let peer = self.logical_peer_for_transport(swarm_peer)?;
         // A response is only meaningful from a recipient we actually sent this
         // message to. Check before MLS decryption so an unexpected group member
         // cannot change local delivery state with a valid group receipt.

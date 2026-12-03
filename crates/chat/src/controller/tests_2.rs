@@ -710,11 +710,17 @@ fn pairwise_identity_lifecycle_survives_restart_without_changing_trust() {
             .create_pairwise_identity(identity.peer_id())
             .is_err()
     );
+    assert_eq!(controller.resolve_pairwise_send(&peer.peer_id()).expect("legacy route").0, RequestOwner::Global);
     let first = controller
         .create_pairwise_identity(peer.peer_id())
         .expect("create pairwise identity");
     assert!(controller.create_pairwise_identity(peer.peer_id()).is_err());
     assert_eq!(first.state(), PairwiseIdentityState::Active);
+    assert!(controller.delete_pairwise_identity(first.relationship_id()).is_err());
+    assert!(controller.resolve_pairwise_send(&peer.peer_id()).is_err());
+    controller.set_pairwise_routing_enabled(false);
+    assert!(controller.resolve_pairwise_send(&peer.peer_id()).is_err());
+    assert!(controller.application_peer_for_transport(swarm_peer(&peer.peer_id()).expect("peer")).is_err());
     assert_eq!(
         controller
             .contact_trust_state(peer.peer_id())
@@ -765,13 +771,12 @@ fn pairwise_identity_lifecycle_survives_restart_without_changing_trust() {
     assert_eq!(persisted.state(), PairwiseIdentityState::Revoked);
     assert_eq!(persisted.pairwise_peer(), revoked.pairwise_peer());
     assert_eq!(restored.pairwise_identities().expect("list").len(), 1);
-    restored
-        .delete_pairwise_identity(first.relationship_id())
-        .expect("delete pairwise identity");
-    assert!(
-        restored
-            .pairwise_identities()
-            .expect("list after delete")
-            .is_empty()
-    );
+    assert!(restored.resolve_pairwise_send(&peer.peer_id()).is_err());
+    restored.delete_pairwise_identity(first.relationship_id()).expect("delete revoked credential");
+    assert_eq!(restored.pairwise_identities().expect("credential removed").len(), 0);
+    assert!(restored.resolve_pairwise_send(&peer.peer_id()).is_err());
+    drop(restored);
+    let storage = vault.unlock("phase4-password").expect("unlock after credential removal");
+    let restored = MessengerController::start_with_control_log(&identity, NetworkConfig::direct(), storage).expect("restart after removal");
+    assert!(restored.resolve_pairwise_send(&peer.peer_id()).is_err());
 }

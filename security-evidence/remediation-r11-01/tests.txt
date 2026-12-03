@@ -1,0 +1,21 @@
+..............Cannot validate dependency policy: fuzz/Cargo.lock: empty or invalid package inventory
+...Cannot validate dependency policy: [Errno 2] No such file or directory: '/tmp/tmpftrbyghc/fuzz/Cargo.lock'
+..............................Signature Verified Successfully
+..Signature Verified Successfully
+..4077C8C7CC7F0000:error:030000EA:digital envelope routines:EVP_DigestVerify:provider signature failure:../crypto/evp/m_sigver.c:779:ED25519 digest_verify:
+Signature Verification Failure
+.Signature Verified Successfully
+.Signature Verified Successfully
+Signature Verified Successfully
+Signature Verified Successfully
+Signature Verified Successfully
+.Signature Verified Successfully
+.Signature Verified Successfully
+..Signature Verified Successfully
+.40C7A2B2F67F0000:error:030000EA:digital envelope routines:EVP_DigestVerify:provider signature failure:../crypto/evp/m_sigver.c:779:ED25519 digest_verify:
+Signature Verification Failure
+.....................
+----------------------------------------------------------------------
+Ran 79 tests in 3.353s
+
+OK

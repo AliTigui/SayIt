@@ -222,15 +222,34 @@ impl MessengerController {
         message: SetupMessage,
         request: GroupRequest,
     ) -> Result<(), ChatError> {
-        if message.transaction_id() != &request.transaction_id {
+        if message.transaction_id() != &request.transaction_id
+            || message.conversation_id() != &request.conversation_id
+            || message.channel_scope() != request.channel_scope
+        {
             return Err(ChatError::InvalidSetup(
-                "group request transaction ID mismatch",
+                "group request scope mismatch",
             ));
         }
+        if *peer != request.peer {
+            return Err(ChatError::UnexpectedSender);
+        }
+        // A retry must not bypass sticky pairwise enrollment or create a
+        // second outstanding request for the same operation and recipient.
+        let (owner, transport_peer) = self.resolve_pairwise_send(peer)?;
+        if self.group_requests.values().any(|existing| {
+            existing.conversation_id == request.conversation_id
+                && existing.channel_scope == request.channel_scope
+                && existing.transaction_id == request.transaction_id
+                && existing.peer == request.peer
+                && existing.operation == request.operation
+                && existing.kind == request.kind
+        }) {
+            return Ok(());
+        }
         let frame = SetupEnvelope::new(&self.identity, message)?;
-        let request_id = self
-            .network
-            .send_setup(swarm_peer(peer)?, frame.to_bytes()?)?;
+        let request_id = self.network.send_setup_with_owner(
+            owner, transport_peer, frame.to_bytes()?,
+        )?;
         self.group_requests.insert(request_id, request);
         Ok(())
     }
@@ -242,7 +261,7 @@ impl MessengerController {
         let Some(operation) = state.pending_operation.as_ref() else {
             return Ok(());
         };
-        let (transaction_id, op, target, commit, awaited, welcome_target, welcome) = (
+        let (transaction_id, op, target, commit, awaited, welcome_target, welcome, welcome_acked) = (
             operation.transaction_id,
             operation.operation,
             operation.target,
@@ -250,9 +269,10 @@ impl MessengerController {
             operation.awaited.clone(),
             operation.welcome_target,
             operation.welcome.clone(),
+            operation.welcome_acked,
         );
 
-        if let Some(joiner) = welcome_target {
+        if let Some(joiner) = welcome_target.filter(|_| !welcome_acked) {
             if let Some(welcome) = welcome {
                 if self.is_connected(&joiner) {
                     let request = GroupRequest {
@@ -283,8 +303,8 @@ impl MessengerController {
             }
         }
 
-        for peer in awaited.keys().copied() {
-            if peer == self.identity.peer_id() {
+        for (peer, acked) in awaited {
+            if acked || peer == self.identity.peer_id() {
                 continue;
             }
             if !self.is_connected(&peer) {
@@ -406,17 +426,24 @@ impl MessengerController {
             .is_some_and(|operation| {
                 operation.welcome_acked && operation.awaited.values().all(|acked| *acked)
             });
-        if ready && let Some(state) = self.conversations.get_mut(&conversation_id) {
-            if state
-                .pending_operation
-                .as_ref()
-                .is_some_and(|operation| operation.operation == GroupOperation::Update)
-            {
-                // Only a fully acknowledged Update restarts the local key age.
-                state.last_key_refresh = unix_time_seconds();
+        // Persist either a still-pending operation or a completed one, never
+        // an all-acknowledged pending record that the restore path rejects.
+        // Restore the in-memory barrier on a persistence failure.
+        let completed = if ready {
+            self.conversations.get_mut(&conversation_id)
+                .and_then(|state| state.pending_operation.take())
+        } else {
+            None
+        };
+        if let Err(error) = self.persist_conversation(conversation_id) {
+            if let Some(operation) = completed {
+                // A failed write must not allow application sends. Retain the
+                // barrier; explicit retry can attempt to persist it again.
+                if let Some(state) = self.conversations.get_mut(&conversation_id) {
+                    state.pending_operation = Some(operation);
+                }
             }
-            state.pending_operation = None;
-            self.persist_conversation(conversation_id)?;
+            return Err(error);
         }
         Ok(())
     }

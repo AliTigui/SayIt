@@ -1,4 +1,26 @@
 impl MessengerController {
+    /// Revoke runtime authorization before changing the durable trust record.
+    /// If storage subsequently fails, this running controller stays fail closed.
+    fn revoke_contact_authorization(&mut self, peer: PeerId) -> Result<(), ChatError> {
+        self.network.set_verified_application_pin(peer, None)?;
+        self.stop_pairwise_route_for_peer(peer);
+        self.connected_peers.remove(&peer);
+        self.dialed_addresses.remove(&peer);
+        self.redial.insert(peer, RedialSlot::Suppressed);
+        self.verification_offers.remove(&peer);
+        Ok(())
+    }
+
+    fn persist_revoked_contact(&mut self, record: &TrustedContactRecord) -> Result<(), ChatError> {
+        self.revoke_contact_authorization(record.peer())?;
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?;
+        storage.store_trusted_contact(record)?;
+        Ok(())
+    }
+
     /// Local trust state for a peer. No connection or discovery event can
     /// promote this value.
     pub fn contact_trust_state(&self, peer: PeerId) -> Result<ContactTrustState, ChatError> {
@@ -18,9 +40,7 @@ impl MessengerController {
             .ok_or(ChatError::ContactNotVerified)?;
         let contact = ContactPayload::new(peer, record.transport_public_key()?, None)?;
         record.reset_unverified(&contact)?;
-        storage.store_trusted_contact(&record)?;
-        self.verification_offers.remove(&peer);
-        Ok(())
+        self.persist_revoked_contact(&record)
     }
 
     /// Mark a known contact compromised from a local user decision.
@@ -33,9 +53,7 @@ impl MessengerController {
             .trusted_contact(&peer)?
             .ok_or(ChatError::ContactNotVerified)?;
         record.mark_compromised();
-        storage.store_trusted_contact(&record)?;
-        self.verification_offers.remove(&peer);
-        Ok(())
+        self.persist_revoked_contact(&record)
     }
 
     /// Snapshot of one contact's encrypted routing state. This is separate
@@ -314,43 +332,52 @@ impl MessengerController {
         Ok(encode_verification_response(&response)?)
     }
 
-    fn record_trust_failure(&mut self, peer: PeerId, error: &p2p_identity::IdentityError) {
-        let Some(storage) = self.storage.as_ref() else {
-            return;
-        };
-        let Ok(Some(mut record)) = storage.trusted_contact(&peer) else {
-            return;
-        };
+    fn record_trust_failure(
+        &mut self,
+        peer: PeerId,
+        error: &p2p_identity::IdentityError,
+    ) -> Result<(), ChatError> {
         // Only an actual identity-continuity failure changes stored trust.
         // Malformed payloads, expiry, and transport errors are retryable and
         // must not force a human re-verification cycle.
-        match error {
-            p2p_identity::IdentityError::RevokedIdentity => record.mark_compromised(),
+        let compromised = match error {
+            p2p_identity::IdentityError::RevokedIdentity => true,
             p2p_identity::IdentityError::PeerIdMismatch
-            | p2p_identity::IdentityError::InvalidRotation(_) => {
-                record.mark_changed(TrustChangeReason::RootChanged)
-            }
+            | p2p_identity::IdentityError::InvalidRotation(_) => false,
             p2p_identity::IdentityError::VerificationRejected(reason)
                 if reason.contains("root")
                     || reason.contains("pinned")
                     || reason.contains("summary") =>
             {
-                record.mark_changed(TrustChangeReason::RootChanged)
+                false
             }
-            _ => return,
+            _ => return Ok(()),
+        };
+        self.revoke_contact_authorization(peer)?;
+        if let Some(mut record) = self.stored_contact(&peer)? {
+            if compromised {
+                record.mark_compromised();
+            } else {
+                record.mark_changed(TrustChangeReason::RootChanged);
+            }
+            self.storage
+                .as_ref()
+                .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?
+                .store_trusted_contact(&record)?;
         }
-        let _ = storage.store_trusted_contact(&record);
+        Ok(())
     }
 
-    fn record_sas_failure(&mut self, peer: PeerId) {
-        let Some(storage) = self.storage.as_ref() else {
-            return;
-        };
-        let Ok(Some(mut record)) = storage.trusted_contact(&peer) else {
-            return;
-        };
-        record.mark_changed(TrustChangeReason::SasMismatch);
-        let _ = storage.store_trusted_contact(&record);
+    fn record_sas_failure(&mut self, peer: PeerId) -> Result<(), ChatError> {
+        self.revoke_contact_authorization(peer)?;
+        if let Some(mut record) = self.stored_contact(&peer)? {
+            record.mark_changed(TrustChangeReason::SasMismatch);
+            self.storage
+                .as_ref()
+                .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?
+                .store_trusted_contact(&record)?;
+        }
+        Ok(())
     }
 
     /// Derive the SAS both parties should compare out of band. This does not
@@ -393,12 +420,12 @@ impl MessengerController {
         let summary = match verify_verification_response(&offer, &response, now) {
             Ok(summary) => summary,
             Err(error) => {
-                self.record_trust_failure(response.responder, &error);
+                self.record_trust_failure(response.responder, &error)?;
                 return Err(ChatError::Verification("response verification failed"));
             }
         };
         if !sas_matches(summary.sas(), entered_sas) {
-            self.record_sas_failure(response.responder);
+            self.record_sas_failure(response.responder)?;
             return Err(ChatError::Verification("SAS mismatch"));
         }
         let storage = self
@@ -411,16 +438,35 @@ impl MessengerController {
         if let Err(error) =
             evaluate_contact_proof(&record, summary.classical_proof(), summary.pq_proof(), now)
         {
-            self.record_trust_failure(response.responder, &error);
+            self.record_trust_failure(response.responder, &error)?;
             return Err(ChatError::Verification(
                 "proof does not continue trusted root",
             ));
         }
+        let previous_key = (record.state() == ContactTrustState::Verified)
+            .then(|| record.pinned_pq_application_key().map(|key| key.to_vec()))
+            .flatten();
         if let Err(error) = record.apply_verified(&summary, now) {
-            self.record_trust_failure(response.responder, &error);
+            self.record_trust_failure(response.responder, &error)?;
             return Err(ChatError::Verification("verified record was rejected"));
         }
-        storage.store_trusted_contact(&record)?;
+        // Validate the pin before persisting. A changed key must invalidate
+        // old connection leases (and relationship workers) before publication.
+        let key = record.pinned_pq_application_key().ok_or_else(|| {
+            ChatError::TrustedContact("verified contact has no certified PQ application pin".to_owned())
+        })?;
+        let mut validated = PqTransportConfig::default();
+        validated
+            .insert(response.responder, key)
+            .map_err(ChatError::TrustedContact)?;
+        if previous_key.as_deref().is_some_and(|old| old != key) {
+            self.revoke_contact_authorization(response.responder)?;
+        }
+        self.storage
+            .as_ref()
+            .ok_or_else(|| ChatError::TrustedContact("vault required".to_owned()))?
+            .store_trusted_contact(&record)?;
+        self.network.set_verified_application_pin(response.responder, Some(key))?;
         self.verification_offers.remove(&response.responder);
         Ok(summary)
     }

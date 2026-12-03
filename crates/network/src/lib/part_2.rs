@@ -48,10 +48,10 @@ impl std::fmt::Debug for ControlEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkConfig {
     pub pq_transport: PqTransportConfig,
-    /// ADR-0019 traffic shaping configuration (batching, jitter, padding).
+    /// Managed-Tor v2 authenticated shaping profile; no raw fallback.
     pub traffic_shaping: TrafficShapingConfig,
-    /// Direct TCP listen address. Ephemeral ports are allowed. In direct mode a
-    /// same-port UDP/QUIC listener is also derived; proxy and relay-only modes
+    /// Direct TCP listen address. Ephemeral ports are allowed. QUIC and relay
+    /// transports are unsupported by mandatory pinned PQ; proxy and Tor modes
     /// use no direct listener.
     pub listen_addr: Multiaddr,
     /// Maximum time for a transport upgrade or dial.
@@ -190,16 +190,25 @@ impl Default for NetworkConfig {
     }
 }
 
+// A payload is tagged with the exact worker-side connection lease that
+// authorized it. An old queued payload stays invalid after re-verification.
+struct QueuedProtocolEvent<T> {
+    event: T,
+    authorization: Option<Arc<PinLease>>,
+}
+
 enum Command {
     Dial {
         address: Multiaddr,
         expected: PeerId,
+        authorization: Option<Arc<PinLease>>,
     },
     SendMessage {
         owner: RequestOwner,
         id: MessageRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
+        authorization: Option<Arc<PinLease>>,
     },
     RespondMessage {
         owner: RequestOwner,
@@ -211,6 +220,7 @@ enum Command {
         id: SetupRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
+        authorization: Option<Arc<PinLease>>,
     },
     RespondSetup {
         owner: RequestOwner,
@@ -222,6 +232,7 @@ enum Command {
         id: FileRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
+        authorization: Option<Arc<PinLease>>,
     },
     RespondFile {
         owner: RequestOwner,
@@ -233,6 +244,7 @@ enum Command {
         id: ControlRequestId,
         peer: PeerId,
         bytes: Vec<u8>,
+        authorization: Option<Arc<PinLease>>,
     },
     RespondControl {
         owner: RequestOwner,
@@ -266,10 +278,10 @@ fn request_worker_shutdown(sender: tokio_mpsc::Sender<Command>) {
 pub struct Network {
     commands: tokio_mpsc::Sender<Command>,
     events: tokio_mpsc::Receiver<ConnectionState>,
-    message_events: tokio_mpsc::Receiver<MessageEvent>,
-    setup_events: tokio_mpsc::Receiver<SetupEvent>,
-    file_events: tokio_mpsc::Receiver<FileEvent>,
-    control_events: tokio_mpsc::Receiver<ControlEvent>,
+    message_events: tokio_mpsc::Receiver<QueuedProtocolEvent<MessageEvent>>,
+    setup_events: tokio_mpsc::Receiver<QueuedProtocolEvent<SetupEvent>>,
+    file_events: tokio_mpsc::Receiver<QueuedProtocolEvent<FileEvent>>,
+    control_events: tokio_mpsc::Receiver<QueuedProtocolEvent<ControlEvent>>,
     discovery_events: tokio_mpsc::Receiver<DiscoveryEvent>,
     relay_events: tokio_mpsc::Receiver<RelayEvent>,
     nat_events: tokio_mpsc::Receiver<NatEvent>,
@@ -280,7 +292,7 @@ pub struct Network {
     privacy_status: NetworkPrivacyStatus,
     dial_policy: DialPolicy,
     relay_servers: Vec<Multiaddr>,
-    pq_pinned_peers: Option<BTreeSet<PeerId>>,
+    pq_pinned_peers: Option<PqPinRegistry>,
     pending_addresses: HashMap<Multiaddr, PeerId>,
     next_request_id: AtomicU64,
     next_setup_request_id: AtomicU64,
@@ -289,6 +301,7 @@ pub struct Network {
     worker: Option<thread::JoinHandle<()>>,
     pairwise_commands: HashMap<RequestOwner, tokio_mpsc::Sender<Command>>,
     pairwise_configs: HashMap<RequestOwner, NetworkConfig>,
+    pairwise_pins: HashMap<RequestOwner, PqPinRegistry>,
     pairwise_local_peers: HashMap<RequestOwner, PeerId>,
     pairwise_workers: HashMap<RequestOwner, thread::JoinHandle<()>>,
     worker_event_senders: WorkerEventSenders,
@@ -297,10 +310,10 @@ pub struct Network {
 #[derive(Clone)]
 struct WorkerEventSenders {
     events: tokio_mpsc::Sender<ConnectionState>,
-    message_events: tokio_mpsc::Sender<MessageEvent>,
-    setup_events: tokio_mpsc::Sender<SetupEvent>,
-    file_events: tokio_mpsc::Sender<FileEvent>,
-    control_events: tokio_mpsc::Sender<ControlEvent>,
+    message_events: tokio_mpsc::Sender<QueuedProtocolEvent<MessageEvent>>,
+    setup_events: tokio_mpsc::Sender<QueuedProtocolEvent<SetupEvent>>,
+    file_events: tokio_mpsc::Sender<QueuedProtocolEvent<FileEvent>>,
+    control_events: tokio_mpsc::Sender<QueuedProtocolEvent<ControlEvent>>,
     discovery_events: tokio_mpsc::Sender<DiscoveryEvent>,
     relay_events: tokio_mpsc::Sender<RelayEvent>,
     nat_events: tokio_mpsc::Sender<NatEvent>,

@@ -6,6 +6,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($env:P2P_REQUIRE_NATIVE_SIGNING -eq '1' -and [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_THUMBPRINT)) {
+    throw 'Production packaging requires a Windows signing certificate.'
+}
 # This script lives in <repo>/packaging/windows, so walk up two directories.
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
@@ -57,6 +60,8 @@ try {
         & $signtool sign /sha1 $env:WINDOWS_SIGNING_THUMBPRINT /fd SHA256 `
             /tr http://timestamp.digicert.com /td SHA256 $exePath
         if ($LASTEXITCODE -ne 0) { throw 'Failed to sign p2p-desktop.exe.' }
+        & $signtool verify /pa /all $exePath
+        if ($LASTEXITCODE -ne 0) { throw 'Executable signature verification failed.' }
     } else {
         Write-Host 'No WINDOWS_SIGNING_THUMBPRINT set: producing an unsigned executable and MSI.'
     }
@@ -93,6 +98,8 @@ try {
         & $signtool sign /sha1 $env:WINDOWS_SIGNING_THUMBPRINT /fd SHA256 `
             /tr http://timestamp.digicert.com /td SHA256 $msiPath
         if ($LASTEXITCODE -ne 0) { throw 'Failed to sign the MSI.' }
+        & $signtool verify /pa /all $msiPath
+        if ($LASTEXITCODE -ne 0) { throw 'MSI signature verification failed.' }
     }
 
     Write-Sha256 $zipPath

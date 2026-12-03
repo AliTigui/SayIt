@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use p2p_chat::{
     ContactTrustPolicy, ContactTrustState, ConversationStatus, MessengerController, parse_address,
 };
+
 use p2p_identity::{
-    ContactPayload, Identity, IdentityRole, TrustedContactRecord, accept_verification_offer,
-    new_verification_offer, unix_time_seconds, verify_verification_response,
+    ContactPayload, Identity, IdentityRole, unix_time_seconds, verify_verification_response,
 };
 use p2p_network::{ConnectionState, NetworkConfig};
 use p2p_storage::Vault;
@@ -21,19 +21,6 @@ fn local_config() -> NetworkConfig {
         max_redial_attempts: 0,
         ..NetworkConfig::direct()
     }
-}
-
-fn seed_dummy_pq_pin(session: &p2p_storage::Session, identity: &Identity) {
-    let dummy = Identity::generate().expect("dummy");
-    let now = unix_time_seconds();
-    let offer = new_verification_offer(identity, dummy.peer_id(), now).expect("offer");
-    let response = accept_verification_offer(&dummy, &offer, now).expect("resp");
-    let summary = verify_verification_response(&offer, &response, now).expect("summary");
-    let mut record =
-        TrustedContactRecord::new_unverified(dummy.peer_id(), dummy.public_key_bytes(), None)
-            .expect("rec");
-    record.apply_verified(&summary, now).expect("ver");
-    session.store_trusted_contact(&record).expect("store");
 }
 
 fn wait_for<F>(label: &str, mut predicate: F, timeout: Duration)
@@ -50,7 +37,7 @@ where
     panic!("{label} was not met before the timeout");
 }
 
-fn connect(alice: &mut MessengerController, bob: &mut MessengerController, bob_id: &Identity) {
+fn connect(alice: &mut MessengerController, bob: &mut MessengerController, bob_id: &Identity) -> String {
     let listening = |state: &ConnectionState| matches!(state, ConnectionState::Listening { addresses } if !addresses.is_empty());
     wait_for(
         "alice listening",
@@ -73,6 +60,11 @@ fn connect(alice: &mut MessengerController, bob: &mut MessengerController, bob_i
     alice
         .connect(parse_address(&target).expect("valid target"))
         .expect("dial queued");
+    wait_connected(alice, bob);
+    target
+}
+
+fn wait_connected(alice: &mut MessengerController, bob: &mut MessengerController) {
     let connected = |state: &ConnectionState| matches!(state, ConnectionState::Connected { peers } if peers.len() == 1);
     wait_for(
         "alice connected",
@@ -109,12 +101,11 @@ fn wrong_sas_blocks_setup_and_correct_mutual_sas_promotes_trust() {
     let alice_session = alice_vault
         .create("alice", "alice-password", &alice_id)
         .expect("create alice vault");
-    seed_dummy_pq_pin(&alice_session, &alice_id);
+
     let bob_vault = Vault::open(bob_dir.path()).expect("open bob vault");
     let bob_session = bob_vault
         .create("bob", "bob-password", &bob_id)
         .expect("create bob vault");
-    seed_dummy_pq_pin(&bob_session, &bob_id);
 
     let mut alice =
         MessengerController::start_with_control_log(&alice_id, local_config(), alice_session)
@@ -136,7 +127,16 @@ fn wrong_sas_blocks_setup_and_correct_mutual_sas_promotes_trust() {
         ContactTrustState::Unverified
     );
 
-    connect(&mut alice, &mut bob, &bob_id);
+    let target = format!("/ip4/127.0.0.1/tcp/9/p2p/{}", bob_id.peer_id());
+
+    let error = alice
+        .connect(parse_address(&target).expect("valid target"))
+        .expect_err("unverified peer must not be authorized");
+
+    assert!(
+        error.to_string().contains("no locally pinned"),
+        "unexpected dial error: {error}"
+    );
     assert!(
         alice.start_conversation(bob_id.peer_id()).is_err(),
         "RequireVerified must block an unverified peer"
@@ -148,12 +148,27 @@ fn wrong_sas_blocks_setup_and_correct_mutual_sas_promotes_trust() {
     let response = bob
         .respond_to_contact_verification(&offer)
         .expect("response");
+    let decoded_offer = p2p_identity::decode_verification_offer(&offer).expect("decode offer");
+
+    let decoded_response =
+        p2p_identity::decode_verification_response(&response).expect("decode response");
+
+    let summary =
+        verify_verification_response(&decoded_offer, &decoded_response, unix_time_seconds())
+            .expect("verification summary");
+
+    let wrong_sas = if summary.sas() == "00000-00000" {
+        "11111-11111"
+    } else {
+        "00000-00000"
+    };
     assert!(
         alice
-            .complete_contact_verification(&response, "00000-00000")
+            .complete_contact_verification(&response, wrong_sas)
             .is_err(),
         "a mismatched SAS must fail"
     );
+
     assert_eq!(
         alice
             .contact_trust_state(bob_id.peer_id())
@@ -187,6 +202,56 @@ fn wrong_sas_blocks_setup_and_correct_mutual_sas_promotes_trust() {
             .expect("verified state"),
         ContactTrustState::Verified
     );
+    // Alice's verification must not independently verify Alice
+    // on Bob's device.
+    assert_eq!(
+        bob.contact_trust_state(alice_id.peer_id())
+            .expect("bob trust state"),
+        ContactTrustState::Unverified
+    );
+
+    // Bob cannot dial even after Alice has confirmed her own SAS.
+    let bob_target = format!("/ip4/127.0.0.1/tcp/9/p2p/{}", alice_id.peer_id());
+    let error = bob.connect(parse_address(&bob_target).expect("valid target"))
+        .expect_err("unilateral confirmation must not authorize Bob's dial");
+    assert!(error.to_string().contains("no locally pinned"));
+
+    // A consumed response cannot be reused as a fresh local confirmation.
+    assert!(alice.complete_contact_verification(&response, fresh_summary.sas()).is_err());
+
+    // Bob independently verifies Alice.
+    let reverse_offer = bob
+        .begin_contact_verification(alice_id.peer_id())
+        .expect("reverse verification offer");
+
+    let reverse_response = alice
+        .respond_to_contact_verification(&reverse_offer)
+        .expect("reverse verification response");
+
+    let decoded_reverse_offer =
+        p2p_identity::decode_verification_offer(&reverse_offer).expect("decode reverse offer");
+
+    let decoded_reverse_response = p2p_identity::decode_verification_response(&reverse_response)
+        .expect("decode reverse response");
+
+    let reverse_summary = verify_verification_response(
+        &decoded_reverse_offer,
+        &decoded_reverse_response,
+        unix_time_seconds(),
+    )
+    .expect("reverse verification summary");
+
+    bob.complete_contact_verification(&reverse_response, reverse_summary.sas())
+        .expect("bob confirms correct SAS");
+
+    assert_eq!(
+        bob.contact_trust_state(alice_id.peer_id())
+            .expect("bob verified state"),
+        ContactTrustState::Verified
+    );
+
+    // Both peers are now locally verified.
+    let actual_target = connect(&mut alice, &mut bob, &bob_id);
 
     alice
         .start_conversation(bob_id.peer_id())
@@ -206,6 +271,55 @@ fn wrong_sas_blocks_setup_and_correct_mutual_sas_promotes_trust() {
         },
         Duration::from_secs(10),
     );
+
+    // A mismatch for an already authorized contact must also revoke the
+    // existing connection, not merely change its encrypted vault record.
+    let offer = alice.begin_contact_verification(bob_id.peer_id()).expect("offer");
+    let response = bob.respond_to_contact_verification(&offer).expect("response");
+    let correct = alice.contact_verification_sas(&offer, &response).expect("SAS");
+    let incorrect = if correct == "00000-00000" { "11111-11111" } else { "00000-00000" };
+    assert!(alice.complete_contact_verification(&response, incorrect).is_err());
+    assert_eq!(alice.contact_trust_state(bob_id.peer_id()).expect("trust"), ContactTrustState::Changed);
+    assert!(alice.complete_contact_verification(&response, &correct).is_err(), "failed offer must be consumed");
+    let error = alice.connect(parse_address(&actual_target).expect("target"))
+        .expect_err("changed contact cannot dial");
+    assert!(error.to_string().contains("no locally pinned"));
+    wait_for("remote observes revoked connection close", || {
+        alice.poll();
+        bob.poll();
+        matches!(bob.connection_state(), ConnectionState::Disconnected { peer } if *peer == alice_id.peer_id())
+    }, Duration::from_secs(10));
+
+    // Reverification must install a fresh authorization without restart.
+    alice.reset_contact_trust(bob_id.peer_id()).expect("reset");
+    assert!(alice.connect(parse_address(&actual_target).expect("target")).is_err());
+    let offer = alice.begin_contact_verification(bob_id.peer_id()).expect("fresh offer");
+    let response = bob.respond_to_contact_verification(&offer).expect("fresh response");
+    let correct = alice.contact_verification_sas(&offer, &response).expect("SAS");
+    alice.complete_contact_verification(&response, &correct).expect("fresh confirmation");
+    alice.connect(parse_address(&actual_target).expect("target")).expect("re-authorized dial");
+    wait_connected(&mut alice, &mut bob);
+
+    alice.mark_contact_compromised(bob_id.peer_id()).expect("mark compromised");
+    assert_eq!(alice.contact_trust_state(bob_id.peer_id()).expect("trust"), ContactTrustState::Compromised);
+    let error = alice.connect(parse_address(&actual_target).expect("target"))
+        .expect_err("compromised contact cannot dial");
+    assert!(error.to_string().contains("no locally pinned"));
+    wait_for("remote observes compromised connection close", || {
+        alice.poll();
+        bob.poll();
+        matches!(bob.connection_state(), ConnectionState::Disconnected { peer } if *peer == alice_id.peer_id())
+    }, Duration::from_secs(10));
+
+    // A committed revocation remains effective after restarting the controller.
+    drop(alice);
+    let session = alice_vault.unlock("alice-password").expect("unlock after restart");
+    let mut restarted = MessengerController::start_with_control_log(&alice_id, local_config(), session)
+        .expect("restart controller");
+    assert_eq!(restarted.contact_trust_state(bob_id.peer_id()).expect("persisted trust"), ContactTrustState::Compromised);
+    let error = restarted.connect(parse_address(&actual_target).expect("target"))
+        .expect_err("compromised contact remains unauthorized after restart");
+    assert!(error.to_string().contains("no locally pinned"));
 }
 
 #[test]

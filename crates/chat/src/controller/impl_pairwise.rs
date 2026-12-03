@@ -13,7 +13,7 @@ impl MessengerController {
             ));
         }
         let storage = self.pairwise_storage()?;
-        if storage.active_pairwise_identity(&peer)?.is_some() {
+        if storage.select_active_pairwise_identity(&peer, unix_time_seconds())?.is_some() {
             return Err(ChatError::PairwiseIdentity(
                 "peer already has an active pairwise identity; rotate or revoke it explicitly"
                     .to_owned(),
@@ -90,19 +90,21 @@ impl MessengerController {
         Ok(revoked)
     }
 
-    /// Explicitly delete one relationship's stored credential. This is not a
-    /// trust change and never selects a fallback identity.
-    pub fn delete_pairwise_identity(
-        &mut self,
-        id: &PairwiseRelationshipId,
-    ) -> Result<(), ChatError> {
-        let current = self.pairwise_storage()?.pairwise_identity(id)?;
-        let Some(current) = current else {
-            return Err(ChatError::PairwiseIdentity(
-                "unknown pairwise relationship".to_owned(),
-            ));
-        };
-        self.stop_pairwise_route_for_peer(current.peer());
+    /// Delete a revoked credential without reverting its contact to global routing.
+    pub fn delete_pairwise_identity(&mut self, id: &PairwiseRelationshipId) -> Result<(), ChatError> {
+        let record = self.pairwise_storage()?.pairwise_identity(id)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise relationship".to_owned())
+        })?;
+        if record.state() != PairwiseIdentityState::Revoked {
+            return Err(ChatError::PairwiseIdentity("revoke the credential before deletion".to_owned()));
+        }
+        // Stop only the matching worker; a newer relationship for the contact
+        // must not be affected by deletion of an older revoked relationship.
+        if self.pairwise_route_owners.get(&record.peer()).is_some_and(|(owner, _)| *owner == (RequestOwner::Pairwise {
+            relationship_id: *id, generation: record.generation(),
+        })) {
+            self.stop_pairwise_route_for_peer(record.peer());
+        }
         self.pairwise_storage()?.delete_pairwise_identity(id)?;
         Ok(())
     }
@@ -251,22 +253,11 @@ impl MessengerController {
             .pairwise_remote_peer(id, unix_time_seconds())?)
     }
 
-    /// Explicit Phase 2 opt-in. Default false. Enabling does not itself create
-    /// workers or change routes; it only allows `resolve_pairwise_send` to use
-    /// activated pairwise workers.
+    /// Require pairwise routing for every contact when enabled. Even when
+    /// disabled, a persisted pairwise enrollment never falls back to global
+    /// application traffic. Changing this policy does not stop workers.
     pub fn set_pairwise_routing_enabled(&mut self, enabled: bool) {
         self.pairwise_routing_enabled = enabled;
-        if !enabled {
-            let owners = self
-                .pairwise_route_owners
-                .values()
-                .map(|(owner, _)| *owner)
-                .collect::<std::collections::HashSet<_>>();
-            for owner in owners {
-                self.network.unregister_pairwise_worker(owner);
-            }
-            self.pairwise_route_owners.clear();
-        }
     }
 
     pub fn pairwise_routing_enabled(&self) -> bool {
@@ -275,7 +266,7 @@ impl MessengerController {
 
     /// Controller-driven pairwise lifecycle: activate a stored pairwise route by
     /// registering a pairwise worker and caching its owner mapping. Fail-closed:
-    /// requires opt-in, storage, active credential, active signed unexpired route,
+    /// requires storage, active credential, active signed unexpired route,
     /// and no duplicate owner registration. The caller supplies a safe
     /// `NetworkConfig` for the worker (Tor/transport isolation, PQ pins, ports).
     /// No pairwise-derived Arti HSID is generated here.
@@ -284,11 +275,6 @@ impl MessengerController {
         relationship_id: &PairwiseRelationshipId,
         worker_config: NetworkConfig,
     ) -> Result<PairwiseRouteRecord, ChatError> {
-        if !self.pairwise_routing_enabled {
-            return Err(ChatError::PairwiseIdentity(
-                "pairwise routing is not enabled".to_owned(),
-            ));
-        }
         let now = unix_time_seconds();
         let storage = self.pairwise_storage()?;
         let credential = storage.pairwise_identity(relationship_id)?.ok_or_else(|| {
@@ -337,15 +323,34 @@ impl MessengerController {
             )
         })?;
         let pq = &worker_config.pq_transport;
-        if pq.application_keys.is_empty() {
+        if pq.application_keys.len() != 1 {
             return Err(ChatError::PairwiseIdentity(
-                "pairwise route requires post-quantum transport authentication".to_owned(),
+                "pairwise route requires exactly one post-quantum application pin".to_owned(),
             ));
         }
         if pq.application_keys.get(&remote.remote_transport_peer()) != Some(&expected_pq_key) {
             return Err(ChatError::PairwiseIdentity(
                 "worker PQ pin does not match the bound remote application key".to_owned(),
             ));
+        }
+
+        if self.stored_contact_state(&credential.peer())? != ContactTrustState::Verified {
+            return Err(ChatError::PairwiseIdentity("pairwise route requires a currently verified contact".to_owned()));
+        }
+        if self.network.privacy_status().transport_mode.is_managed_tor() && !worker_config.transport_mode.is_managed_tor() {
+            return Err(ChatError::PairwiseIdentity("managed-Tor pairwise route cannot downgrade transport".to_owned()));
+        }
+        if worker_config.transport_mode.is_managed_tor() {
+            let hsid = hsid_from_onion_address(route.onion_address())?;
+            if &hsid != route.hsid()
+                || route.continuity_pin().is_some_and(|pin| pin != &hsid)
+                || worker_config.tor.expected_onion_address.as_deref() != Some(route.onion_address())
+                || worker_config.tor.service_nickname != route.service_nickname()
+                || worker_config.tor.data_dir.is_none()
+                || !worker_config.tor.additional_services.is_empty()
+                || pq.application_keys.len() != 1 {
+                return Err(ChatError::PairwiseIdentity("worker configuration does not match signed pairwise route".to_owned()));
+            }
         }
 
         let transport = PairwiseTransportKeypair::from_record_at(&credential, now)
@@ -374,6 +379,42 @@ impl MessengerController {
         self.pairwise_route_owners
             .insert(route.peer(), (owner, remote.remote_transport_peer()));
         Ok(route)
+    }
+
+    /// Restore an already provisioned managed-Tor relationship. The caller
+    /// must supply the original dedicated Arti state directory and port; a
+    /// missing or replaced keystore must fail the onion continuity check.
+    /// This is explicit restoration, not automatic onboarding or publication.
+    pub fn restore_managed_pairwise_route(
+        &mut self,
+        relationship_id: &PairwiseRelationshipId,
+        mut config: NetworkConfig,
+    ) -> Result<PairwiseRouteRecord, ChatError> {
+        let storage = self.pairwise_storage()?;
+        let now = unix_time_seconds();
+        let route = storage.pairwise_route(relationship_id, now)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("unknown pairwise route".to_owned())
+        })?;
+        let remote = storage.pairwise_remote_peer(relationship_id, now)?.ok_or_else(|| {
+            ChatError::PairwiseIdentity("remote pairwise route not bound".to_owned())
+        })?;
+        if !config.transport_mode.is_managed_tor() || config.tor.data_dir.is_none()
+            || !config.tor.additional_services.is_empty() {
+            return Err(ChatError::PairwiseIdentity("restoration requires a dedicated managed-Tor state directory".to_owned()));
+        }
+        let hsid = hsid_from_onion_address(route.onion_address())?;
+        if &hsid != route.hsid() || route.continuity_pin().is_some_and(|pin| pin != &hsid) {
+            return Err(ChatError::PairwiseIdentity("stored onion continuity binding mismatch".to_owned()));
+        }
+        config.tor.service_nickname = route.service_nickname().to_owned();
+        config.tor.expected_onion_address = Some(route.onion_address().to_owned());
+        config.pq_transport.application_keys.clear();
+        let pin = remote.remote_pq_application_key().ok_or_else(|| {
+            ChatError::PairwiseIdentity("missing pairwise PQ pin".to_owned())
+        })?;
+        config.pq_transport.insert(remote.remote_transport_peer(), &pin)
+            .map_err(ChatError::PairwiseIdentity)?;
+        self.connect_pairwise_route(relationship_id, config)
     }
 
     /// Activate and dial one pairwise route using the remote address bound to
@@ -428,11 +469,23 @@ impl MessengerController {
         }
     }
 
+    /// A stored credential is an enrollment marker, even if revoked,
+    /// expired or superseded. Storage errors must not enable global routing.
+    fn requires_pairwise_route(&self, logical_peer: &PeerId) -> Result<bool, ChatError> {
+        if self.pairwise_routing_enabled || self.pairwise_route_owners.contains_key(logical_peer) {
+            return Ok(true);
+        }
+        match &self.storage {
+            Some(storage) => Ok(storage.pairwise_enrolled(logical_peer)?),
+            None => Ok(false),
+        }
+    }
+
     fn resolve_pairwise_send(
         &self,
         logical_peer: &PeerId,
     ) -> Result<(RequestOwner, PeerId), ChatError> {
-        if !self.pairwise_routing_enabled {
+        if !self.requires_pairwise_route(logical_peer)? {
             return Ok((RequestOwner::Global, *logical_peer));
         }
         let route = self
@@ -441,55 +494,34 @@ impl MessengerController {
             .copied()
             .ok_or_else(|| {
                 ChatError::PairwiseIdentity(
-                    "pairwise routing is enabled but this contact has no active pairwise route"
+                    "pairwise contact has no active pairwise route; global fallback forbidden"
                         .to_owned(),
                 )
             })?;
         self.validate_pairwise_route_owner(*logical_peer, route.0, route.1)?;
+        if !self.network.pairwise_worker_registered(route.0) {
+            return Err(ChatError::PairwiseIdentity(
+                "pairwise worker not registered; global fallback forbidden".to_owned(),
+            ));
+        }
         Ok(route)
     }
 
     fn resolve_pairwise_owner(&self, logical_peer: &PeerId) -> Result<RequestOwner, ChatError> {
-        if let Some((owner, remote_transport_peer)) = self.pairwise_route_owners.get(logical_peer) {
-            self.validate_pairwise_route_owner(*logical_peer, *owner, *remote_transport_peer)?;
-            return Ok(*owner);
-        }
-        let mut owners = Vec::new();
-        if let Some(storage) = self.storage.as_ref() {
-            for record in storage.pairwise_remote_peers(unix_time_seconds())? {
-                if record.logical_peer() != *logical_peer {
-                    continue;
-                }
-                let active = storage
-                    .pairwise_identity(record.relationship_id())?
-                    .is_some_and(|credential| credential.state() == PairwiseIdentityState::Active);
-                if active {
-                    let owner = RequestOwner::Pairwise {
-                        relationship_id: *record.relationship_id(),
-                        generation: record.generation(),
-                    };
-                    self.validate_pairwise_route_owner(
-                        *logical_peer,
-                        owner,
-                        record.remote_transport_peer(),
-                    )?;
-                    owners.push(owner);
-                }
-            }
-        }
-        if owners.len() > 1 {
+        Ok(self.resolve_pairwise_send(logical_peer)?.0)
+    }
+
+    /// Ordinary inbound application traffic must match the selected route.
+    /// The separately handled authenticated endpoint bootstrap is exempt.
+    fn application_peer_for_transport(&self, transport: SwarmPeerId) -> Result<PeerId, ChatError> {
+        let logical = self.logical_peer_for_transport(transport)?;
+        let (_, expected) = self.resolve_pairwise_send(&logical)?;
+        if identity_peer(transport)? != expected {
             return Err(ChatError::PairwiseIdentity(
-                "multiple active pairwise routes match this contact".to_owned(),
+                "application frame arrived on the wrong contact route".to_owned(),
             ));
         }
-        match owners.pop() {
-            Some(owner) => Ok(owner),
-            None if self.pairwise_routing_enabled => Err(ChatError::PairwiseIdentity(
-                "pairwise routing is enabled but this contact has no active pairwise route"
-                    .to_owned(),
-            )),
-            None => Ok(RequestOwner::Global),
-        }
+        Ok(logical)
     }
 
     fn validate_pairwise_route_owner(
@@ -507,6 +539,9 @@ impl MessengerController {
                 "global worker cannot own a pairwise route".to_owned(),
             ));
         };
+        if self.stored_contact_state(&logical_peer)? != ContactTrustState::Verified {
+            return Err(ChatError::PairwiseIdentity("pairwise contact trust is no longer verified".to_owned()));
+        }
         let storage = self.pairwise_storage()?;
         let now = unix_time_seconds();
         let credential = storage

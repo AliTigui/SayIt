@@ -30,13 +30,28 @@ REQUIRED_TARGETS = {
     "fuzz_trust_contact",
     # At-rest boundary: arbitrary encrypted database images.
     "fuzz_vault_db",
+    "fuzz_pq_proof",
+    "fuzz_pairwise_identity",
+    "fuzz_pairwise_lifecycle",
+    "fuzz_pairwise_routes",
+    "fuzz_identity_certificates",
 }
 
 
 def main() -> int:
     with MANIFEST.open("rb") as handle:
         manifest = tomllib.load(handle)
-    targets = [entry["name"] for entry in manifest.get("bin", []) if "name" in entry]
+    entries = manifest.get("bin", [])
+    targets = [entry["name"] for entry in entries]
+    for entry in entries:
+        name = entry["name"]
+        if not name.isidentifier() or entry.get("path") != f"fuzz_targets/{name}.rs" or not (MANIFEST.parent / entry["path"]).is_file():
+            print(f"invalid or missing fuzz source for {name}", file=sys.stderr)
+            return 1
+    sources = {p.stem for p in (MANIFEST.parent / "fuzz_targets").glob("*.rs")}
+    if sources != set(targets):
+        print("fuzz source/manifest inventory mismatch", file=sys.stderr)
+        return 1
     if len(targets) != len(set(targets)):
         print("duplicate fuzz target names", file=sys.stderr)
         return 1

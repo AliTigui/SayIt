@@ -1,0 +1,241 @@
+{
+  "scope": "synthetic local integration suites; live Tor only when opted in",
+  "results": [
+    {
+      "name": "controller",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-chat",
+        "--test",
+        "controller",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "controller.txt"
+    },
+    {
+      "name": "contact-trust",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-chat",
+        "--test",
+        "contact_trust",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "contact-trust.txt"
+    },
+    {
+      "name": "network-pq",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-network",
+        "--test",
+        "pq_transport",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "network-pq.txt"
+    },
+    {
+      "name": "network-resilience",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-network",
+        "--test",
+        "resilience",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "network-resilience.txt"
+    },
+    {
+      "name": "network-internal",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-network",
+        "--lib",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "network-internal.txt"
+    },
+    {
+      "name": "mls",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-groups",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "mls.txt"
+    },
+    {
+      "name": "storage",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-storage",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "storage.txt"
+    },
+    {
+      "name": "identity",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-identity",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "identity.txt"
+    },
+    {
+      "name": "message-persistence",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "p2p-messaging",
+        "--test",
+        "persistence",
+        "--",
+        "--test-threads=1"
+      ],
+      "mode": "rust-tests",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": {
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      "log": "message-persistence.txt"
+    },
+    {
+      "name": "live-tor",
+      "command": [
+        "cargo",
+        "run",
+        "--locked",
+        "-p",
+        "p2p-network",
+        "--example",
+        "managed_tor_two_instance_probe"
+      ],
+      "mode": "live-tor",
+      "status": "BLOCKED",
+      "exit_code": null,
+      "wall_seconds": 0.0,
+      "test_counts": null,
+      "log": "live-tor.txt"
+    }
+  ],
+  "lockfiles_before": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "lockfiles_after": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "lockfiles_unchanged": true
+}

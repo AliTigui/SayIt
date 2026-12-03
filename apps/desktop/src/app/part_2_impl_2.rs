@@ -64,9 +64,16 @@ impl MessengerApp {
             muted(
                 ui,
                 p,
-                "Auto-delete removes local vault data at next unlock after expiry. Duress password, when entered at unlock, removes local vault data instead of unlocking. Both use best-effort local wipe; not secure erasure on SSD/CoW/journaling/snapshots/backups/VMs.",
+                "Auto-delete removes local vault data after successful password authentication at next unlock after expiry. Duress password, when entered at unlock, removes local vault data instead of unlocking. Both use best-effort local wipe; not secure erasure on SSD/CoW/journaling/snapshots/backups/VMs.",
             );
             ui.add_space(8.0);
+            if let Some(session) = self.session.as_ref() {
+                match session.expiry_requires_confirmation() {
+                    Ok(true) => { ui.label("Legacy auto-delete was not authenticated. Confirm a new setting below; no deletion is scheduled until confirmed."); }
+                    Err(_) => { ui.label("Expiry policy authentication failed."); }
+                    Ok(false) => {}
+                }
+            }
             let (expires, has_duress) = if let Some(session) = self.session.as_ref() {
                 (
                     session.expires_at_unix().unwrap_or(0),

@@ -1,6 +1,8 @@
 //! Direct-connect acceptance test: two independent processes/instances with
 //! explicit addresses and no bootstrap, DHT, or relay configuration.
 
+mod common;
+
 use std::str::FromStr;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,8 +39,8 @@ where
 fn two_instances_connect_directly_with_zero_infrastructure() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = Network::start(&alice_identity, local_config()).expect("alice network");
-    let mut bob = Network::start(&bob_identity, local_config()).expect("bob network");
+    let mut alice = Network::start(&alice_identity, common::with_pins(local_config(), &[&bob_identity])).expect("alice network");
+    let mut bob = Network::start(&bob_identity, common::with_pins(local_config(), &[&alice_identity])).expect("bob network");
 
     let listening = |state: &ConnectionState| matches!(state, ConnectionState::Listening { addresses } if !addresses.is_empty());
     assert!(
@@ -96,54 +98,28 @@ fn two_instances_connect_directly_with_zero_infrastructure() {
 }
 
 #[test]
-fn two_instances_connect_over_hybrid_key_exchange_quic() {
-    let alice_identity = Identity::generate().expect("alice identity");
-    let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = Network::start(&alice_identity, local_config()).expect("alice network");
-    let mut bob = Network::start(&bob_identity, local_config()).expect("bob network");
+fn mandatory_pq_transport_does_not_offer_or_accept_quic() {
+    let identity = Identity::generate().expect("identity");
+    let peer = Identity::generate().expect("peer");
+    let mut network = Network::start(&identity, common::with_pins(local_config(), &[&peer]))
+        .expect("TCP network");
+    assert!(wait_until(
+        &mut network,
+        |state| matches!(state, ConnectionState::Listening { addresses } if !addresses.is_empty()),
+        Duration::from_secs(5),
+    ));
+    assert!(network.listen_addresses().iter().all(|address| {
+        address.to_string().contains("/tcp/") && !address.to_string().contains("/quic")
+    }));
+    let target = format!("/ip4/127.0.0.1/udp/4001/quic-v1/p2p/{}", peer.peer_id());
+    assert!(Network::parse_address(&target).is_err(), "QUIC must not be accepted");
+    assert!(network.dial(target.parse().expect("multiaddr")).is_err());
 
-    let quic_listening = |state: &ConnectionState| matches!(state, ConnectionState::Listening { addresses } if addresses.iter().any(|address| address.to_string().contains("/quic-v1")));
-    assert!(
-        wait_until(&mut alice, quic_listening, Duration::from_secs(5)),
-        "alice never reported a QUIC listener"
-    );
-    assert!(
-        wait_until(&mut bob, quic_listening, Duration::from_secs(5)),
-        "bob never reported a QUIC listener"
-    );
-
-    let bob_address = bob
-        .listen_addresses()
-        .into_iter()
-        .find(|address| address.to_string().contains("/quic-v1"))
-        .expect("bob QUIC listen address");
-    let target = format!("{bob_address}/p2p/{}", bob_identity.peer_id());
-    let target = Network::parse_address(&target).expect("valid QUIC target address");
-    alice.dial(target).expect("QUIC dial queued");
-
-    let alice_connected = |state: &ConnectionState| matches!(state, ConnectionState::Connected { peers } if peers.len() == 1);
-    let bob_connected = |state: &ConnectionState| matches!(state, ConnectionState::Connected { peers } if peers.len() == 1);
-    assert!(
-        wait_until(&mut alice, alice_connected, Duration::from_secs(10)),
-        "alice never completed the QUIC connection"
-    );
-    assert!(
-        wait_until(&mut bob, bob_connected, Duration::from_secs(10)),
-        "bob never completed the QUIC connection"
-    );
-
-    match alice.state() {
-        ConnectionState::Connected { peers } => {
-            assert_eq!(peers[0], bob_identity.peer_id());
-        }
-        other => panic!("expected connected state, got {other:?}"),
-    }
-    match bob.state() {
-        ConnectionState::Connected { peers } => {
-            assert_eq!(peers[0], alice_identity.peer_id());
-        }
-        other => panic!("expected connected state, got {other:?}"),
-    }
+    let config = NetworkConfig {
+        listen_addr: "/ip4/127.0.0.1/udp/0/quic-v1".parse().expect("QUIC address"),
+        ..common::with_pins(local_config(), &[&peer])
+    };
+    assert!(Network::start(&identity, config).is_err(), "QUIC listener must not start");
 }
 
 #[test]

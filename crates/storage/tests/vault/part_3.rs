@@ -68,6 +68,11 @@ fn pairwise_identity_records_are_encrypted_bound_and_survive_restart() {
     .expect("restore state and tamper generation");
     assert!(session.pairwise_identity(record.relationship_id()).is_err());
 
+    assert!(session.delete_pairwise_identity(record.relationship_id()).is_err());
+    conn.execute("UPDATE pairwise_identities SET generation=?1 WHERE blind_index=?2", rusqlite::params![record.generation() as i64, blind_index]).expect("restore generation");
+    assert!(session.delete_pairwise_identity(record.relationship_id()).is_err());
+    let revoked = record.clone().revoke().expect("revoke");
+    session.store_pairwise_identity(&revoked).expect("persist revocation");
     session
         .delete_pairwise_identity(record.relationship_id())
         .expect("delete pairwise identity");
@@ -77,6 +82,19 @@ fn pairwise_identity_records_are_encrypted_bound_and_survive_restart() {
             .expect("read after delete")
             .is_none()
     );
+    assert!(session.pairwise_enrolled(&contact.peer_id()).unwrap());
+    assert!(session.store_pairwise_identity(&record).is_err());
+    drop(conn);
+    drop(reopened);
+    drop(session);
+    let reopened = vault.unlock("pairwise_password").unwrap();
+    assert!(reopened.pairwise_enrolled(&contact.peer_id()).unwrap());
+    let conn = conn_for(&vault);
+    conn.execute("DELETE FROM pairwise_enrollment WHERE id=1", []).unwrap();
+    assert!(reopened.pairwise_enrolled(&contact.peer_id()).is_err());
+    drop(reopened);
+    assert!(vault.unlock("pairwise_password").is_err());
+
 }
 
 #[test]
@@ -132,8 +150,8 @@ fn pairwise_identity_store_enforces_record_cap() {
     for index in 0..p2p_storage::MAX_PAIRWISE_IDENTITIES {
         let blind_index = format!("pairwise-cap-row-{index}").into_bytes();
         conn.execute(
-            "INSERT INTO pairwise_identities (blind_index, ciphertext, state, generation, updated_at)
-             VALUES (?1, ?2, 0, 1, 0)",
+            "INSERT INTO pairwise_identities (blind_index, ciphertext, state, generation, encrypted_updated_at)
+             VALUES (?1, ?2, 0, 1, zeroblob(48))",
             rusqlite::params![blind_index, vec![0u8; 1]],
         )
         .expect("insert cap row");
@@ -484,8 +502,8 @@ fn pairwise_route_store_enforces_record_cap() {
     for index in 0..p2p_storage::MAX_PAIRWISE_ROUTES {
         let blind_index = format!("pairwise-route-cap-{index}").into_bytes();
         conn.execute(
-            "INSERT INTO pairwise_routes (blind_index, ciphertext, state, generation, updated_at)
-             VALUES (?1, ?2, 0, 1, 0)",
+            "INSERT INTO pairwise_routes (blind_index, ciphertext, state, generation, encrypted_updated_at)
+             VALUES (?1, ?2, 0, 1, zeroblob(48))",
             rusqlite::params![blind_index, vec![0u8; 1]],
         )
         .expect("insert cap row");
@@ -611,4 +629,29 @@ fn auto_delete_expiry_can_be_updated() {
     assert_eq!(session.expires_at_unix().expect("expires"), ts);
     session.set_expires_at_unix(0).expect("clear expires");
     assert_eq!(session.expires_at_unix().expect("expires"), 0);
+}
+
+#[test]
+fn pairwise_enrollment_v15_migration_retains_revoked_contact() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = Vault::open(directory.path()).unwrap();
+    let local = Identity::generate().unwrap();
+    let contact = Identity::generate().unwrap();
+    let session = vault.create("enrollment", "pairwise_password", &local).unwrap();
+    let record = p2p_identity::PairwiseIdentityRecord::new_random(&local, contact.peer_id(), p2p_identity::unix_time_seconds()).unwrap().revoke().unwrap();
+    session.store_pairwise_identity(&record).unwrap();
+    drop(session);
+    let conn = conn_for(&vault);
+    conn.execute_batch(include_str!("../fixtures/v17_to_v16.sql")).unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE; DROP TABLE pairwise_enrollment; DELETE FROM migrations WHERE version=16; COMMIT;").unwrap();
+    drop(conn);
+    assert!(vault.unlock("incorrect").is_err());
+    let conn = conn_for(&vault);
+    assert_eq!(conn.query_row("SELECT MAX(version) FROM migrations", [], |r| r.get::<_, i64>(0)).unwrap(), 15);
+    drop(conn);
+    let session = vault.unlock("pairwise_password").unwrap();
+    assert!(session.pairwise_enrolled(&contact.peer_id()).unwrap());
+    session.delete_pairwise_identity(record.relationship_id()).unwrap();
+    assert!(session.pairwise_enrolled(&contact.peer_id()).unwrap());
+    assert!(session.store_pairwise_identity(&record).is_err());
 }

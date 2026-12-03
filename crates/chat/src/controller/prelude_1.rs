@@ -108,11 +108,13 @@ const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// Local maximum age before a key refresh is due. The throttled automatic check
 /// in `MessengerController::poll()` and explicit administrative refresh APIs use
 /// the same bound. This is a scheduling policy, not a post-compromise-security
-/// guarantee: it never refreshes while an operation is pending or a member is
-/// offline, and it does not remove or re-add members.
+/// guarantee. By default it waits for all members; an explicit opt-in can
+/// start an Update with offline members, but application sends remain blocked
+/// until all acknowledgements arrive. It never removes or re-adds members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyRefreshPolicy {
     max_key_age: Duration,
+    allow_offline_start: bool,
 }
 
 impl KeyRefreshPolicy {
@@ -125,7 +127,22 @@ impl KeyRefreshPolicy {
         if max_key_age < Self::MIN || max_key_age > Self::MAX {
             return Err(ChatError::InvalidKeyRefreshPolicy);
         }
-        Ok(Self { max_key_age })
+        Ok(Self {
+            max_key_age,
+            allow_offline_start: false,
+        })
+    }
+
+    /// Explicitly permit an automatic Update to start with an offline member.
+    /// This may suspend group sends until that member reconnects.
+    #[must_use]
+    pub fn with_offline_start(mut self, allow: bool) -> Self {
+        self.allow_offline_start = allow;
+        self
+    }
+
+    pub fn allows_offline_start(self) -> bool {
+        self.allow_offline_start
     }
 
     pub fn max_key_age_secs(self) -> u64 {
@@ -137,6 +154,7 @@ impl Default for KeyRefreshPolicy {
     fn default() -> Self {
         Self {
             max_key_age: Duration::from_secs(24 * 60 * 60),
+            allow_offline_start: false,
         }
     }
 }
@@ -293,10 +311,9 @@ fn default_next_sequence() -> u64 {
     1
 }
 
-/// Legacy conversation records have no refresh timestamp. Start the local clock
-/// at restore instead of forcing an immediate MLS Update commit.
+/// A missing timestamp is unknown, not evidence of a fresh key.
 fn default_last_key_refresh() -> u64 {
-    unix_time_seconds()
+    0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -403,7 +420,7 @@ struct PersistedConversation {
     #[serde(default)]
     queued: Vec<PersistedQueuedMessage>,
     /// Local wall-clock start of the current MLS key age. Legacy records are
-    /// assigned a fresh clock at restore; no peer supplies this value.
+    /// assigned an unknown (zero) timestamp; no peer supplies this value.
     #[serde(default = "default_last_key_refresh")]
     last_key_refresh: u64,
 }

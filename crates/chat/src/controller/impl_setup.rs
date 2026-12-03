@@ -48,7 +48,7 @@ impl MessengerController {
         swarm_peer: SwarmPeerId,
         bytes: &[u8],
     ) -> Result<(PeerId, SetupEnvelope), ChatError> {
-        let peer = self.logical_peer_for_transport(swarm_peer)?;
+        let peer = self.application_peer_for_transport(swarm_peer)?;
         let frame = SetupEnvelope::from_bytes(bytes)?;
         frame.require_pq()?;
         frame.verify(&peer)?;
@@ -436,10 +436,39 @@ impl MessengerController {
                 // Decode and verify before removing correlation state, so a
                 // malformed or replayed response cannot clear a live request.
                 let (peer, frame) = self.decode_setup(peer, &bytes)?;
-                if !self.durable_control_allows(peer, &bytes, false)? {
+                // Parent group ACKs are idempotent only for a currently
+                // correlated, authenticated operation. A deterministic signed
+                // ACK can recur after a transport retry or interrupted write.
+                let repeatable_group_ack = if let Some(request) = self.group_requests.get(&request_id) {
+                    if request.peer != peer
+                        || frame.message.conversation_id() != &request.conversation_id
+                        || frame.message.transaction_id() != &request.transaction_id
+                        || frame.message.channel_scope() != request.channel_scope
+                    {
+                        return Err(ChatError::InvalidSetup("group response correlation mismatch"));
+                    }
+                    if request.channel_scope.is_none() {
+                        let matches_kind = match (&frame.message, request.kind) {
+                            (SetupMessage::GroupCommitAck { operation, .. }, GroupRequestKind::Commit) =>
+                                *operation == request.operation,
+                            (SetupMessage::GroupWelcomeAck { .. }, GroupRequestKind::Welcome) =>
+                                request.operation == GroupOperation::Add,
+                            _ => false,
+                        };
+                        if !matches_kind {
+                            return Err(ChatError::InvalidSetup("group response kind mismatch"));
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !self.durable_control_allows(peer, &bytes, repeatable_group_ack)? {
                     return Ok(());
                 }
-                if !self.setup_replay.remember(peer, &bytes) {
+                if !repeatable_group_ack && !self.setup_replay.remember(peer, &bytes) {
                     return Ok(());
                 }
                 let group_request = self.group_requests.remove(&request_id);

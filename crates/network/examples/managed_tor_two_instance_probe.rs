@@ -19,8 +19,11 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use libp2p::{Multiaddr, PeerId};
-use p2p_identity::Identity;
-use p2p_network::{ConnectionState, ManagedTorConfig, Network, NetworkConfig, TorStatus};
+use p2p_identity::{Identity, IdentityRole};
+use p2p_network::{
+    ConnectionState, ManagedTorConfig, MessageEvent, Network, NetworkConfig, PqTransportConfig,
+    TorStatus,
+};
 
 fn published(status: &TorStatus) -> bool {
     status.bootstrap_ready && status.onion_published && status.onion_address.is_some()
@@ -53,7 +56,26 @@ fn main() {
 
     let identity_a = Identity::generate().expect("identity A");
     let identity_b = Identity::generate().expect("identity B");
+    let mut pins_a = PqTransportConfig::default();
+    let mut pins_b = PqTransportConfig::default();
+    pins_a
+        .insert(
+            identity_b.peer_id(),
+            &identity_b
+                .pq_role_public_bytes(IdentityRole::Application)
+                .expect("B application key"),
+        )
+        .expect("B pin");
+    pins_b
+        .insert(
+            identity_a.peer_id(),
+            &identity_a
+                .pq_role_public_bytes(IdentityRole::Application)
+                .expect("A application key"),
+        )
+        .expect("A pin");
     let config_a = NetworkConfig {
+        pq_transport: pins_a,
         tor: ManagedTorConfig {
             data_dir: Some(dir_a),
             ..ManagedTorConfig::default()
@@ -61,6 +83,7 @@ fn main() {
         ..NetworkConfig::managed_tor()
     };
     let config_b = NetworkConfig {
+        pq_transport: pins_b,
         tor: ManagedTorConfig {
             data_dir: Some(dir_b),
             ..ManagedTorConfig::default()
@@ -77,7 +100,8 @@ fn main() {
         Err(error) => fail(&format!("instance B failed to start: {error}")),
     };
 
-    let deadline = Instant::now() + timeout_secs();
+    let publish_started = Instant::now();
+    let deadline = publish_started + timeout_secs();
     loop {
         let status_a = network_a.tor_status();
         let status_b = network_b.tor_status();
@@ -121,7 +145,11 @@ fn main() {
         ))
     });
     // diagnostic-guard-allow: external reachability probe result marker
-    println!("TWO_INSTANCE published=true onion_shape=valid");
+    println!(
+        "TWO_INSTANCE published=true onion_shape=valid elapsed_ms={}",
+        publish_started.elapsed().as_millis()
+    );
+    let dial_started = Instant::now();
     if let Err(error) = network_a.dial(target) {
         fail(&format!("onion dial was rejected: {error}"));
     }
@@ -151,10 +179,51 @@ fn main() {
 
     // diagnostic-guard-allow: external reachability probe result marker
     println!("TWO_INSTANCE connected a_sees_b={a_sees_b} b_sees_a={b_sees_a}");
-    if a_sees_b && b_sees_a {
-        // diagnostic-guard-allow: external reachability probe result marker
-        println!("TWO_INSTANCE result=PASS");
-    } else {
+    if !(a_sees_b && b_sees_a) {
         fail("mutual authenticated onion connection was not observed");
     }
+    // diagnostic-guard-allow: external reachability probe result marker
+    println!(
+        "TWO_INSTANCE connect_elapsed_ms={}",
+        dial_started.elapsed().as_millis()
+    );
+
+    // Distinct synthetic payloads verify bidirectional delivery over the actual
+    // network request path. This is not a controller/MLS message test.
+    let payload_a = b"synthetic probe A to B".to_vec();
+    let payload_b = b"synthetic probe B to A".to_vec();
+    let started = Instant::now();
+    network_a
+        .send_message(expected_a, payload_a.clone())
+        .expect("A send queued");
+    network_b
+        .send_message(expected_b, payload_b.clone())
+        .expect("B send queued");
+    let mut a_received = false;
+    let mut b_received = false;
+    while started.elapsed() < timeout_secs() && !(a_received && b_received) {
+        while let Some(event) = network_a.poll_message_event() {
+            if matches!(event, MessageEvent::RequestReceived { peer, bytes, .. } if peer == expected_a && bytes == payload_b)
+            {
+                a_received = true;
+            }
+        }
+        while let Some(event) = network_b.poll_message_event() {
+            if matches!(event, MessageEvent::RequestReceived { peer, bytes, .. } if peer == expected_b && bytes == payload_a)
+            {
+                b_received = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !(a_received && b_received) {
+        fail("bidirectional synthetic payload delivery not observed");
+    }
+    // diagnostic-guard-allow: external reachability probe result marker
+    println!(
+        "TWO_INSTANCE bidirectional=true elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    // diagnostic-guard-allow: external reachability probe result marker
+    println!("TWO_INSTANCE result=PASS");
 }

@@ -389,7 +389,11 @@ impl PairwiseIdentityRecord {
         )?);
         cursor += SIGNATURE_BYTES;
         let bundle_len = u32::from_le_bytes(
-            bytes[cursor..cursor + 4]
+            bytes
+                .get(cursor..cursor + 4)
+                .ok_or_else(|| {
+                    IdentityError::InvalidPairwiseIdentity("truncated bundle length".to_owned())
+                })?
                 .try_into()
                 .expect("fixed bundle length slice"),
         ) as usize;
@@ -471,6 +475,28 @@ mod tests {
 
     fn to_hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn truncated_bundle_length_is_rejected_without_panic() {
+        let peer = Identity::generate()
+            .expect("synthetic peer")
+            .peer_id()
+            .to_bytes();
+        let mut frame = RECORD_MAGIC.to_vec();
+        frame.extend_from_slice(&[RECORD_VERSION, 0]);
+        frame.extend_from_slice(&1u64.to_le_bytes());
+        frame.extend_from_slice(&0u64.to_le_bytes());
+        frame.extend_from_slice(&[0; RELATIONSHIP_ID_BYTES]);
+        frame.extend_from_slice(&(peer.len() as u16).to_le_bytes());
+        frame.extend_from_slice(&peer);
+        frame.extend_from_slice(&[0; SIGNATURE_BYTES]);
+        for missing in 0..4 {
+            let mut truncated = frame.clone();
+            truncated.extend_from_slice(&[0; 4][..missing]);
+            assert!(matches!(PairwiseIdentityRecord::from_bytes(&truncated),
+                Err(IdentityError::InvalidPairwiseIdentity(ref message)) if message == "truncated bundle length"));
+        }
     }
 
     #[test]

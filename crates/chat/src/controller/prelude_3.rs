@@ -197,7 +197,9 @@ pub struct MessengerController {
     /// Monotonic throttle for due-key checks. Not persisted: key age itself is
     /// persisted in each encrypted conversation record.
     next_refresh_check: Option<Instant>,
-    /// Phase 2 groundwork: explicit opt-in. When false, all sends use Global.
+    next_group_retry_check: Option<Instant>,
+    last_group_retry: Option<[u8; 16]>,
+    /// Strict all-contact policy. Stored pairwise enrollments are sticky even when false.
     pairwise_routing_enabled: bool,
     /// Logical peer -> (request owner, pairwise transport peer). Only populated
     /// for activated pairwise routes with a registered worker.

@@ -3,12 +3,13 @@ fn run_worker(
     keypair: libp2p::identity::Keypair,
     identity: Identity,
     config: NetworkConfig,
+    pins: PqPinRegistry,
     mut commands: tokio_mpsc::Receiver<Command>,
     events: tokio_mpsc::Sender<ConnectionState>,
-    message_events: tokio_mpsc::Sender<MessageEvent>,
-    setup_events: tokio_mpsc::Sender<SetupEvent>,
-    file_events: tokio_mpsc::Sender<FileEvent>,
-    control_events: tokio_mpsc::Sender<ControlEvent>,
+    message_events: tokio_mpsc::Sender<QueuedProtocolEvent<MessageEvent>>,
+    setup_events: tokio_mpsc::Sender<QueuedProtocolEvent<SetupEvent>>,
+    file_events: tokio_mpsc::Sender<QueuedProtocolEvent<FileEvent>>,
+    control_events: tokio_mpsc::Sender<QueuedProtocolEvent<ControlEvent>>,
     discovery_events: tokio_mpsc::Sender<DiscoveryEvent>,
     relay_events: tokio_mpsc::Sender<RelayEvent>,
     nat_events: tokio_mpsc::Sender<NatEvent>,
@@ -33,6 +34,7 @@ fn run_worker(
         // treats worker readiness as Tor readiness, and withholds all peer
         // connections until Arti reports `ready_for_traffic()`.
         let mut tor_status_rx = tor_status_tx.subscribe();
+        let mut pins_changed = pins.subscribe();
         let mut tor_bootstrap_ready = !config.transport_mode.is_managed_tor();
         let mut tor_runtime = if config.transport_mode.is_managed_tor() {
             match tor::runtime::TorRuntime::start(&config.tor, &tor_status_tx, tor_events.clone())
@@ -57,6 +59,7 @@ fn run_worker(
             &config,
             &discovery_events,
             tor_parts,
+            pins.clone(),
         ) {
             Ok(swarm) => swarm,
             Err(error) => {
@@ -150,6 +153,7 @@ fn run_worker(
         let mut rate_limiter = RateLimiter::new(&config);
         let mut addresses = Vec::new();
         let mut connected: BTreeSet<PeerId> = BTreeSet::new();
+        let mut connection_pins: HashMap<ConnectionId, (PeerId, Arc<PinLease>)> = HashMap::new();
         let mut expected_peers: BTreeSet<PeerId> = BTreeSet::new();
         let local_peer_id = *swarm.local_peer_id();
         let mut pq = pq_auth::PqAuth::default();
@@ -255,6 +259,16 @@ fn run_worker(
                             num_established,
                             ..
                         } => {
+                            let Ok(lease) = pins.acquire(&peer_id) else {
+                                rejected_connections.insert(connection_id);
+                                let _ = swarm.close_connection(connection_id);
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(peer_id),
+                                    reason: "PQ authorization revoked before admission".to_owned(),
+                                });
+                                continue;
+                            };
+                            connection_pins.insert(connection_id, (peer_id, lease));
                             if !managed_tor_traffic_allowed(&config, tor_bootstrap_ready) {
                                 let _ = swarm.close_connection(connection_id);
                                 emit(&events, ConnectionState::Failed {
@@ -415,6 +429,7 @@ fn run_worker(
                             num_established,
                             ..
                         } => {
+                            connection_pins.remove(&connection_id);
                             let pq_pending = pq.is_pending(connection_id);
                             let pq_authenticated = pq.is_authenticated(connection_id);
                             let onion_pending = onion_binding.has_session(connection_id)
@@ -513,6 +528,11 @@ fn run_worker(
                             });
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::PqAuth(event)) => {
+                            let (_, connection) = application_event_connection(&event);
+                            if connection_pins.get(&connection).is_none_or(|(_, lease)| lease.check().is_err()) {
+                                let _ = swarm.close_connection(connection);
+                                continue;
+                            }
                             for action in pq.handle_event(event, local_peer_id, unix_time_seconds()) {
                                 match action {
                                     pq_auth::Action::Respond { channel, bytes } => {
@@ -522,6 +542,10 @@ fn run_worker(
                                         connection_id,
                                         peer,
                                     } => {
+                                        if connection_pins.get(&connection_id).is_none_or(|(_, lease)| lease.check().is_err()) {
+                                            let _ = swarm.close_connection(connection_id);
+                                            continue;
+                                        }
                                         if let Some(&hsid) =
                                             connection_onion_hsid.get(&connection_id)
                                         {
@@ -582,7 +606,7 @@ fn run_worker(
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::OnionBinding(event)) => {
                             let (event_peer, event_connection) = application_event_connection(&event);
-                            if !pq.can_receive(event_connection) {
+                            if !pq.can_receive(event_connection) || connection_pins.get(&event_connection).is_none_or(|(_, lease)| lease.check().is_err()) {
                                 pq_failed_connections.insert(event_connection);
                                 let _ = swarm.close_connection(event_connection);
                                 emit(&events, ConnectionState::Failed {
@@ -611,6 +635,10 @@ fn run_worker(
                                         connection_id,
                                         peer,
                                     } => {
+                                        if connection_pins.get(&connection_id).is_none_or(|(_, lease)| lease.check().is_err()) {
+                                            let _ = swarm.close_connection(connection_id);
+                                            continue;
+                                        }
                                         connected.insert(peer);
                                         emit_connected(&events, &connected);
                                         flush_pending_observations(
@@ -637,7 +665,7 @@ fn run_worker(
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Messages(event)) => {
                             let (event_peer, event_connection) = application_event_connection(&event);
-                            if !pq.can_receive(event_connection) {
+                            if !pq.can_receive(event_connection) || connection_pins.get(&event_connection).is_none_or(|(_, lease)| lease.check().is_err()) {
                                 pq_failed_connections.insert(event_connection);
                                 let _ = swarm.close_connection(event_connection);
                                 emit(&events, ConnectionState::Failed {
@@ -690,11 +718,12 @@ fn run_worker(
                                 &mut pending_responses,
                                 &mut inbound_by_swarm,
                                 &message_events,
+                                &connection_pins.get(&event_connection).expect("checked admission lease").1,
                             );
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Setup(event)) => {
                             let (event_peer, event_connection) = application_event_connection(&event);
-                            if !pq.can_receive(event_connection) {
+                            if !pq.can_receive(event_connection) || connection_pins.get(&event_connection).is_none_or(|(_, lease)| lease.check().is_err()) {
                                 pq_failed_connections.insert(event_connection);
                                 let _ = swarm.close_connection(event_connection);
                                 emit(&events, ConnectionState::Failed {
@@ -748,11 +777,12 @@ fn run_worker(
                                 &mut pending_setup_responses,
                                 &mut setup_inbound_by_swarm,
                                 &setup_events,
+                                &connection_pins.get(&event_connection).expect("checked admission lease").1,
                             );
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Files(event)) => {
                             let (event_peer, event_connection) = application_event_connection(&event);
-                            if !pq.can_receive(event_connection) {
+                            if !pq.can_receive(event_connection) || connection_pins.get(&event_connection).is_none_or(|(_, lease)| lease.check().is_err()) {
                                 pq_failed_connections.insert(event_connection);
                                 let _ = swarm.close_connection(event_connection);
                                 emit(&events, ConnectionState::Failed {
@@ -807,11 +837,12 @@ fn run_worker(
                                 &mut pending_file_responses,
                                 &mut file_inbound_by_swarm,
                                 &file_events,
+                                &connection_pins.get(&event_connection).expect("checked admission lease").1,
                             );
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Control(event)) => {
                             let (event_peer, event_connection) = application_event_connection(&event);
-                            if !pq.can_receive(event_connection) {
+                            if !pq.can_receive(event_connection) || connection_pins.get(&event_connection).is_none_or(|(_, lease)| lease.check().is_err()) {
                                 pq_failed_connections.insert(event_connection);
                                 let _ = swarm.close_connection(event_connection);
                                 emit(&events, ConnectionState::Failed {
@@ -865,6 +896,7 @@ fn run_worker(
                                 &mut pending_control_responses,
                                 &mut control_inbound_by_swarm,
                                 &control_events,
+                                &connection_pins.get(&event_connection).expect("checked admission lease").1,
                             );
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Identify(event)) => match event {
@@ -1085,9 +1117,25 @@ fn run_worker(
                 _ = tor_status_rx.changed(), if config.transport_mode.is_managed_tor() => {
                     tor_bootstrap_ready = tor_status_rx.borrow_and_update().bootstrap_ready;
                 }
+                _ = pins_changed.changed() => {
+                    // Revocation invalidates the lease even when the same key
+                    // has already been re-authorized before this wakeup.
+                    for (connection, (_, lease)) in &connection_pins {
+                        if lease.check().is_err() {
+                            let _ = swarm.close_connection(*connection);
+                        }
+                    }
+                }
                 command = commands.recv() => {
                     match command {
-                        Some(Command::Dial { address, expected }) => {
+                        Some(Command::Dial { address, expected, authorization }) => {
+                            if authorization.is_none_or(|lease| lease.check().is_err()) || !pins.contains(&expected) {
+                                emit(&events, ConnectionState::Failed {
+                                    peer: Some(expected),
+                                    reason: "PQ authorization revoked before dial".to_owned(),
+                                });
+                                continue;
+                            }
                             if !managed_tor_traffic_allowed(&config, tor_bootstrap_ready) {
                                 emit(&events, ConnectionState::Failed {
                                     peer: Some(expected),
@@ -1121,8 +1169,10 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendMessage { owner, id, peer, bytes }) => {
-                            if !connected.contains(&peer) {
+                        Some(Command::SendMessage { owner, id, peer, bytes, authorization }) => {
+                            if authorization.is_none_or(|lease| lease.check().is_err()) || !connected.contains(&peer) || !pins.contains(&peer)
+                                || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                            {
                                 emit_message(&message_events, MessageEvent::Failed {
                                     request_id: Some(id),
                                     response_id: None,
@@ -1153,7 +1203,9 @@ fn run_worker(
                             match pending_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
                                     inbound_by_swarm.remove(&(owner, inbound_id));
-                                    if swarm
+                                    if !pins.contains(&peer)
+                                        || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                                        || swarm
                                         .behaviour_mut()
                                         .messages
                                         .send_response(channel, bytes)
@@ -1177,8 +1229,10 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendSetup { owner, id, peer, bytes }) => {
-                            if !connected.contains(&peer) {
+                        Some(Command::SendSetup { owner, id, peer, bytes, authorization }) => {
+                            if authorization.is_none_or(|lease| lease.check().is_err()) || !connected.contains(&peer) || !pins.contains(&peer)
+                                || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                            {
                                 emit_setup(&setup_events, SetupEvent::Failed {
                                     request_id: Some(id),
                                     response_id: None,
@@ -1209,7 +1263,9 @@ fn run_worker(
                             match pending_setup_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
                                     setup_inbound_by_swarm.remove(&(owner, inbound_id));
-                                    if swarm
+                                    if !pins.contains(&peer)
+                                        || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                                        || swarm
                                         .behaviour_mut()
                                         .setup
                                         .send_response(channel, bytes)
@@ -1233,8 +1289,10 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendFile { owner, id, peer, bytes }) => {
-                            if !connected.contains(&peer) {
+                        Some(Command::SendFile { owner, id, peer, bytes, authorization }) => {
+                            if authorization.is_none_or(|lease| lease.check().is_err()) || !connected.contains(&peer) || !pins.contains(&peer)
+                                || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                            {
                                 emit_file(&file_events, FileEvent::Failed {
                                     request_id: Some(id),
                                     response_id: None,
@@ -1283,7 +1341,9 @@ fn run_worker(
                             match pending_file_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
                                     file_inbound_by_swarm.remove(&(owner, inbound_id));
-                                    if swarm
+                                    if !pins.contains(&peer)
+                                        || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                                        || swarm
                                         .behaviour_mut()
                                         .files
                                         .send_response(channel, bytes)
@@ -1307,8 +1367,10 @@ fn run_worker(
                                 }
                             }
                         }
-                        Some(Command::SendControl { owner, id, peer, bytes }) => {
-                            if !connected.contains(&peer) {
+                        Some(Command::SendControl { owner, id, peer, bytes, authorization }) => {
+                            if authorization.is_none_or(|lease| lease.check().is_err()) || !connected.contains(&peer) || !pins.contains(&peer)
+                                || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                            {
                                 emit_control(&control_events, ControlEvent::Failed {
                                     request_id: Some(id),
                                     response_id: None,
@@ -1339,7 +1401,9 @@ fn run_worker(
                             match pending_control_responses.remove(&(owner, id)) {
                                 Some((peer, inbound_id, channel)) => {
                                     control_inbound_by_swarm.remove(&(owner, inbound_id));
-                                    if swarm
+                                    if !pins.contains(&peer)
+                                        || !connection_pins.values().any(|(remote, lease)| *remote == peer && lease.check().is_ok())
+                                        || swarm
                                         .behaviour_mut()
                                         .control
                                         .send_response(channel, bytes)

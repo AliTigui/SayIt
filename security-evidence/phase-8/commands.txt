@@ -1,0 +1,48 @@
+$ python3 -m unittest discover -s scripts -p test_*.py
+.Cannot validate dependency policy: fuzz/Cargo.lock: empty or invalid package inventory
+...Cannot validate dependency policy: [Errno 2] No such file or directory: '/tmp/tmpqtq2irp_/fuzz/Cargo.lock'
+...........................Signature Verified Successfully
+..Signature Verified Successfully
+..40B73157147F0000:error:030000EA:digital envelope routines:EVP_DigestVerify:provider signature failure:../crypto/evp/m_sigver.c:779:ED25519 digest_verify:
+Signature Verification Failure
+.Signature Verified Successfully
+.Signature Verified Successfully
+Signature Verified Successfully
+Signature Verified Successfully
+Signature Verified Successfully
+.Signature Verified Successfully
+.Signature Verified Successfully
+..Signature Verified Successfully
+.40374524647F0000:error:030000EA:digital envelope routines:EVP_DigestVerify:provider signature failure:../crypto/evp/m_sigver.c:779:ED25519 digest_verify:
+Signature Verification Failure
+......
+----------------------------------------------------------------------
+Ran 48 tests in 2.252s
+
+OK
+exit=0
+$ python3 scripts/check_diagnostics.py
+Diagnostic guard passed: 170 Rust source file(s) checked.
+exit=0
+$ python3 scripts/list_fuzz_targets.py
+fuzz_channel
+fuzz_contact_uri
+fuzz_envelope
+fuzz_file
+fuzz_identity_certificates
+fuzz_identity_export
+fuzz_pairwise_identity
+fuzz_pairwise_lifecycle
+fuzz_pairwise_routes
+fuzz_pq_proof
+fuzz_setup
+fuzz_trust_contact
+fuzz_v3_envelope
+fuzz_v4_envelope
+fuzz_vault_db
+exit=0
+$ command -v cargo rustc rustup
+exit=1
+$ sha256sum Cargo.lock fuzz/Cargo.lock
+d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee  Cargo.lock
+45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870  fuzz/Cargo.lock

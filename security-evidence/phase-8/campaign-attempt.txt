@@ -1,0 +1,15 @@
+fuzz_channel: FAILED_OR_BLOCKED
+fuzz_contact_uri: FAILED_OR_BLOCKED
+fuzz_envelope: FAILED_OR_BLOCKED
+fuzz_file: FAILED_OR_BLOCKED
+fuzz_identity_certificates: FAILED_OR_BLOCKED
+fuzz_identity_export: FAILED_OR_BLOCKED
+fuzz_pairwise_identity: FAILED_OR_BLOCKED
+fuzz_pairwise_lifecycle: FAILED_OR_BLOCKED
+fuzz_pairwise_routes: FAILED_OR_BLOCKED
+fuzz_pq_proof: FAILED_OR_BLOCKED
+fuzz_setup: FAILED_OR_BLOCKED
+fuzz_trust_contact: FAILED_OR_BLOCKED
+fuzz_v3_envelope: FAILED_OR_BLOCKED
+fuzz_v4_envelope: FAILED_OR_BLOCKED
+fuzz_vault_db: FAILED_OR_BLOCKED

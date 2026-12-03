@@ -19,8 +19,11 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
+
+use futures::task::AtomicWaker;
 
 use hkdf::Hkdf;
 use libp2p::PeerId;
@@ -39,7 +42,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::traffic_shaping::{RECORD_BYTES, ScheduledStream, TrafficShapingConfig};
+
 const PQ_NOISE_PROTOCOL: &str = "/p2p-messenger/noise-pq/1";
+const SHAPED_PQ_PROTOCOL: &str = "/p2p-messenger/noise-pq/tor-shaped/2";
 const PQ_TRANSPORT_DOMAIN: &[u8] = b"p2p-messenger/pq-transport/challenge/v1";
 const EK_BYTES: usize = 1184;
 const CIPHERTEXT_BYTES: usize = 1088;
@@ -69,6 +75,140 @@ impl PqTransportConfig {
         }
         self.application_keys.insert(peer, key);
         Ok(())
+    }
+}
+
+// The registry is shared only by the controller and one transport worker.
+// Every successful handshake holds a distinct revocable lease. Replacing or
+// removing a key invalidates old leases even if the same key is later restored.
+#[derive(Clone)]
+pub(crate) struct PqPinRegistry(
+    Arc<Mutex<BTreeMap<PeerId, PinEntry>>>,
+    tokio::sync::watch::Sender<()>,
+);
+
+impl Default for PqPinRegistry {
+    fn default() -> Self {
+        Self(
+            Arc::new(Mutex::new(BTreeMap::new())),
+            tokio::sync::watch::channel(()).0,
+        )
+    }
+}
+
+struct PinEntry {
+    key: [u8; PQ_PUBLIC_KEY_BYTES],
+    leases: Vec<Weak<PinLease>>,
+}
+
+pub(crate) struct PinLease {
+    key: [u8; PQ_PUBLIC_KEY_BYTES],
+    valid: AtomicBool,
+    read: AtomicWaker,
+    write: AtomicWaker,
+    outer: AtomicWaker,
+}
+
+impl PinLease {
+    pub(crate) fn check(&self) -> io::Result<()> {
+        if self.valid.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "PQ authorization revoked",
+            ))
+        }
+    }
+
+    fn poll_check(&self, waker: &AtomicWaker, cx: &Context<'_>) -> io::Result<()> {
+        waker.register(cx.waker());
+        self.check()
+    }
+}
+
+impl PqPinRegistry {
+    pub(crate) fn new(config: &PqTransportConfig) -> Self {
+        let registry = Self::default();
+        for (peer, key) in &config.application_keys {
+            registry.set(*peer, Some(*key));
+        }
+        registry
+    }
+
+    pub(crate) fn contains(&self, peer: &PeerId) -> bool {
+        self.0.lock().expect("PQ pin registry").contains_key(peer)
+    }
+
+    pub(crate) fn set(&self, peer: PeerId, key: Option<[u8; PQ_PUBLIC_KEY_BYTES]>) {
+        let revoked = {
+            let mut entries = self.0.lock().expect("PQ pin registry");
+            if entries.get(&peer).map(|entry| entry.key) == key {
+                return;
+            }
+            let revoked = entries
+                .remove(&peer)
+                .map(|entry| entry.leases)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|lease| lease.upgrade())
+                .collect::<Vec<_>>();
+            for lease in &revoked {
+                lease.valid.store(false, Ordering::Release);
+            }
+            if let Some(key) = key {
+                entries.insert(
+                    peer,
+                    PinEntry {
+                        key,
+                        leases: Vec::new(),
+                    },
+                );
+            }
+            revoked
+        };
+        // Also wake the swarm to close revoked idle/admitted connections.
+        self.1.send_replace(());
+        // Never wake another task while holding the registry mutex.
+        for lease in revoked {
+            lease.read.wake();
+            lease.write.wake();
+            lease.outer.wake();
+        }
+    }
+
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.1.subscribe()
+    }
+
+    pub(crate) fn clear(&self) {
+        let peers = self
+            .0
+            .lock()
+            .expect("PQ pin registry")
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for peer in peers {
+            self.set(peer, None);
+        }
+    }
+
+    pub(crate) fn acquire(&self, peer: &PeerId) -> Result<Arc<PinLease>, PqTransportError> {
+        let mut entries = self.0.lock().expect("PQ pin registry");
+        let entry = entries
+            .get_mut(peer)
+            .ok_or_else(|| PqTransportError::UnpinnedPeer(peer.to_string()))?;
+        entry.leases.retain(|lease| lease.strong_count() != 0);
+        let lease = Arc::new(PinLease {
+            key: entry.key,
+            valid: AtomicBool::new(true),
+            read: AtomicWaker::new(),
+            write: AtomicWaker::new(),
+            outer: AtomicWaker::new(),
+        });
+        entry.leases.push(Arc::downgrade(&lease));
+        Ok(lease)
     }
 }
 
@@ -197,27 +337,47 @@ async fn read_message<T: AsyncRead + Unpin>(io: &mut T) -> Result<(u8, Vec<u8>),
 pub(crate) struct PqNoiseConfig {
     noise: libp2p::noise::Config,
     identity: Identity,
-    pins: Arc<BTreeMap<PeerId, [u8; PQ_PUBLIC_KEY_BYTES]>>,
+    pins: PqPinRegistry,
+    shaping: Option<TrafficShapingConfig>,
 }
 
 impl PqNoiseConfig {
     pub(crate) fn new(
         keypair: &Keypair,
         identity: Identity,
-        config: PqTransportConfig,
+        pins: PqPinRegistry,
     ) -> Result<Self, String> {
         let noise = libp2p::noise::Config::new(keypair).map_err(|error| error.to_string())?;
         Ok(Self {
             noise,
             identity,
-            pins: Arc::new(config.application_keys),
+            pins,
+            shaping: None,
         })
     }
 
-    fn pin(&self, peer: &PeerId) -> Result<&[u8; PQ_PUBLIC_KEY_BYTES], PqTransportError> {
-        self.pins
-            .get(peer)
-            .ok_or_else(|| PqTransportError::UnpinnedPeer(peer.to_string()))
+    pub(crate) fn with_traffic_shaping(mut self, profile: TrafficShapingConfig) -> Self {
+        self.shaping = Some(profile);
+        self
+    }
+
+    fn finish<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        &self,
+        mut stream: PqStream<T>,
+        lease: Arc<PinLease>,
+    ) -> Result<PqConnection<T>, PqTransportError> {
+        lease.check()?;
+        stream.lease = Some(Arc::clone(&lease));
+        match self.shaping {
+            Some(profile) => {
+                stream.fixed_records = true;
+                Ok(PqConnection::Shaped(
+                    Box::new(ScheduledStream::new(stream, profile)?),
+                    lease,
+                ))
+            }
+            None => Ok(PqConnection::Raw(Box::new(stream), lease)),
+        }
     }
 
     fn sign(&self, transcript: &[u8]) -> Result<Vec<u8>, PqTransportError> {
@@ -228,13 +388,14 @@ impl PqNoiseConfig {
 
     fn verify(
         &self,
-        peer: &PeerId,
+        lease: &PinLease,
         transcript: &[u8],
         signature: &[u8],
     ) -> Result<(), PqTransportError> {
+        lease.check()?;
         verify_pq_role_signature_with_key(
             IdentityRole::Application,
-            self.pin(peer)?,
+            &lease.key,
             transcript,
             signature,
         )?;
@@ -244,13 +405,13 @@ impl PqNoiseConfig {
     async fn inbound<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         self,
         socket: T,
-    ) -> Result<(PeerId, PqStream<NoiseOutput<T>>), PqTransportError> {
+    ) -> Result<(PeerId, PqConnection<NoiseOutput<T>>), PqTransportError> {
         let noise = self.noise.clone();
         let (remote, mut io) = noise
             .upgrade_inbound(socket, "/noise")
             .await
             .map_err(|error| PqTransportError::Noise(error.to_string()))?;
-        self.pin(&remote)?;
+        let lease = self.pins.acquire(&remote)?;
 
         let (decapsulation_key, encapsulation_key) = MlKem768::generate_keypair();
         let ek = encapsulation_key.to_bytes();
@@ -285,7 +446,7 @@ impl PqNoiseConfig {
         let signature_i = &finish[NONCE_BYTES + CIPHERTEXT_BYTES..];
         let transcript =
             full_transcript(&remote, &local, &ek_bytes, &nonce_r, &nonce_i, &ciphertext);
-        self.verify(&remote, &transcript, signature_i)?;
+        self.verify(&lease, &transcript, signature_i)?;
         let shared = decapsulation_key
             .decapsulate_slice(&ciphertext)
             .map_err(|_| {
@@ -294,20 +455,20 @@ impl PqNoiseConfig {
         let (client_key, server_key) = derive_keys(shared.as_slice(), &transcript)?;
         Ok((
             remote,
-            PqStream::new(io, server_key, client_key, transcript),
+            self.finish(PqStream::new(io, server_key, client_key, transcript), lease)?,
         ))
     }
 
     async fn outbound<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         self,
         socket: T,
-    ) -> Result<(PeerId, PqStream<NoiseOutput<T>>), PqTransportError> {
+    ) -> Result<(PeerId, PqConnection<NoiseOutput<T>>), PqTransportError> {
         let noise = self.noise.clone();
         let (remote, mut io) = noise
             .upgrade_outbound(socket, "/noise")
             .await
             .map_err(|error| PqTransportError::Noise(error.to_string()))?;
-        self.pin(&remote)?;
+        let lease = self.pins.acquire(&remote)?;
 
         let (tag, hello) = read_message(&mut io).await?;
         if tag != TAG_SERVER_HELLO || hello.len() != EK_BYTES + NONCE_BYTES + PQ_SIGNATURE_BYTES {
@@ -322,7 +483,7 @@ impl PqNoiseConfig {
         let signature_r = &hello[EK_BYTES + NONCE_BYTES..];
         let local = self.identity.peer_id();
         let responder_transcript = responder_transcript(&local, &remote, &ek_bytes, &nonce_r);
-        self.verify(&remote, &responder_transcript, signature_r)?;
+        self.verify(&lease, &responder_transcript, signature_r)?;
 
         let encoded_key =
             <ml_kem::Key<ml_kem::EncapsulationKey<MlKem768>> as TryFrom<&[u8]>>::try_from(
@@ -350,7 +511,7 @@ impl PqNoiseConfig {
         let (client_key, server_key) = derive_keys(shared.as_slice(), &transcript)?;
         Ok((
             remote,
-            PqStream::new(io, client_key, server_key, transcript),
+            self.finish(PqStream::new(io, client_key, server_key, transcript), lease)?,
         ))
     }
 }
@@ -360,7 +521,11 @@ impl UpgradeInfo for PqNoiseConfig {
     type InfoIter = std::iter::Once<Self::Info>;
 
     fn protocol_info(&self) -> Self::InfoIter {
-        std::iter::once(PQ_NOISE_PROTOCOL)
+        std::iter::once(if self.shaping.is_some() {
+            SHAPED_PQ_PROTOCOL
+        } else {
+            PQ_NOISE_PROTOCOL
+        })
     }
 }
 
@@ -368,7 +533,7 @@ impl<T> InboundConnectionUpgrade<T> for PqNoiseConfig
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    type Output = (PeerId, PqStream<NoiseOutput<T>>);
+    type Output = (PeerId, PqConnection<NoiseOutput<T>>);
     type Error = PqTransportError;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Output, Self::Error>> + Send>>;
 
@@ -381,12 +546,96 @@ impl<T> OutboundConnectionUpgrade<T> for PqNoiseConfig
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    type Output = (PeerId, PqStream<NoiseOutput<T>>);
+    type Output = (PeerId, PqConnection<NoiseOutput<T>>);
     type Error = PqTransportError;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Output, Self::Error>> + Send>>;
 
     fn upgrade_outbound(self, socket: T, _: Self::Info) -> Self::Future {
         Box::pin(self.outbound(socket))
+    }
+}
+
+/// Keep the direct v1 transport unchanged. Managed Tor negotiates only v2.
+pub(crate) enum PqConnection<T> {
+    Raw(Box<PqStream<T>>, Arc<PinLease>),
+    Shaped(Box<ScheduledStream<PqStream<T>>>, Arc<PinLease>),
+}
+
+impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for PqConnection<T> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Raw(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_read(cx, buf)
+            }
+            Self::Shaped(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_read(cx, buf)
+            }
+        }
+    }
+}
+
+impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for PqConnection<T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Raw(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_write(cx, buf)
+            }
+            Self::Shaped(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_write(cx, buf)
+            }
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Raw(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_flush(cx)
+            }
+            Self::Shaped(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_flush(cx)
+            }
+        }
+    }
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Raw(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_close(cx)
+            }
+            Self::Shaped(io, lease) => {
+                if let Err(error) = lease.poll_check(&lease.outer, cx) {
+                    return Poll::Ready(Err(error));
+                }
+                Pin::new(io.as_mut()).poll_close(cx)
+            }
+        }
     }
 }
 
@@ -408,6 +657,8 @@ pub(crate) struct PqStream<T> {
     read_frame_pos: usize,
     read_plain: Zeroizing<Vec<u8>>,
     read_plain_pos: usize,
+    fixed_records: bool,
+    lease: Option<Arc<PinLease>>,
 }
 
 impl<T> PqStream<T> {
@@ -432,6 +683,8 @@ impl<T> PqStream<T> {
             read_frame_pos: 0,
             read_plain: Zeroizing::new(Vec::new()),
             read_plain_pos: 0,
+            fixed_records: false,
+            lease: None,
         }
     }
 
@@ -440,6 +693,9 @@ impl<T> PqStream<T> {
         aad.extend_from_slice(PQ_TRANSPORT_DOMAIN);
         aad.extend_from_slice(&sequence.to_be_bytes());
         aad.extend_from_slice(&self.transcript);
+        if self.fixed_records {
+            aad.extend_from_slice(SHAPED_PQ_PROTOCOL.as_bytes());
+        }
         aad
     }
 }
@@ -473,6 +729,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for PqStream<T> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if let Some(lease) = &this.lease
+            && let Err(error) = lease.poll_check(&lease.write, cx)
+        {
+            return Poll::Ready(Err(error));
+        }
         match this.flush_pending(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
@@ -480,6 +741,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for PqStream<T> {
         }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
+        }
+        if this.fixed_records && buf.len() != RECORD_BYTES {
+            return Poll::Ready(Err(io_error("invalid fixed PQ record length")));
         }
         if buf.len() + MIN_FRAME_BYTES > MAX_FRAME_BYTES {
             return Poll::Ready(Err(io_error("PQ transport frame is too large")));
@@ -510,6 +774,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for PqStream<T> {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if let Some(lease) = &this.lease
+            && let Err(error) = lease.poll_check(&lease.write, cx)
+        {
+            return Poll::Ready(Err(error));
+        }
         match this.flush_pending(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
@@ -520,6 +789,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for PqStream<T> {
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if let Some(lease) = &this.lease
+            && let Err(error) = lease.poll_check(&lease.write, cx)
+        {
+            return Poll::Ready(Err(error));
+        }
         match this.flush_pending(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
@@ -536,6 +810,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for PqStream<T> {
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if let Some(lease) = &this.lease
+            && let Err(error) = lease.poll_check(&lease.read, cx)
+        {
+            return Poll::Ready(Err(error));
+        }
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
@@ -563,6 +842,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for PqStream<T> {
                 continue;
             }
             let length = u32::from_be_bytes(this.read_len) as usize;
+            if this.fixed_records && length != RECORD_BYTES + MIN_FRAME_BYTES {
+                return Poll::Ready(Err(io_error("invalid fixed PQ ciphertext length")));
+            }
             if !(MIN_FRAME_BYTES..=MAX_FRAME_BYTES).contains(&length) {
                 return Poll::Ready(Err(io_error("invalid PQ transport frame length")));
             }
@@ -629,6 +911,56 @@ mod tests {
     }
 
     #[test]
+    fn registry_updates_are_shared_and_old_leases_never_reactivate() {
+        let registry = PqPinRegistry::default();
+        let transport = registry.clone();
+        let remote = peer();
+        let unrelated = peer();
+        let first_key = [1u8; PQ_PUBLIC_KEY_BYTES];
+        let second_key = [2u8; PQ_PUBLIC_KEY_BYTES];
+        assert!(transport.acquire(&remote).is_err());
+        registry.set(remote, Some(first_key));
+        registry.set(unrelated, Some(second_key));
+        let old = transport.acquire(&remote).expect("new pin visible");
+        let other = transport.acquire(&unrelated).expect("unrelated pin");
+        assert_eq!(old.key, first_key);
+        registry.set(remote, Some(first_key));
+        assert!(old.check().is_ok(), "idempotent update preserves lease");
+        registry.set(remote, Some(second_key));
+        assert!(old.check().is_err(), "replacement invalidates old lease");
+        let replacement = transport.acquire(&remote).expect("replacement pin");
+        assert_eq!(replacement.key, second_key);
+        registry.set(remote, None);
+        assert!(transport.acquire(&remote).is_err());
+        assert!(replacement.check().is_err());
+        registry.set(remote, Some(first_key));
+        assert!(old.check().is_err(), "re-import must not resurrect old lease");
+        assert!(replacement.check().is_err());
+        assert!(transport.acquire(&remote).is_ok());
+        assert!(other.check().is_ok(), "unrelated contact is unaffected");
+    }
+
+    #[test]
+    fn revoked_stream_rejects_io_even_after_same_key_is_reauthorized() {
+        block_on(async {
+            let registry = PqPinRegistry::default();
+            let remote = peer();
+            let pin = [1u8; PQ_PUBLIC_KEY_BYTES];
+            registry.set(remote, Some(pin));
+            let lease = registry.acquire(&remote).expect("lease");
+            let mut stream = PqStream::new(Cursor::new(Vec::new()), key(7), key(8), transcript(9));
+            stream.lease = Some(Arc::clone(&lease));
+            let mut connection = PqConnection::Raw(Box::new(stream), lease);
+            connection.write_all(b"before revocation").await.expect("write");
+            registry.set(remote, None);
+            registry.set(remote, Some(pin));
+            assert_eq!(connection.write_all(b"after revocation").await.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert_eq!(connection.flush().await.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert_eq!(connection.read(&mut [0u8; 1]).await.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        });
+    }
+
+    #[test]
     fn pinning_rejects_wrong_length_and_zero_keys() {
         let mut config = PqTransportConfig::default();
         assert!(config.insert(peer(), b"short").is_err());
@@ -680,5 +1012,72 @@ mod tests {
             stream.read_exact(&mut second).await.map(|_| second)
         });
         assert!(result.is_err(), "replayed frame was accepted");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shaped_records_traverse_real_pq_aead() {
+        use tokio_util::compat::TokioAsyncReadCompatExt;
+        let (a, b) = tokio::io::duplex(16 * RECORD_BYTES);
+        let mut alice = PqStream::new(a.compat(), key(7), key(8), transcript(9));
+        let mut bob = PqStream::new(b.compat(), key(8), key(7), transcript(9));
+        alice.fixed_records = true;
+        bob.fixed_records = true;
+        let mut alice = ScheduledStream::new(alice, TrafficShapingConfig::MaximumPrivacy).unwrap();
+        let mut bob = ScheduledStream::new(bob, TrafficShapingConfig::MaximumPrivacy).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        let input = vec![13; 3 * RECORD_BYTES];
+        let mut output = vec![0; input.len()];
+        let (sent, received) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                async {
+                    alice.write_all(&input).await?;
+                    alice.flush().await
+                },
+                bob.read_exact(&mut output)
+            )
+        })
+        .await
+        .expect("shaped PQ round trip deadline");
+        sent.unwrap();
+        received.unwrap();
+        assert_eq!(input, output);
+    }
+
+    #[test]
+    fn fixed_pq_records_reject_v1_and_wrong_sizes() {
+        let legacy = frame(key(7), transcript(9), &[0; RECORD_BYTES]);
+        block_on(async {
+            let mut stream = PqStream::new(Cursor::new(Vec::new()), key(7), key(8), transcript(9));
+            stream.fixed_records = true;
+            assert!(stream.write_all(b"short").await.is_err());
+            // Same length, but legacy AAD must not authenticate under v2.
+            let mut receiver = PqStream::new(Cursor::new(legacy), key(8), key(7), transcript(9));
+            receiver.fixed_records = true;
+            assert!(receiver.read_exact(&mut [0; RECORD_BYTES]).await.is_err());
+        });
+    }
+
+    #[test]
+    fn shaped_real_and_dummy_have_equal_ciphertext_lengths_and_tampering_fails() {
+        block_on(async {
+            let mut stream = PqStream::new(Cursor::new(Vec::new()), key(7), key(8), transcript(9));
+            stream.fixed_records = true;
+            let dummy = [0; RECORD_BYTES];
+            let mut real = [0; RECORD_BYTES];
+            real[1] = 1;
+            real[2] = 7;
+            stream.write_all(&dummy).await.unwrap();
+            stream.write_all(&real).await.unwrap();
+            stream.flush().await.unwrap();
+            let mut wire = stream.inner.into_inner();
+            let size = 4 + MIN_FRAME_BYTES + RECORD_BYTES;
+            assert_eq!(wire.len(), size * 2);
+            assert_eq!(&wire[..4], &wire[size..size + 4]);
+            assert_ne!(&wire[4..size], &wire[size + 4..]);
+            wire[size - 1] ^= 1;
+            let mut receiver = PqStream::new(Cursor::new(wire), key(8), key(7), transcript(9));
+            receiver.fixed_records = true;
+            assert!(receiver.read_exact(&mut [0; RECORD_BYTES]).await.is_err());
+        });
     }
 }

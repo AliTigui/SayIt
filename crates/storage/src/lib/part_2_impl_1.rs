@@ -117,18 +117,17 @@ impl Session {
             &bytes,
             &self.trusted_contact_aad(),
         )?;
+        let encrypted_updated_at = self.seal_update_time(contact_metadata::TRUST_TIME, &blind_index, now_seconds()?)?;
         self.conn.execute(
-            "INSERT INTO trusted_contacts (blind_index, ciphertext, state, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO trusted_contacts (blind_index, ciphertext, encrypted_updated_at)
+             VALUES (?1, ?2, ?3)
              ON CONFLICT(blind_index) DO UPDATE SET
                  ciphertext = excluded.ciphertext,
-                 state = excluded.state,
-                 updated_at = excluded.updated_at",
+                 encrypted_updated_at = excluded.encrypted_updated_at",
             params![
                 blind_index,
                 ciphertext,
-                record.state() as u8,
-                now_seconds()?
+                encrypted_updated_at
             ],
         )?;
         Ok(())
@@ -141,17 +140,18 @@ impl Session {
         peer: &PeerId,
     ) -> Result<Option<TrustedContactRecord>, StorageError> {
         let blind_index = self.trusted_contact_blind_index(peer);
-        let ciphertext: Option<Vec<u8>> = self
+        let row: Option<(Vec<u8>, Vec<u8>)> = self
             .conn
             .query_row(
-                "SELECT ciphertext FROM trusted_contacts WHERE blind_index = ?1",
+                "SELECT ciphertext, encrypted_updated_at FROM trusted_contacts WHERE blind_index = ?1",
                 params![blind_index],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        match ciphertext {
+        match row {
             None => Ok(None),
-            Some(ciphertext) => {
+            Some((ciphertext, time)) => {
+                self.open_update_time(contact_metadata::TRUST_TIME, &blind_index, &time)?;
                 let plaintext = decrypt_bytes(
                     &self.subkeys.derive(Purpose::Db),
                     &ciphertext,
@@ -172,18 +172,18 @@ impl Session {
     /// Read all locally stored contact records, in last-update order.
     pub fn trusted_contacts(&self) -> Result<Vec<TrustedContactRecord>, StorageError> {
         let mut statement = self.conn.prepare(
-            "SELECT blind_index, ciphertext, state FROM trusted_contacts ORDER BY updated_at, blind_index",
+            "SELECT blind_index, ciphertext, encrypted_updated_at FROM trusted_contacts ORDER BY blind_index",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(2)?,
             ))
         })?;
         let mut records = Vec::new();
         for row in rows {
-            let (blind_index, ciphertext, state) = row?;
+            let (blind_index, ciphertext, encrypted_updated_at) = row?;
             let plaintext = decrypt_bytes(
                 &self.subkeys.derive(Purpose::Db),
                 &ciphertext,
@@ -192,16 +192,18 @@ impl Session {
             let record = TrustedContactRecord::from_bytes(&plaintext)
                 .map_err(|error| StorageError::TrustedContactIntegrity(error.to_string()))?;
             let expected_index = self.trusted_contact_blind_index(&record.peer());
-            if blind_index != expected_index || i64::from(record.state() as u8) != state {
+            if blind_index != expected_index {
                 return Err(StorageError::TrustedContactIntegrity(
-                    "record is bound to another blind index or state".to_owned(),
+                    "record is bound to another blind index".to_owned(),
                 ));
             }
             // Re-binding to the exact peer AAD is checked separately on the
             // single-record path; here the blind index already binds the peer.
-            records.push(record);
+            let time = self.open_update_time(contact_metadata::TRUST_TIME, &blind_index, &encrypted_updated_at)?;
+            records.push((time, blind_index, record));
         }
-        Ok(records)
+        records.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(records.into_iter().map(|(_, _, record)| record).collect())
     }
 
     fn contact_route_blind_index(&self, peer: &PeerId) -> Vec<u8> {
@@ -246,21 +248,22 @@ impl Session {
             &bytes,
             &self.contact_route_aad(),
         )?;
+        let encrypted_updated_at = self.seal_update_time(contact_metadata::CONTACT_ROUTE_TIME, &blind_index, now_seconds()?)?;
         self.conn.execute(
             "INSERT INTO contact_onion_routes
-                (blind_index, ciphertext, state, generation, updated_at)
+                (blind_index, ciphertext, state, generation, encrypted_updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(blind_index) DO UPDATE SET
                 ciphertext = excluded.ciphertext,
                 state = excluded.state,
                 generation = excluded.generation,
-                updated_at = excluded.updated_at",
+                encrypted_updated_at = excluded.encrypted_updated_at",
             params![
                 blind_index,
                 ciphertext,
                 route.state() as u8,
                 route.generation().min(i64::MAX as u64) as i64,
-                now_seconds()?,
+                encrypted_updated_at,
             ],
         )?;
         Ok(())
@@ -306,8 +309,8 @@ impl Session {
     /// Read all encrypted contact routes, in last-update order.
     pub fn contact_onion_routes(&self) -> Result<Vec<ContactOnionRoute>, StorageError> {
         let mut statement = self.conn.prepare(
-            "SELECT blind_index, ciphertext, state, generation FROM contact_onion_routes
-             ORDER BY updated_at, blind_index",
+            "SELECT blind_index, ciphertext, state, generation, encrypted_updated_at FROM contact_onion_routes
+             ORDER BY blind_index",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -315,11 +318,12 @@ impl Session {
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
             ))
         })?;
         let mut routes = Vec::new();
         for row in rows {
-            let (blind_index, ciphertext, state, generation) = row?;
+            let (blind_index, ciphertext, state, generation, encrypted_updated_at) = row?;
             let plaintext = decrypt_bytes(
                 &self.subkeys.derive(Purpose::Db),
                 &ciphertext,
@@ -337,9 +341,11 @@ impl Session {
                         .to_owned(),
                 ));
             }
-            routes.push(route);
+            let time = self.open_update_time(contact_metadata::CONTACT_ROUTE_TIME, &blind_index, &encrypted_updated_at)?;
+            routes.push((time, blind_index, route));
         }
-        Ok(routes)
+        routes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(routes.into_iter().map(|(_, _, record)| record).collect())
     }
 
     /// Persist the single explicit local rotation state.
@@ -361,18 +367,16 @@ impl Session {
             &tagged_aad(LOCAL_ONION_ROTATION_AAD, &self.profile_id),
         )?;
         self.conn.execute(
-            "INSERT INTO local_onion_rotation (id, ciphertext, state, generation, updated_at)
-             VALUES (1, ?1, ?2, ?3, ?4)
+            "INSERT INTO local_onion_rotation (id, ciphertext, state, generation)
+             VALUES (1, ?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET
                 ciphertext = excluded.ciphertext,
                 state = excluded.state,
-                generation = excluded.generation,
-                updated_at = excluded.updated_at",
+                generation = excluded.generation",
             params![
                 ciphertext,
                 rotation.state() as u8,
                 rotation.generation().min(i64::MAX as u64) as i64,
-                now_seconds()?,
             ],
         )?;
         Ok(())
@@ -406,6 +410,118 @@ impl Session {
             ));
         }
         Ok(Some(rotation))
+    }
+
+    // The encrypted singleton is intentionally mandatory. A missing marker row
+    // is an integrity failure, never permission to revert to a global route.
+    fn enrollment_index(&self, domain: &[u8], value: &[u8]) -> [u8; 32] {
+        let mut input = domain.to_vec();
+        input.extend_from_slice(value);
+        self.subkeys.blind_index(&input)
+    }
+
+    fn enrollment_peer_index(&self, peer: &PeerId) -> [u8; 32] {
+        self.enrollment_index(b"p2p-messenger/pairwise-enrollment-peer/v1", &peer.to_bytes())
+    }
+
+    fn retired_relationship_index(&self, id: &PairwiseRelationshipId) -> [u8; 32] {
+        self.enrollment_index(b"p2p-messenger/pairwise-retired-id/v1", id.as_bytes())
+    }
+
+    fn enrollment_aad(&self) -> Vec<u8> {
+        tagged_aad(b"p2p-messenger/pairwise-enrollment-ledger/v1", &self.profile_id)
+    }
+
+    fn read_enrollment(&self) -> Result<std::collections::BTreeSet<[u8; 32]>, StorageError> {
+        let ciphertext: Vec<u8> = self.conn.query_row(
+            "SELECT ledger FROM pairwise_enrollment WHERE id=1 AND length(ledger) BETWEEN 40 AND 262184",
+            [], |row| row.get(0),
+        )?;
+        let plaintext = decrypt_bytes(&self.subkeys.derive(Purpose::Identity), &ciphertext, &self.enrollment_aad())?;
+        if plaintext.len() % 32 != 0 || plaintext.len() > 8192 * 32 {
+            return Err(StorageError::PairwiseIdentityIntegrity("invalid enrollment ledger".to_owned()));
+        }
+        let mut markers = std::collections::BTreeSet::new();
+        for chunk in plaintext.chunks_exact(32) {
+            if !markers.insert(fixed::<32>(chunk, "enrollment marker")?) {
+                return Err(StorageError::PairwiseIdentityIntegrity("duplicate enrollment marker".to_owned()));
+            }
+        }
+        Ok(markers)
+    }
+
+    fn seal_enrollment(&self, markers: &std::collections::BTreeSet<[u8; 32]>) -> Result<Vec<u8>, StorageError> {
+        if markers.len() > 8192 { return Err(StorageError::PairwiseIdentityFull); }
+        let mut plaintext = Vec::with_capacity(markers.len() * 32);
+        for marker in markers { plaintext.extend_from_slice(marker); }
+        Ok(encrypt_bytes(&self.subkeys.derive(Purpose::Identity), &plaintext, &self.enrollment_aad())?)
+    }
+
+    fn update_enrollment(&self, tx: &rusqlite::Transaction<'_>, markers: &std::collections::BTreeSet<[u8; 32]>) -> Result<(), StorageError> {
+        if tx.execute("UPDATE pairwise_enrollment SET ledger=?1 WHERE id=1", params![self.seal_enrollment(markers)?])? != 1 {
+            return Err(StorageError::AuthenticationFailed);
+        }
+        Ok(())
+    }
+
+    /// V16 migration must run only on an authenticated session. Seed the
+    /// independent ledger from every existing credential, including revoked ones.
+    fn migrate_pairwise_enrollment(&self) -> Result<(), StorageError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let version: i64 = tx.query_row("SELECT MAX(version) FROM migrations", [], |row| row.get(0))?;
+        if (16..=17).contains(&version) {
+            // Validate the ledger before migration. The full V17 list read
+            // (including encrypted times) runs after the metadata migration.
+            let markers = self.read_enrollment()?;
+            {
+                let mut stmt = tx.prepare("SELECT blind_index, ciphertext, state, generation FROM pairwise_identities")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let index: Vec<u8> = row.get(0)?;
+                    let ciphertext: Vec<u8> = row.get(1)?;
+                    let record = self.decode_pairwise_identity(&index, &ciphertext, row.get(2)?, row.get(3)?)?;
+                    if markers.contains(&self.retired_relationship_index(record.relationship_id()))
+                        || !markers.contains(&self.enrollment_peer_index(&record.peer())) {
+                        return Err(StorageError::PairwiseIdentityIntegrity("credential conflicts with enrollment ledger".to_owned()));
+                    }
+                }
+            }
+            tx.commit()?;
+            return Ok(());
+        }
+        if version != 15 {
+            return Err(StorageError::InvalidProfile("unsupported enrollment migration version".to_owned()));
+        }
+        let mut markers = std::collections::BTreeSet::new();
+        {
+            let mut statement = tx.prepare("SELECT blind_index,ciphertext,state,generation FROM pairwise_identities")?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let index: Vec<u8> = row.get(0)?;
+                let ciphertext: Vec<u8> = row.get(1)?;
+                let record = self.decode_pairwise_identity(&index, &ciphertext, row.get(2)?, row.get(3)?)?;
+                markers.insert(self.enrollment_peer_index(&record.peer()));
+            }
+        }
+        tx.execute_batch("CREATE TABLE pairwise_enrollment (
+            id INTEGER PRIMARY KEY CHECK (id=1),
+            ledger BLOB NOT NULL CHECK(typeof(ledger)='blob' AND length(ledger) BETWEEN 40 AND 262184)
+        );")?;
+        tx.execute("INSERT INTO pairwise_enrollment(id,ledger) VALUES(1,?1)", params![self.seal_enrollment(&markers)?])?;
+        tx.execute("INSERT INTO migrations(version,applied_at) VALUES(16,0)", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Persistent enrollment survives credential removal. If a credential is
+    /// present but a replayed ledger omits it, do not silently downgrade.
+    pub fn pairwise_enrolled(&self, peer: &PeerId) -> Result<bool, StorageError> {
+        let markers = self.read_enrollment()?;
+        if markers.contains(&self.enrollment_peer_index(peer)) { return Ok(true); }
+        if self.pairwise_identities()?.iter().any(|record| record.peer() == *peer) {
+            return Err(StorageError::PairwiseIdentityIntegrity("credential missing from enrollment ledger".to_owned()));
+        }
+        Ok(false)
     }
 
     fn pairwise_identity_blind_index(&self, id: &PairwiseRelationshipId) -> Vec<u8> {
@@ -463,10 +579,14 @@ impl Session {
             ));
         }
         let blind_index = self.pairwise_identity_blind_index(record.relationship_id());
-        let updated_at = now_seconds()?;
+        let encrypted_updated_at = self.seal_update_time(contact_metadata::PAIRWISE_ID_TIME, &blind_index, now_seconds()?)?;
         // Serialize read-check-write so two sessions cannot race a stale
         // generation or an illegal state transition past the downgrade guard.
         let transaction = self.conn.unchecked_transaction()?;
+        let mut markers = self.read_enrollment()?;
+        if markers.contains(&self.retired_relationship_index(record.relationship_id())) {
+            return Err(StorageError::PairwiseIdentityDowngrade);
+        }
         let existing: Option<(Vec<u8>, i64, i64)> = transaction
             .query_row(
                 "SELECT ciphertext, state, generation FROM pairwise_identities
@@ -481,7 +601,12 @@ impl Session {
             is_new = false;
             let stored =
                 self.decode_pairwise_identity(&blind_index, &ciphertext, state, generation)?;
-            if record.generation() < stored.generation()
+            if !markers.contains(&self.enrollment_peer_index(&stored.peer())) {
+                return Err(StorageError::PairwiseIdentityIntegrity("credential missing from enrollment ledger".to_owned()));
+            }
+            if record.peer() != stored.peer()
+                || (stored.state() == PairwiseIdentityState::Revoked && record.state() != PairwiseIdentityState::Revoked)
+                || record.generation() < stored.generation()
                 || (record.generation() == stored.generation()
                     && (record.state() as u8) < (stored.state() as u8))
             {
@@ -504,21 +629,24 @@ impl Session {
             &self.pairwise_identity_aad(),
         )?;
         transaction.execute(
-            "INSERT INTO pairwise_identities (blind_index, ciphertext, state, generation, updated_at)
+            "INSERT INTO pairwise_identities (blind_index, ciphertext, state, generation, encrypted_updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(blind_index) DO UPDATE SET
                  ciphertext = excluded.ciphertext,
                  state = excluded.state,
                  generation = excluded.generation,
-                 updated_at = excluded.updated_at",
+                 encrypted_updated_at = excluded.encrypted_updated_at",
             params![
                 blind_index,
                 ciphertext,
                 record.state() as u8,
                 record.generation().min(i64::MAX as u64) as i64,
-                updated_at,
+                encrypted_updated_at,
             ],
         )?;
+        if markers.insert(self.enrollment_peer_index(&record.peer())) {
+            self.update_enrollment(&transaction, &markers)?;
+        }
         transaction.commit()?;
         Ok(())
     }
@@ -544,7 +672,10 @@ impl Session {
             Some((ciphertext, state, generation)) => {
                 let record =
                     self.decode_pairwise_identity(&blind_index, &ciphertext, state, generation)?;
-                if record.relationship_id() != id {
+                let markers = self.read_enrollment()?;
+                if markers.contains(&self.retired_relationship_index(id))
+                    || !markers.contains(&self.enrollment_peer_index(&record.peer()))
+                    || record.relationship_id() != id {
                     return Err(StorageError::PairwiseIdentityIntegrity(
                         "pairwise identity is bound to another relationship".to_owned(),
                     ));
@@ -557,8 +688,8 @@ impl Session {
     /// Read all pairwise credentials in last-update order.
     pub fn pairwise_identities(&self) -> Result<Vec<PairwiseIdentityRecord>, StorageError> {
         let mut statement = self.conn.prepare(
-            "SELECT blind_index, ciphertext, state, generation FROM pairwise_identities
-             ORDER BY updated_at, blind_index",
+            "SELECT blind_index, ciphertext, state, generation, encrypted_updated_at FROM pairwise_identities
+             ORDER BY blind_index",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -566,19 +697,23 @@ impl Session {
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
             ))
         })?;
+        let markers = self.read_enrollment()?;
         let mut records = Vec::new();
         for row in rows {
-            let (blind_index, ciphertext, state, generation) = row?;
-            records.push(self.decode_pairwise_identity(
-                &blind_index,
-                &ciphertext,
-                state,
-                generation,
-            )?);
+            let (blind_index, ciphertext, state, generation, encrypted_updated_at) = row?;
+            let record = self.decode_pairwise_identity(&blind_index, &ciphertext, state, generation)?;
+            if markers.contains(&self.retired_relationship_index(record.relationship_id()))
+                || !markers.contains(&self.enrollment_peer_index(&record.peer())) {
+                return Err(StorageError::PairwiseIdentityIntegrity("credential conflicts with enrollment ledger".to_owned()));
+            }
+            let time = self.open_update_time(contact_metadata::PAIRWISE_ID_TIME, &blind_index, &encrypted_updated_at)?;
+            records.push((time, blind_index, record));
         }
-        Ok(records)
+        records.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(records.into_iter().map(|(_, _, record)| record).collect())
     }
 
     /// Find the active pairwise credential for one peer, if one exists. If a
@@ -646,17 +781,25 @@ impl Session {
         }
     }
 
-    /// Explicitly delete one relationship's credential. No rotation or route
-    /// state is inferred from deletion.
-    pub fn delete_pairwise_identity(
-        &self,
-        id: &PairwiseRelationshipId,
-    ) -> Result<(), StorageError> {
-        let blind_index = self.pairwise_identity_blind_index(id);
-        self.conn.execute(
-            "DELETE FROM pairwise_identities WHERE blind_index = ?1",
-            params![blind_index],
-        )?;
+    /// Remove only an authenticated revoked credential and its bindings.
+    /// Persist both sticky enrollment and the retired relationship identifier
+    /// atomically, so a deleted relationship cannot be reimported normally.
+    pub fn delete_pairwise_identity(&self, id: &PairwiseRelationshipId) -> Result<(), StorageError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let record = self.pairwise_identity(id)?.ok_or_else(|| StorageError::PairwiseIdentityIntegrity("unknown relationship".to_owned()))?;
+        if record.state() != PairwiseIdentityState::Revoked {
+            return Err(StorageError::PairwiseIdentityDowngrade);
+        }
+        let mut markers = self.read_enrollment()?;
+        markers.insert(self.enrollment_peer_index(&record.peer()));
+        markers.insert(self.retired_relationship_index(id));
+        self.update_enrollment(&tx, &markers)?;
+        tx.execute("DELETE FROM pairwise_remote_peers WHERE blind_index=?1", params![self.pairwise_remote_peer_blind_index(id)])?;
+        tx.execute("DELETE FROM pairwise_routes WHERE blind_index=?1", params![self.pairwise_route_blind_index(id)])?;
+        if tx.execute("DELETE FROM pairwise_identities WHERE blind_index=?1", params![self.pairwise_identity_blind_index(id)])? != 1 {
+            return Err(StorageError::AuthenticationFailed);
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -736,7 +879,7 @@ impl Session {
             ));
         }
         let blind_index = self.pairwise_route_blind_index(route.relationship_id());
-        let updated_at = now_seconds()?;
+        let encrypted_updated_at = self.seal_update_time(contact_metadata::PAIRWISE_ROUTE_TIME, &blind_index, now_seconds()?)?;
         let transaction = self.conn.unchecked_transaction()?;
         let existing: Option<(Vec<u8>, i64, i64)> = transaction
             .query_row(
@@ -774,19 +917,19 @@ impl Session {
             &self.pairwise_route_aad(route.generation(), route.state() as u8),
         )?;
         transaction.execute(
-            "INSERT INTO pairwise_routes (blind_index, ciphertext, state, generation, updated_at)
+            "INSERT INTO pairwise_routes (blind_index, ciphertext, state, generation, encrypted_updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(blind_index) DO UPDATE SET
                  ciphertext = excluded.ciphertext,
                  state = excluded.state,
                  generation = excluded.generation,
-                 updated_at = excluded.updated_at",
+                 encrypted_updated_at = excluded.encrypted_updated_at",
             params![
                 blind_index,
                 ciphertext,
                 route.state() as u8,
                 route.generation().min(i64::MAX as u64) as i64,
-                updated_at,
+                encrypted_updated_at,
             ],
         )?;
         transaction.commit()?;
@@ -830,8 +973,8 @@ impl Session {
     /// Read all pairwise route bindings in last-update order.
     pub fn pairwise_routes(&self, now: u64) -> Result<Vec<PairwiseRouteRecord>, StorageError> {
         let mut statement = self.conn.prepare(
-            "SELECT blind_index, ciphertext, state, generation FROM pairwise_routes
-             ORDER BY updated_at, blind_index",
+            "SELECT blind_index, ciphertext, state, generation, encrypted_updated_at FROM pairwise_routes
+             ORDER BY blind_index",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -839,17 +982,20 @@ impl Session {
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
             ))
         })?;
         let mut records = Vec::new();
         for row in rows {
-            let (blind_index, ciphertext, state, generation) = row?;
+            let (blind_index, ciphertext, state, generation, encrypted_updated_at) = row?;
             let route = self.decode_pairwise_route(&blind_index, &ciphertext, state, generation)?;
             let credential = self.pairwise_route_credential(route.relationship_id())?;
             route.validate_with_identity(&credential, now)?;
-            records.push(route);
+            let time = self.open_update_time(contact_metadata::PAIRWISE_ROUTE_TIME, &blind_index, &encrypted_updated_at)?;
+            records.push((time, blind_index, route));
         }
-        Ok(records)
+        records.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(records.into_iter().map(|(_, _, record)| record).collect())
     }
 
     /// Strict transport-to-logical route lookup. An authenticated pairwise

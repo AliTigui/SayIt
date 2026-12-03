@@ -1,0 +1,37 @@
+# Phase 7 — Supply-chain security
+
+Status: IMPLEMENTED (candidate), local signature tests TEST_PASSED, hosted workflow and native signing BLOCKED. No production keys, certificates, attestations or releases were generated. P0 gates remain failed. The archive has no .git; no commit created.
+
+## Design and trust model
+
+SEC-012: previously a tag workflow uploaded unsigned hashes; platform signatures were optional. Now tag-only builds require the existing release-security and release-ci workflows before acquiring signing credentials. Ordinary PR/main packages have read-only workflow permissions, no production environment or signing/attestation steps. Native release jobs do not restore build caches. All checkout actions disable persistent Git credentials. Third-party `uses` references are full commit pins (not an audit of action code); actions/attest pin `1e69f48acb82d1966a394da916b4c1698aa569d6` is the v4.2.2 reference published in the official attest-build-provenance action. Existing actions and runner images still need maintenance/review. Separate CI/release job definitions deliberately trade duplication for static permission boundaries.
+
+Each matrix build records source commit/ref, workflow, run, runner/image, rustc/cargo versions, target/features, lockfile hashes and output hashes. It generates Sigstore-backed GitHub provenance attestations for each packaged output, including the target-filtered workspace SPDX and build record. Publish verifies each with gh, expected repository, workflow, source SHA and ref, GitHub-hosted runner requirement; checks build record run, target, lock hashes and actual output inventory. Attestation is provenance, not independent assurance of code correctness or compiled dependency completeness. SPDX remains a resolved workspace inventory, not binary SBOM. No SLSA level claimed. The release job assembles distinct matrix directories, rejects collisions, checks exact version-derived asset set and signs a flat JSON inventory covering all payloads, checksums, build records, NOTICE and SBOMs using OpenSSL Ed25519. The signature file and manifest itself are excluded from inventory to avoid self-reference. SHA256SUMS does not hash itself. GitHub auto-generated source archives are outside this asset inventory. No bespoke cryptographic primitive. The manifest verifier supports full or single-file verification. Verification uses an independently authenticated public key and expected source identity; never trust a public key delivered only alongside the release. There is no auto-updater found in the inspected source and packaging notice; do not add one merely to satisfy this phase. Manual rollback/freeze remains possible unless users independently establish latest approved version. No TUF/freshness protocol is implemented.
+
+## Owner setup — not performed
+
+Create protected `production-release` and `production-native-{linux-x86_64,windows-x86_64,macos-x86_64,macos-aarch64}` environments. Restrict to protected v* tags, require independent reviewers and prevent self-review/bypass where supported. Protect main, release tags and workflows with rulesets and review; enable immutable releases if available. Verify tag points to reviewed main commit. Check plan support for GitHub artifact attestations and environment controls. Do not run production on a fork or grant PRs production credentials. Native and publish environment approval controls must actually be configured server-side; YAML names alone do not protect secrets.
+
+Production-release: secret `RELEASE_ED25519_PRIVATE_KEY` (PEM), variable `RELEASE_ED25519_PUBLIC_KEY` (PEM). Generate key offline under restricted permissions, securely provision the signing identity; prefer managed signing/HSM in future. Publish trusted public key/fingerprint via independent authenticated channels. No fallback or test key. For mac environments set secrets `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_PASSWORD`; variables `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_TEAM_ID`. Candidate imports a temporary keychain, signs app and DMG, requires accepted notarization and staples both; verify actual Developer ID and team policy before use. Windows environment uses `WINDOWS_CERTIFICATE_PFX_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`, `WINDOWS_SIGNING_THUMBPRINT`; requires trusted signing identity and successful SignTool verification of EXE/MSI. Many production Windows certs require hardware/cloud signing and cannot be exported as PFX; this candidate path must be adapted to the actual provider and validated before use. No fake platform credentials. Linux .deb and archive authenticated via detached manifest and provenance, not APT repository signatures. Local development builds may be unsigned and are not production releases.
+
+Key lifecycle: designated owner and separate reviewer, least privilege, offline encrypted backup, rotation with new independently distributed fingerprint, out-of-band revocation notice for compromise, block affected release, revoke platform certs, rotate environment secrets, audit access logs, rebuild from reviewed commit. Do not silently reuse revoked keys; historical verification needs trusted issuance/revocation records. Ed25519 is classical signing, not PQ secure. No automatic revocation/freshness in verifier. Keys stored in CI secrets are accessible to trusted signing job, not HSM-isolated. Reproducible builds and independently verified platform chain remain pending.
+
+## Verification
+
+Obtain the trusted public key separately. Set REPO, TAG and COMMIT independently (do not derive trust from downloaded manifest). Obtain verifier from trusted reviewed source, not an unverified release. Download manifest, signature and desired asset into clean directory. Verify before opening or extracting the artifact:
+
+```sh
+python3 scripts/release_manifest.py verify-file downloads --key /trusted/release.pub \
+  --repo "$REPO" --tag "$TAG" --commit "$COMMIT" --asset "$ASSET"
+gh attestation verify "downloads/$ASSET" --repo "$REPO" \
+  --signer-workflow "$REPO/.github/workflows/build.yml" \
+  --source-ref "refs/tags/$TAG" --source-digest "$COMMIT" --deny-self-hosted-runners
+```
+
+Use `verify` instead of `verify-file` with every expected asset downloaded and no extra files. Also verify native platform publisher, not merely any valid signature. Do not install on any failure. For offline attestation verification, obtain bundles/trusted roots using official gh procedure in advance. GitHub attestation lookup requires network unless prepared offline. Manual verification does not guarantee freshness. No application auto-update or network call added.
+
+## Validation boundaries
+
+Run `python3 -m unittest discover -s scripts -p 'test_*.py'`. Test-only temporary Ed25519 keys and synthetic assets verify actual OpenSSL signing and tamper rejection. No production keys retained. See evidence commands. Linux package smoke uses a synthetic shell executable, not app. Native runner, signtool, codesign/notary and gh/OIDC verification require real infrastructure. No Rust toolchain. No production release or SLSA certification. Remaining P0 issues must be resolved first.
+
+References (official): https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations ; https://cli.github.com/manual/gh_attestation_verify ; https://docs.github.com/en/actions/concepts/workflows-and-actions/deployment-environments ; https://github.com/actions/attest-build-provenance/blob/main/action.yml .

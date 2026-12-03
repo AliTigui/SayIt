@@ -581,7 +581,7 @@ pub fn security_rows_with_scanner(
         },
         StatusRow {
             label: "Key agreement",
-            value: "MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65 (0x0051); setup/file signatures use ML-DSA-65 and direct QUIC negotiates X25519MLKEM768; TCP/Noise and TLS PeerId authentication remain classical".to_owned(),
+            value: "MLS 0x0051 (ML-KEM-768 / ML-DSA-65); transport uses classical Noise plus a separate pinned PQ handshake; QUIC is disabled. Independent validation pending.".to_owned(),
         },
         StatusRow {
             label: "Message metadata",

@@ -7,7 +7,7 @@ impl MessengerController {
                 peer: transport_peer,
                 bytes,
             } => {
-                let peer = self.logical_peer_for_transport(transport_peer)?;
+                let peer = self.application_peer_for_transport(transport_peer)?;
                 self.handle_file_request(response_id, peer, transport_peer, &bytes)
             }
             FileEvent::ResponseReceived {
@@ -15,7 +15,7 @@ impl MessengerController {
                 peer: transport_peer,
                 bytes,
             } => {
-                let peer = self.logical_peer_for_transport(transport_peer)?;
+                let peer = self.application_peer_for_transport(transport_peer)?;
                 self.handle_file_response(request_id, peer, transport_peer, &bytes)
             }
             FileEvent::Failed {

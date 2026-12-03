@@ -1,0 +1,90 @@
+{
+  "errors": [
+    "Cargo.lock: RUSTSEC-2026-0387: crypto-bigint 0.5.5 does not meet stable version floor 0.7.6",
+    "Cargo.lock: RUSTSEC-2023-0071: rsa 0.9.10 does not meet stable version floor 0.10.0",
+    "fuzz/Cargo.lock: RUSTSEC-2026-0387: crypto-bigint 0.5.5 does not meet stable version floor 0.7.6",
+    "fuzz/Cargo.lock: RUSTSEC-2023-0071: rsa 0.9.10 does not meet stable version floor 0.10.0"
+  ],
+  "locks": {
+    "Cargo.lock": [
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.13.8"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.5.5"
+      },
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.14.3",
+          "primefield 0.14.0",
+          "rfc6979 0.6.0"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": true,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.7.11"
+      },
+      {
+        "advisory": "RUSTSEC-2023-0071",
+        "lock_parents": [
+          "ssh-key-fork-arti 0.6.7",
+          "tor-key-forge 0.49.0",
+          "tor-llcrypto 0.49.0"
+        ],
+        "minimum_stable": "0.10.0",
+        "name": "rsa",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.9.10"
+      }
+    ],
+    "fuzz/Cargo.lock": [
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.13.8"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.5.5"
+      },
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.14.3",
+          "primefield 0.14.0",
+          "rfc6979 0.6.0"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": true,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.7.11"
+      },
+      {
+        "advisory": "RUSTSEC-2023-0071",
+        "lock_parents": [
+          "ssh-key-fork-arti 0.6.7",
+          "tor-key-forge 0.48.0",
+          "tor-llcrypto 0.48.0"
+        ],
+        "minimum_stable": "0.10.0",
+        "name": "rsa",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.9.10"
+      }
+    ]
+  },
+  "pass": false,
+  "scope": "Known advisory version floors and deny exceptions only; no runtime or full database assessment"
+}

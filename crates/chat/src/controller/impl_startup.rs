@@ -26,6 +26,27 @@ impl MessengerController {
         )
     }
 
+    /// Start with an unlocked vault and explicit file-transfer/security policy.
+    /// As with `start_with_control_log`, only verified vault contacts authorize
+    /// transport connections. Caller-supplied pins are not trusted.
+    pub fn start_with_vault_and_file_policy(
+        identity: &Identity,
+        config: NetworkConfig,
+        storage: Session,
+        file_config: FileConfig,
+        security_config: SecurityConfig,
+        transfer_timeout: Duration,
+    ) -> Result<Self, ChatError> {
+        Self::build(
+            identity,
+            config,
+            file_config,
+            security_config,
+            transfer_timeout,
+            Some(storage),
+        )
+    }
+
     /// Start with an explicit file-transfer inactivity timeout. Values below
     /// 1 ms or above [`MAX_FILE_TRANSFER_TIMEOUT`] are rejected so a caller
     /// cannot accidentally disable the lifetime bound or make it unusably
@@ -694,6 +715,8 @@ impl MessengerController {
             trust_policy: ContactTrustPolicy::default(),
             key_refresh_policy: KeyRefreshPolicy::default(),
             next_refresh_check: None,
+            next_group_retry_check: None,
+            last_group_retry: None,
             pairwise_routing_enabled: false,
             pairwise_route_owners: HashMap::new(),
             last_error: None,

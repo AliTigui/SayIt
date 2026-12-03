@@ -19,7 +19,6 @@ struct ProfileRecord {
     duress_kdf_salt: Option<Vec<u8>>,
     duress_kdf_params: Option<Vec<u8>>,
     duress_wrapped_master: Option<Vec<u8>>,
-    expires_at: i64,
 }
 
 fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
@@ -27,7 +26,7 @@ fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
         .query_row(
             "SELECT profile_id, kdf_salt, kdf_params, wrapped_master, subkey_salts,
                     encrypted_identity, mls_key_version,
-                    duress_kdf_salt, duress_kdf_params, duress_wrapped_master, expires_at
+                    duress_kdf_salt, duress_kdf_params, duress_wrapped_master
              FROM profile WHERE id = 1",
             [],
             |row| {
@@ -42,7 +41,6 @@ fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
                     row.get::<_, Option<Vec<u8>>>(7)?,
                     row.get::<_, Option<Vec<u8>>>(8)?,
                     row.get::<_, Option<Vec<u8>>>(9)?,
-                    row.get::<_, i64>(10)?,
                 ))
             },
         )
@@ -92,7 +90,6 @@ fn read_profile(conn: &Connection) -> Result<ProfileRecord, StorageError> {
         duress_kdf_salt: row.7,
         duress_kdf_params: row.8,
         duress_wrapped_master: row.9,
-        expires_at: row.10,
     })
 }
 
@@ -355,13 +352,16 @@ fn run_migrations(conn: &mut Connection) -> Result<(), StorageError> {
         [],
         |row| row.get(0),
     )?;
+    if current > metadata::VERSION {
+        return Err(StorageError::InvalidProfile("unsupported future vault schema".to_owned()));
+    }
     for (offset, sql) in MIGRATIONS.iter().enumerate() {
         let version = i64::try_from(offset + 1).expect("migration count fits in i64");
         if version > current {
             transaction.execute_batch(sql)?;
             transaction.execute(
                 "INSERT INTO migrations (version, applied_at) VALUES (?1, ?2)",
-                params![version, now_seconds()?],
+                params![version, 0i64],
             )?;
         }
     }
@@ -420,7 +420,7 @@ fn reject_vault_path_symlinks(path: &Path) -> Result<(), StorageError> {
 
 fn reject_database_symlinks(path: &Path) -> Result<(), StorageError> {
     reject_symlink(path)?;
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         let mut name = OsString::from(path.as_os_str());
         name.push(suffix);
         reject_symlink(&PathBuf::from(name))?;

@@ -1,0 +1,96 @@
+{
+  "target": "fuzz_pairwise_identity",
+  "command": [
+    "/opt/pyvenv/bin/python3",
+    "/mnt/data/phase8/p2p-main/scripts/run_locked_command.py",
+    "--fuzz",
+    "--",
+    "cargo",
+    "+nightly-2026-12-01",
+    "fuzz",
+    "run",
+    "--sanitizer",
+    "address",
+    "fuzz_pairwise_identity",
+    "/mnt/data/phase8/p2p-main/security-evidence/phase-8/blocked-campaign/fuzz_pairwise_identity/corpus",
+    "--",
+    "-max_total_time=30",
+    "-max_len=131072",
+    "-timeout=10",
+    "-rss_limit_mb=2048",
+    "-seed=12345",
+    "-print_final_stats=1",
+    "-artifact_prefix=/mnt/data/phase8/p2p-main/security-evidence/phase-8/blocked-campaign/fuzz_pairwise_identity/artifacts/"
+  ],
+  "requested_fuzz_seconds": 30,
+  "command_wall_seconds": 0.0,
+  "returncode": 127,
+  "external_timeout": false,
+  "seed": 12345,
+  "max_len": 131072,
+  "lockfile_sha256_before": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "lockfile_sha256_after": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "initial_corpus": {
+    "files": 4,
+    "bytes": 658,
+    "entries": [
+      {
+        "path": "truncated-length-0",
+        "sha256": "59339c9073daf3c1f1fc0c210d0560d8a17f8dc6bff8f8b626c8e681a0180efe"
+      },
+      {
+        "path": "truncated-length-1",
+        "sha256": "0f3704f9587d96bb71fe4e3e4e19a71aae488ba11e14d7d89169066eb6fd5ab2"
+      },
+      {
+        "path": "truncated-length-2",
+        "sha256": "5790efe1e5e4fbe4efe0a641c9ccd2dd9a13e2afd590da48a579936c31bcf762"
+      },
+      {
+        "path": "truncated-length-3",
+        "sha256": "c5722d516fc4f2eac85531a723efbcdd746df813818cfc06e054f320b5298376"
+      }
+    ]
+  },
+  "final_corpus": {
+    "files": 4,
+    "bytes": 658,
+    "entries": [
+      {
+        "path": "truncated-length-0",
+        "sha256": "59339c9073daf3c1f1fc0c210d0560d8a17f8dc6bff8f8b626c8e681a0180efe"
+      },
+      {
+        "path": "truncated-length-1",
+        "sha256": "0f3704f9587d96bb71fe4e3e4e19a71aae488ba11e14d7d89169066eb6fd5ab2"
+      },
+      {
+        "path": "truncated-length-2",
+        "sha256": "5790efe1e5e4fbe4efe0a641c9ccd2dd9a13e2afd590da48a579936c31bcf762"
+      },
+      {
+        "path": "truncated-length-3",
+        "sha256": "c5722d516fc4f2eac85531a723efbcdd746df813818cfc06e054f320b5298376"
+      }
+    ]
+  },
+  "artifacts": {
+    "files": 0,
+    "bytes": 0,
+    "entries": []
+  },
+  "reported_stats": {
+    "executed_units": null,
+    "coverage_counter_reported": null,
+    "features_reported": null,
+    "fuzzer_reported_seconds": null,
+    "done_line": false
+  },
+  "status": "FAILED_OR_BLOCKED"
+}

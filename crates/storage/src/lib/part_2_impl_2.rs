@@ -57,7 +57,7 @@ impl Session {
         }
 
         let blind_index = self.pairwise_remote_peer_blind_index(record.relationship_id());
-        let updated_at = now_seconds()?;
+        let encrypted_updated_at = self.seal_update_time(contact_metadata::REMOTE_PEER_TIME, &blind_index, now_seconds()?)?;
         let transaction = self.conn.unchecked_transaction()?;
         let existing: Option<(Vec<u8>, i64)> = transaction
             .query_row(
@@ -100,17 +100,17 @@ impl Session {
             &self.pairwise_remote_peer_aad(record.generation()),
         )?;
         transaction.execute(
-            "INSERT INTO pairwise_remote_peers (blind_index, ciphertext, generation, updated_at)
+            "INSERT INTO pairwise_remote_peers (blind_index, ciphertext, generation, encrypted_updated_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(blind_index) DO UPDATE SET
                  ciphertext = excluded.ciphertext,
                  generation = excluded.generation,
-                 updated_at = excluded.updated_at",
+                 encrypted_updated_at = excluded.encrypted_updated_at",
             params![
                 blind_index,
                 ciphertext,
                 record.generation().min(i64::MAX as u64) as i64,
-                updated_at,
+                encrypted_updated_at,
             ],
         )?;
         transaction.commit()?;
@@ -153,25 +153,28 @@ impl Session {
         now: u64,
     ) -> Result<Vec<PairwiseRemotePeerRecord>, StorageError> {
         let mut statement = self.conn.prepare(
-            "SELECT blind_index, ciphertext, generation FROM pairwise_remote_peers
-             ORDER BY updated_at, blind_index",
+            "SELECT blind_index, ciphertext, generation, encrypted_updated_at FROM pairwise_remote_peers
+             ORDER BY blind_index",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
             ))
         })?;
         let mut records = Vec::new();
         for row in rows {
-            let (blind_index, ciphertext, generation) = row?;
+            let (blind_index, ciphertext, generation, encrypted_updated_at) = row?;
             let record = self.decode_pairwise_remote_peer(&blind_index, &ciphertext, generation)?;
             let credential = self.pairwise_route_credential(record.relationship_id())?;
             record.validate_with_identity(&credential, now)?;
-            records.push(record);
+            let time = self.open_update_time(contact_metadata::REMOTE_PEER_TIME, &blind_index, &encrypted_updated_at)?;
+            records.push((time, blind_index, record));
         }
-        Ok(records)
+        records.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(records.into_iter().map(|(_, _, record)| record).collect())
     }
 
     /// Find the active local relationship binding for one remote pairwise
@@ -241,20 +244,19 @@ impl Session {
             envelope,
             &message_aad(&self.profile_id, conversation_id),
         )?;
+        let message_bi = self.subkeys.blind_index(&index_input(MESSAGE_ID_INDEX, conversation_id, message_id));
+        let conversation_bi = self.subkeys.blind_index(&index_input(CONVERSATION_INDEX, conversation_id, &[]));
+        let encrypted_time = metadata::seal_time(
+            &self.subkeys.derive(Purpose::Db), &self.profile_id, metadata::MESSAGE_TIME,
+            &message_bi, Some(&conversation_bi), now_seconds()?,
+        )?;
+        let record_auth = record_integrity::seal_record(&self.subkeys.derive(Purpose::Db), &self.profile_id,
+            &message_bi, &conversation_bi, &ciphertext, &encrypted_time)?;
         self.conn.execute(
-            "INSERT INTO messages (message_bi, conversation_bi, ciphertext, inserted_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO messages (message_bi, conversation_bi, ciphertext, encrypted_inserted_at, record_auth)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(message_bi) DO NOTHING",
-            params![
-                self.subkeys
-                    .blind_index(&index_input(MESSAGE_ID_INDEX, conversation_id, message_id))
-                    .to_vec(),
-                self.subkeys
-                    .blind_index(&index_input(CONVERSATION_INDEX, conversation_id, &[]))
-                    .to_vec(),
-                ciphertext,
-                now_seconds()?,
-            ],
+            params![message_bi.to_vec(), conversation_bi.to_vec(), ciphertext, encrypted_time, record_auth],
         )?;
         Ok(())
     }
@@ -265,30 +267,33 @@ impl Session {
         &self,
         conversation_id: &[u8; 16],
     ) -> Result<Vec<Vec<u8>>, StorageError> {
-        let conversation_bi = self
-            .subkeys
-            .blind_index(&index_input(CONVERSATION_INDEX, conversation_id, &[]))
-            .to_vec();
+        let conversation_bi = self.subkeys.blind_index(&index_input(CONVERSATION_INDEX, conversation_id, &[]));
+        let key = self.subkeys.derive(Purpose::Db);
         let mut statement = self.conn.prepare(
-            "SELECT ciphertext FROM messages WHERE conversation_bi = ?1 ORDER BY inserted_at, rowid",
+            "SELECT message_bi, ciphertext, encrypted_inserted_at, record_auth FROM messages WHERE conversation_bi = ?1 ORDER BY rowid",
         )?;
-        let rows = statement.query_map(params![conversation_bi], |row| row.get::<_, Vec<u8>>(0))?;
+        let rows = statement.query_map(params![conversation_bi.to_vec()], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, Vec<u8>>(2)?, row.get::<_, Vec<u8>>(3)?))
+        })?;
         let mut messages = Vec::new();
         for row in rows {
-            let plaintext = decrypt_bytes(
-                &self.subkeys.derive(Purpose::Db),
-                &row?,
-                &message_aad(&self.profile_id, conversation_id),
-            )?;
-            messages.push(plaintext.to_vec());
+            let (id, ciphertext, encrypted_time, record_auth) = row?;
+            let id = fixed::<32>(&id, "message blind index")?;
+            record_integrity::verify_record(&key, &self.profile_id, &id, &conversation_bi, &ciphertext, &encrypted_time, &record_auth)?;
+            let timestamp = metadata::open_time(&key, &self.profile_id, metadata::MESSAGE_TIME,
+                &id, Some(&conversation_bi), &encrypted_time)?;
+            let plaintext = decrypt_bytes(&key, &ciphertext, &message_aad(&self.profile_id, conversation_id))?;
+            messages.push((timestamp, plaintext.to_vec()));
         }
-        Ok(messages)
+        // Stable sort preserves rowid order for equal timestamps.
+        messages.sort_by_key(|(timestamp, _)| *timestamp);
+        Ok(messages.into_iter().map(|(_, message)| message).collect())
     }
 
     /// Re-wrap the same master key with a fresh salt and the new password.
     /// No application data is re-encrypted.
     pub fn expires_at_unix(&self) -> Result<i64, StorageError> {
-        Ok(read_profile(&self.conn)?.expires_at)
+        self.verified_expiry()
     }
 
     pub fn has_duress_password(&self) -> Result<bool, StorageError> {
@@ -307,11 +312,7 @@ impl Session {
                 "expires_at must be >= 0".to_owned(),
             ));
         }
-        self.conn.execute(
-            "UPDATE profile SET expires_at = ?1 WHERE id = 1",
-            params![expires_at_unix],
-        )?;
-        Ok(())
+        self.write_verified_expiry(expires_at_unix)
     }
 
     /// Configure or replace the duress password. Requires the current vault

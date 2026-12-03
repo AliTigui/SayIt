@@ -356,11 +356,11 @@ impl Vault {
                 flatten_salts(&salts),
                 encrypted_identity,
                 MLS_KEY_VERSION_DEDICATED,
-                now_seconds()?,
+                0i64, // Unused legacy creation time is removed by V17.
                 duress_kdf_salt,
                 duress_kdf_params,
                 duress_wrapped_master,
-                expires_at_unix,
+                0i64, // Legacy plaintext expiry is no longer authoritative.
             ],
         )?;
         restrict_file(&self.database_path())?;
@@ -368,7 +368,7 @@ impl Vault {
         fs::create_dir_all(&attachment_dir)?;
         restrict_directory(&attachment_dir)?;
 
-        let session = Session {
+        let mut session = Session {
             conn,
             subkeys,
             profile_id,
@@ -379,13 +379,18 @@ impl Vault {
             mls_key_version: MLS_KEY_VERSION_DEDICATED,
         };
         session.initialize_control_log()?;
+        session.migrate_private_times()?;
+        session.migrate_record_integrity(Some(expires_at_unix))?;
+        session.migrate_pairwise_enrollment()?;
+        session.migrate_contact_metadata()?;
+        session.pairwise_identities()?;
         Ok(session)
     }
 
     /// Unlock an existing vault. Argon2id runs on the calling thread, so GUI
     /// callers must dispatch this to a worker.
     ///
-    /// If the vault has an auto-delete expiry that has passed, local vault data
+    /// After successful password and policy authentication, if expiry has passed, local vault data
     /// is wiped best-effort and [`StorageError::VaultExpired`] is returned. If
     /// a duress password is configured and entered, local vault data is wiped
     /// best-effort and [`StorageError::DuressTriggered`] is returned. Wiping is
@@ -401,13 +406,6 @@ impl Vault {
         let mut conn = self.open_connection()?;
         run_migrations(&mut conn)?;
         let record = read_profile(&conn)?;
-
-        let now = now_seconds()?;
-        if record.expires_at > 0 && now >= record.expires_at {
-            drop(conn);
-            let _ = self.wipe();
-            return Err(StorageError::VaultExpired);
-        }
 
         let kek = derive_kek(password, &record.kdf_salt, record.params)?;
         let master = match unwrap_key(
@@ -445,7 +443,7 @@ impl Vault {
         fs::create_dir_all(&attachment_dir)?;
         restrict_directory(&attachment_dir)?;
 
-        let session = Session {
+        let mut session = Session {
             conn,
             subkeys,
             profile_id: record.profile_id,
@@ -457,6 +455,17 @@ impl Vault {
         };
         session.verify_control_log()?;
         session.verify_mls_state()?;
+        session.migrate_private_times()?;
+        session.migrate_record_integrity(None)?;
+        session.migrate_pairwise_enrollment()?;
+        session.migrate_contact_metadata()?;
+        session.pairwise_identities()?;
+        let expiry = session.verified_expiry()?;
+        if expiry > 0 && now_seconds()? >= expiry {
+            drop(session);
+            self.wipe()?;
+            return Err(StorageError::VaultExpired);
+        }
         Ok(session)
     }
 

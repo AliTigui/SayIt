@@ -1,0 +1,11 @@
+YAML parsed: .github/workflows/build.yml
+YAML parsed: .github/workflows/security.yml
+YAML parsed: .github/workflows/dependency-policy.yml
+YAML parsed: .github/workflows/ci.yml
+Workflow linkage assertions passed (not GitHub execution).
+TOML policy assertions passed.
+Production Rust source, root/fuzz manifests and lockfiles unchanged.
+Cargo.lock d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee
+fuzz/Cargo.lock 45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870
+Unit tests: 9 passed, exit 0; known advisory check exit 1, 4 violations; diagnostic check exit 0, 163 files; fuzz inventory exit 0, 11 targets.
+Cargo/rustc/rustup unavailable. curl -IL --max-time 8 https://static.rust-lang.org/dist/channel-rust-stable.toml: curl (6) Could not resolve host.

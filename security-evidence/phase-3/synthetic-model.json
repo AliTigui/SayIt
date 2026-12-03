@@ -1,0 +1,310 @@
+{
+  "bin_ms": 50,
+  "limitations": [
+    "No congestion, connection churn, Tor, Noise, actual Rust execution, bounded queues, acknowledgments, CPU or battery model.",
+    "Balanced jitter is discretized; high profile is approximated by 100 ms.",
+    "AUC is a naive byte-volume activity score, not a trained attack or global traffic correlation test.",
+    "Standard deviation across seeded synthetic trials is not a confidence interval or anonymity guarantee."
+  ],
+  "model_only": true,
+  "profiles": {
+    "balanced_cover": {
+      "activity_auc": {
+        "mean": 0.5070096286528044,
+        "sd_across_trials": 0.021137150562525648
+      },
+      "activity_nonzero_wire_mi_bits": {
+        "mean": 0.0,
+        "sd_across_trials": 0.0
+      },
+      "frames": {
+        "mean": 2406.5,
+        "sd_across_trials": 5.951190357119041
+      },
+      "gap_sd_ms": {
+        "mean": 40.771769065426774,
+        "sd_across_trials": 0.1505957361051525
+      },
+      "max_abs_window_correlation_lags_0_2s": {
+        "mean": 0.043629509716751155,
+        "sd_across_trials": 0.0250926969618411
+      },
+      "mean_completion_delay_ms": {
+        "mean": 128.3642564028116,
+        "sd_across_trials": 3.142268458708277
+      },
+      "mean_gap_ms": {
+        "mean": 249.26884492605706,
+        "sd_across_trials": 0.6237426807713927
+      },
+      "overhead_ratio_wire_to_application": {
+        "mean": 11.10418465034387,
+        "sd_across_trials": 1.1383302182816517
+      },
+      "unfinished_messages": {
+        "mean": 0.08333333333333333,
+        "sd_across_trials": 0.2763853991962833
+      },
+      "wire_bytes_per_second": {
+        "mean": 4283.57,
+        "sd_across_trials": 10.59311883567183
+      }
+    },
+    "batched": {
+      "activity_auc": {
+        "mean": 1.0,
+        "sd_across_trials": 0.0
+      },
+      "activity_nonzero_wire_mi_bits": {
+        "mean": 0.933348348671517,
+        "sd_across_trials": 0.02469988497200632
+      },
+      "frames": {
+        "mean": 476.4166666666667,
+        "sd_across_trials": 43.54013155188619
+      },
+      "gap_sd_ms": {
+        "mean": 2654.5433470365847,
+        "sd_across_trials": 254.9642931768815
+      },
+      "max_abs_window_correlation_lags_0_2s": {
+        "mean": 0.9495632365423059,
+        "sd_across_trials": 0.0054337322597786935
+      },
+      "mean_completion_delay_ms": {
+        "mean": 100.45035972866897,
+        "sd_across_trials": 1.8451796222662495
+      },
+      "mean_gap_ms": {
+        "mean": 1262.521807967762,
+        "sd_across_trials": 114.73519520918232
+      },
+      "overhead_ratio_wire_to_application": {
+        "mean": 2.1781189963809133,
+        "sd_across_trials": 0.04503117627879182
+      },
+      "unfinished_messages": {
+        "mean": 0,
+        "sd_across_trials": 0.0
+      },
+      "wire_bytes_per_second": {
+        "mean": 848.0216666666666,
+        "sd_across_trials": 77.50143416235743
+      }
+    },
+    "high_cover": {
+      "activity_auc": {
+        "mean": 0.5003773254492021,
+        "sd_across_trials": 0.0015772299524685817
+      },
+      "activity_nonzero_wire_mi_bits": {
+        "mean": 0.0,
+        "sd_across_trials": 0.0
+      },
+      "frames": {
+        "mean": 5999,
+        "sd_across_trials": 0.0
+      },
+      "gap_sd_ms": {
+        "mean": 0.0,
+        "sd_across_trials": 0.0
+      },
+      "max_abs_window_correlation_lags_0_2s": {
+        "mean": 0.023290188229889357,
+        "sd_across_trials": 0.006498167334930173
+      },
+      "mean_completion_delay_ms": {
+        "mean": 26.822358386755816,
+        "sd_across_trials": 0.8070848778741238
+      },
+      "mean_gap_ms": {
+        "mean": 100,
+        "sd_across_trials": 0.0
+      },
+      "overhead_ratio_wire_to_application": {
+        "mean": 27.6822918615687,
+        "sd_across_trials": 2.8513795400025352
+      },
+      "unfinished_messages": {
+        "mean": 0.08333333333333333,
+        "sd_across_trials": 0.2763853991962833
+      },
+      "wire_bytes_per_second": {
+        "mean": 10678.22,
+        "sd_across_trials": 0.0
+      }
+    },
+    "jittered": {
+      "activity_auc": {
+        "mean": 0.9606550480488529,
+        "sd_across_trials": 0.003842546954473504
+      },
+      "activity_nonzero_wire_mi_bits": {
+        "mean": 0.663679435031446,
+        "sd_across_trials": 0.013963810570539073
+      },
+      "frames": {
+        "mean": 640,
+        "sd_across_trials": 68.44827730970785
+      },
+      "gap_sd_ms": {
+        "mean": 2353.9950107136133,
+        "sd_across_trials": 235.09973615688068
+      },
+      "max_abs_window_correlation_lags_0_2s": {
+        "mean": 0.9098417420766733,
+        "sd_across_trials": 0.011387607181772303
+      },
+      "mean_completion_delay_ms": {
+        "mean": 151.286429511908,
+        "sd_across_trials": 2.928408255675681
+      },
+      "mean_gap_ms": {
+        "mean": 942.0861700981486,
+        "sd_across_trials": 99.71863308836495
+      },
+      "overhead_ratio_wire_to_application": {
+        "mean": 2.9213283067361013,
+        "sd_across_trials": 0.04974328395752466
+      },
+      "unfinished_messages": {
+        "mean": 0.16666666666666666,
+        "sd_across_trials": 0.37267799624996495
+      },
+      "wire_bytes_per_second": {
+        "mean": 1139.2,
+        "sd_across_trials": 121.83793361127995
+      }
+    },
+    "maximum_fixed": {
+      "activity_auc": {
+        "mean": 0.5003773254492021,
+        "sd_across_trials": 0.0015772299524685817
+      },
+      "activity_nonzero_wire_mi_bits": {
+        "mean": 0.0,
+        "sd_across_trials": 0.0
+      },
+      "frames": {
+        "mean": 11999,
+        "sd_across_trials": 0.0
+      },
+      "gap_sd_ms": {
+        "mean": 0.0,
+        "sd_across_trials": 0.0
+      },
+      "max_abs_window_correlation_lags_0_2s": {
+        "mean": 0.023290188229889354,
+        "sd_across_trials": 0.006498167334930175
+      },
+      "mean_completion_delay_ms": {
+        "mean": 0,
+        "sd_across_trials": 0.0
+      },
+      "mean_gap_ms": {
+        "mean": 50,
+        "sd_across_trials": 0.0
+      },
+      "overhead_ratio_wire_to_application": {
+        "mean": 55.3691982075284,
+        "sd_across_trials": 5.703234389146594
+      },
+      "unfinished_messages": {
+        "mean": 0,
+        "sd_across_trials": 0.0
+      },
+      "wire_bytes_per_second": {
+        "mean": 21358.22,
+        "sd_across_trials": 0.0
+      }
+    },
+    "padded": {
+      "activity_auc": {
+        "mean": 1.0,
+        "sd_across_trials": 0.0
+      },
+      "activity_nonzero_wire_mi_bits": {
+        "mean": 0.933348348671517,
+        "sd_across_trials": 0.02469988497200632
+      },
+      "frames": {
+        "mean": 640.1666666666666,
+        "sd_across_trials": 68.54053950440976
+      },
+      "gap_sd_ms": {
+        "mean": 2357.0852130744574,
+        "sd_across_trials": 235.89939221740315
+      },
+      "max_abs_window_correlation_lags_0_2s": {
+        "mean": 0.9596482225561732,
+        "sd_across_trials": 0.004464102822698544
+      },
+      "mean_completion_delay_ms": {
+        "mean": 0,
+        "sd_across_trials": 0.0
+      },
+      "mean_gap_ms": {
+        "mean": 942.0255754004586,
+        "sd_across_trials": 99.84377649500304
+      },
+      "overhead_ratio_wire_to_application": {
+        "mean": 2.9220463561080514,
+        "sd_across_trials": 0.049678891593172014
+      },
+      "unfinished_messages": {
+        "mean": 0,
+        "sd_across_trials": 0.0
+      },
+      "wire_bytes_per_second": {
+        "mean": 1139.4966666666667,
+        "sd_across_trials": 122.00216031784936
+      }
+    },
+    "unshaped": {
+      "activity_auc": {
+        "mean": 1.0,
+        "sd_across_trials": 0.0
+      },
+      "activity_nonzero_wire_mi_bits": {
+        "mean": 0.933348348671517,
+        "sd_across_trials": 0.02469988497200632
+      },
+      "frames": {
+        "mean": 640.1666666666666,
+        "sd_across_trials": 68.54053950440976
+      },
+      "gap_sd_ms": {
+        "mean": 2357.0852130744574,
+        "sd_across_trials": 235.89939221740315
+      },
+      "max_abs_window_correlation_lags_0_2s": {
+        "mean": 0.9995729581902771,
+        "sd_across_trials": 5.211375277648426e-05
+      },
+      "mean_completion_delay_ms": {
+        "mean": 0,
+        "sd_across_trials": 0.0
+      },
+      "mean_gap_ms": {
+        "mean": 942.0255754004586,
+        "sd_across_trials": 99.84377649500304
+      },
+      "overhead_ratio_wire_to_application": {
+        "mean": 1.1203839322741145,
+        "sd_across_trials": 0.0020466959083329226
+      },
+      "unfinished_messages": {
+        "mean": 0,
+        "sd_across_trials": 0.0
+      },
+      "wire_bytes_per_second": {
+        "mean": 436.76472222222225,
+        "sd_across_trials": 44.66167189545096
+      }
+    }
+  },
+  "seconds_per_trial": 600,
+  "seed": 20261203,
+  "trials": 12,
+  "window_seconds": 1
+}

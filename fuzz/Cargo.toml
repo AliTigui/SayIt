@@ -94,3 +94,33 @@ name = "fuzz_pq_proof"
 path = "fuzz_targets/fuzz_pq_proof.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_pairwise_identity"
+path = "fuzz_targets/fuzz_pairwise_identity.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "fuzz_pairwise_routes"
+path = "fuzz_targets/fuzz_pairwise_routes.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "fuzz_identity_certificates"
+path = "fuzz_targets/fuzz_identity_certificates.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pairwise_lifecycle"
+path = "fuzz_targets/fuzz_pairwise_lifecycle.rs"
+test = false
+doc = false
+bench = false

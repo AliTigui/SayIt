@@ -1,0 +1,27 @@
+Python 3.13.5
+Linux x86_64
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+$ python3 scripts/check_diagnostics.py
+Diagnostic guard passed: 163 Rust source file(s) checked.
+exit=0
+$ python3 scripts/list_fuzz_targets.py
+fuzz_channel
+fuzz_contact_uri
+fuzz_envelope
+fuzz_file
+fuzz_identity_export
+fuzz_pq_proof
+fuzz_setup
+fuzz_trust_contact
+fuzz_v3_envelope
+fuzz_v4_envelope
+fuzz_vault_db
+exit=0
+$ python3 scripts/security_baseline.py --check
+exit=1 (expected baseline defects)
+$ cargo check --workspace --all-targets --locked
+bash: line 62: cargo: command not found
+exit=127
+$ rustc --version
+bash: line 62: rustc: command not found
+exit=127

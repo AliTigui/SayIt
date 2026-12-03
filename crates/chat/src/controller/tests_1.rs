@@ -425,7 +425,8 @@ fn key_refresh_policy_is_bounded_and_explicit() {
     assert!(
         controller.conversations[&conversation_id]
             .pending_operation
-            .is_some()
+            .is_none(),
+        "a singleton update completes without a remote ACK"
     );
     assert!(controller.refresh_due_conversations().is_empty());
 }
@@ -437,6 +438,8 @@ fn key_refresh_never_forces_a_pending_or_non_admin_conversation() {
     let policy = KeyRefreshPolicy::new(KeyRefreshPolicy::MIN).expect("minimum policy");
     controller.set_key_refresh_policy(policy);
 
+    let remote = Identity::generate().expect("remote member").peer_id();
+    controller.connected_peers.insert(remote);
     let admin_group = MlsConversation::new(&local).expect("admin group");
     let admin_id = admin_group.id();
     controller.conversations.insert(
@@ -444,7 +447,7 @@ fn key_refresh_never_forces_a_pending_or_non_admin_conversation() {
         ConversationState::new(
             admin_group,
             local.peer_id(),
-            BTreeSet::from([local.peer_id()]),
+            BTreeSet::from([local.peer_id(), remote]),
         ),
     );
     let non_admin_group = MlsConversation::new(&local).expect("non-admin group");
@@ -478,48 +481,33 @@ fn key_refresh_never_forces_a_pending_or_non_admin_conversation() {
 }
 
 #[test]
-fn key_age_restarts_only_after_a_fully_acknowledged_update() {
+fn key_refresh_age_is_measured_from_commit_not_final_ack() {
     let (local, mut controller) = test_controller();
+    let remote = Identity::generate().expect("member").peer_id();
+    controller.connected_peers.insert(remote);
     let conversation = MlsConversation::new(&local).expect("joined group");
     let conversation_id = conversation.id();
     let old = unix_time_seconds().saturating_sub(10_000);
-    let mut state = ConversationState::new(
-        conversation,
-        local.peer_id(),
-        BTreeSet::from([local.peer_id()]),
-    );
+    let mut state = ConversationState::new(conversation, local.peer_id(),
+        BTreeSet::from([local.peer_id(), remote]));
     state.last_key_refresh = old;
     controller.conversations.insert(conversation_id, state);
-
-    controller
-        .update_member_key(conversation_id)
-        .expect("start update");
-    assert_eq!(
-        controller.conversations[&conversation_id].last_key_refresh, old,
-        "starting an Update must not claim the new key is established"
-    );
-
-    for acked in controller
-        .conversations
-        .get_mut(&conversation_id)
-        .expect("conversation")
-        .pending_operation
-        .as_mut()
-        .expect("pending update")
-        .awaited
-        .values_mut()
-    {
-        *acked = true;
-    }
-    controller
-        .finish_operation_if_ready(conversation_id)
-        .expect("finish update");
-    assert!(controller.conversations[&conversation_id].last_key_refresh > old);
-    assert!(
-        controller.conversations[&conversation_id]
-            .pending_operation
-            .is_none()
-    );
+    controller.update_member_key(conversation_id).expect("start update");
+    let state = controller.conversations.get_mut(&conversation_id).expect("state");
+    assert!(state.last_key_refresh > old);
+    assert!(state.pending_operation.is_some());
+    // Simulate a delayed ACK arriving long after the local commit was made.
+    state.last_key_refresh = old;
+    *state.pending_operation.as_mut().expect("update").awaited.get_mut(&remote).expect("member") = true;
+    controller.finish_operation_if_ready(conversation_id).expect("finish update");
+    assert_eq!(controller.conversations[&conversation_id].last_key_refresh, old);
+    assert!(controller.conversations[&conversation_id].pending_operation.is_none());
+    let bytes = controller.storage.as_ref().expect("vault").load_mls_state(
+        &conversation_id, PERSISTED_CONVERSATION_LABEL, PERSISTED_CONVERSATION_LABEL.as_bytes(),
+    ).expect("read saved snapshot").expect("saved snapshot");
+    let saved: PersistedConversation = serde_json::from_slice(&bytes).expect("decode snapshot");
+    assert!(!saved.pending_operation.is_pending());
+    assert_eq!(saved.last_key_refresh, old);
 }
 
 #[test]
@@ -597,15 +585,11 @@ fn poll_throttles_automatic_refresh_and_never_starts_two_commits_per_tick() {
     // First controller tick starts exactly one signed Update commit.
     controller.poll();
     assert!(
-        controller.conversations[&ids[0]]
-            .pending_operation
-            .is_some(),
+        controller.conversations[&ids[0]].last_key_refresh > unix_time_seconds().saturating_sub(policy.max_key_age_secs()),
         "the oldest due group must be refreshed by a controller tick"
     );
     assert!(
-        controller.conversations[&ids[1]]
-            .pending_operation
-            .is_none(),
+        controller.refresh_due_conversations().contains(&ids[1]),
         "a single tick must never start two commits"
     );
     assert_eq!(controller.refresh_due_conversations(), vec![ids[1]]);
@@ -615,9 +599,7 @@ fn poll_throttles_automatic_refresh_and_never_starts_two_commits_per_tick() {
         controller.poll();
     }
     assert!(
-        controller.conversations[&ids[1]]
-            .pending_operation
-            .is_none(),
+        controller.refresh_due_conversations().contains(&ids[1]),
         "automatic refresh is bounded by the monotonic throttle"
     );
 
@@ -625,9 +607,7 @@ fn poll_throttles_automatic_refresh_and_never_starts_two_commits_per_tick() {
     controller.next_refresh_check = Some(Instant::now() - Duration::from_secs(1));
     controller.poll();
     assert!(
-        controller.conversations[&ids[1]]
-            .pending_operation
-            .is_some()
+        !controller.refresh_due_conversations().contains(&ids[1])
     );
     assert!(controller.refresh_due_conversations().is_empty());
 }
@@ -842,4 +822,129 @@ fn excluded_parent_member_cannot_validate_a_channel_setup_scope() {
             .members
             .contains(&excluded.peer_id())
     );
+}
+
+#[test]
+fn offline_refresh_opt_in_requires_online_recipient_and_empty_delivery_state() {
+    let (local, mut controller) = test_controller();
+    let online = Identity::generate().expect("online member").peer_id();
+    let offline = Identity::generate().expect("offline member").peer_id();
+    let policy = KeyRefreshPolicy::new(KeyRefreshPolicy::MIN).expect("policy");
+    assert!(!policy.allows_offline_start());
+    controller.set_key_refresh_policy(policy.with_offline_start(true));
+    let group = MlsConversation::new(&local).expect("group");
+    let id = group.id();
+    let mut state = ConversationState::new(
+        group,
+        local.peer_id(),
+        BTreeSet::from([local.peer_id(), online, offline]),
+    );
+    state.last_key_refresh = 0;
+    controller.conversations.insert(id, state);
+    assert!(controller.refresh_due_conversations().is_empty());
+    controller.connected_peers.insert(online);
+    assert_eq!(controller.refresh_due_conversations(), vec![id]);
+    let message_id = [0x55; 16];
+    controller.offline_queue.push_back(QueuedMessage {
+        peer: offline,
+        conversation_id: id,
+        channel_id: DEFAULT_CHANNEL_ID,
+        message_id,
+        queued_at: 1,
+        expires_at: u64::MAX,
+        envelope_bytes: vec![1],
+    });
+    assert!(controller.refresh_due_conversations().is_empty());
+    controller.offline_queue.clear();
+    controller.message_conversations.insert(message_id, id);
+    controller.pending_receipts.insert(message_id, BTreeSet::from([offline]));
+    assert!(controller.refresh_due_conversations().is_empty());
+    controller.pending_receipts.clear();
+    assert_eq!(controller.refresh_due_conversations(), vec![id]);
+    controller.set_key_refresh_policy(policy);
+    assert!(controller.refresh_due_conversations().is_empty());
+}
+
+#[test]
+fn unknown_or_future_refresh_timestamp_is_due_not_fresh() {
+    let (local, mut controller) = test_controller();
+    let group = MlsConversation::new(&local).expect("group");
+    let id = group.id();
+    let state = ConversationState::new(
+        group,
+        local.peer_id(),
+        BTreeSet::from([local.peer_id()]),
+    );
+    controller.conversations.insert(id, state);
+    assert!(controller.refresh_due_conversations().is_empty());
+    assert_eq!(default_last_key_refresh(), 0);
+    for timestamp in [0, u64::MAX] {
+        controller.conversations.get_mut(&id).expect("state").last_key_refresh = timestamp;
+        assert_eq!(controller.refresh_due_conversations(), vec![id]);
+    }
+}
+
+
+#[test]
+fn refresh_manual_and_automatic_reject_pending_delivery_even_when_connected() {
+    let (local, mut controller) = test_controller();
+    let peer = Identity::generate().expect("peer").peer_id();
+    controller.connected_peers.insert(peer);
+    let group = MlsConversation::new(&local).expect("group");
+    let id = group.id();
+    let mut state = ConversationState::new(group, local.peer_id(), BTreeSet::from([local.peer_id(), peer]));
+    state.last_key_refresh = 0;
+    let epoch = state.conversation.epoch();
+    controller.conversations.insert(id, state);
+    let message_id = [0x67; 16];
+    controller.message_conversations.insert(message_id, id);
+    controller.pending_receipts.insert(message_id, BTreeSet::from([peer]));
+    assert!(controller.refresh_due_conversations().is_empty());
+    assert!(matches!(controller.update_member_key(id), Err(ChatError::KeyRefreshDeliveryPending)));
+    assert_eq!(controller.conversations[&id].conversation.epoch(), epoch);
+    controller.pending_receipts.clear();
+    controller.connected_peers.clear();
+    assert!(matches!(controller.update_member_key(id), Err(ChatError::PeerNotConnected)));
+    assert_eq!(controller.conversations[&id].conversation.epoch(), epoch);
+}
+
+#[test]
+fn refresh_group_request_never_bypasses_pairwise_route_requirement() {
+    let (_local, mut controller) = test_controller();
+    let peer = Identity::generate().expect("peer").peer_id();
+    controller.set_pairwise_routing_enabled(true);
+    let id = [0x35; 16];
+    let tx = [0x36; 16];
+    let request = GroupRequest { conversation_id: id, channel_scope: None,
+        transaction_id: tx, peer, operation: GroupOperation::Update, kind: GroupRequestKind::Commit };
+    let message = SetupMessage::GroupCommit { conversation_id: id,
+        transaction_id: tx, operation: GroupOperation::Update, target: None, commit: vec![1] };
+    assert!(matches!(controller.send_group_request(&peer, message, request), Err(ChatError::PairwiseIdentity(_))));
+    assert!(controller.group_requests.is_empty());
+}
+
+#[test]
+fn refresh_pending_retry_selection_rotates_between_groups_and_skips_offline() {
+    let (local, mut controller) = test_controller();
+    let peer = Identity::generate().expect("peer").peer_id();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let group = MlsConversation::new(&local).expect("group");
+        let id = group.id();
+        let mut state = ConversationState::new(group, local.peer_id(), BTreeSet::from([local.peer_id(), peer]));
+        state.pending_operation = Some(PendingOperation { transaction_id: [0x39; 16],
+            operation: GroupOperation::Update, target: None, commit: vec![1],
+            awaited: BTreeMap::from([(peer, false)]), welcome_target: None,
+            welcome: None, welcome_acked: true });
+        controller.conversations.insert(id, state);
+        ids.push(id);
+    }
+    ids.sort();
+    assert_eq!(controller.pending_update_retry_candidate(), None);
+    controller.connected_peers.insert(peer);
+    assert_eq!(controller.pending_update_retry_candidate(), Some(ids[0]));
+    controller.last_group_retry = Some(ids[0]);
+    assert_eq!(controller.pending_update_retry_candidate(), Some(ids[1]));
+    controller.last_group_retry = Some(ids[1]);
+    assert_eq!(controller.pending_update_retry_candidate(), Some(ids[0]));
 }

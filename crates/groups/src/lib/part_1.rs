@@ -213,6 +213,8 @@ pub enum GroupError {
     PlaintextTooLarge { len: usize, max: usize },
     #[error("MLS application padding is malformed")]
     InvalidPadding,
+    #[error("MLS ciphersuite does not match the mandatory application suite")]
+    UnsupportedCiphersuite,
     #[error("MLS group id does not match the conversation id")]
     WrongConversation,
     #[error("MLS channel group does not match its parent conversation and channel binding")]

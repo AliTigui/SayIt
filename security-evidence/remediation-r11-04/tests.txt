@@ -1,0 +1,107 @@
+test_ambiguous_edge_rejected (test_advisory_paths.AdvisoryPathTests.test_ambiguous_edge_rejected) ... ok
+test_cycles (test_advisory_paths.AdvisoryPathTests.test_cycles) ... ok
+test_missing_edge_rejected (test_advisory_paths.AdvisoryPathTests.test_missing_edge_rejected) ... ok
+test_source_disambiguation (test_advisory_paths.AdvisoryPathTests.test_source_disambiguation) ... ok
+test_versioned_edges_and_shortest_path (test_advisory_paths.AdvisoryPathTests.test_versioned_edges_and_shortest_path) ... ok
+test_altered (test_audit_inventory.AuditInventoryTests.test_altered) ... ok
+test_duplicate_claim (test_audit_inventory.AuditInventoryTests.test_duplicate_claim) ... ok
+test_missing_evidence (test_audit_inventory.AuditInventoryTests.test_missing_evidence) ... ok
+test_path_traversal (test_audit_inventory.AuditInventoryTests.test_path_traversal) ... ok
+test_stale_anchor (test_audit_inventory.AuditInventoryTests.test_stale_anchor) ... ok
+test_unexpected (test_audit_inventory.AuditInventoryTests.test_unexpected) ... ok
+test_unsupported_assurance (test_audit_inventory.AuditInventoryTests.test_unsupported_assurance) ... ok
+test_valid (test_audit_inventory.AuditInventoryTests.test_valid) ... ok
+test_duplicate_trust_index_rejected (test_contact_metadata_schema.ContactMetadataTests.test_duplicate_trust_index_rejected) ... ok
+test_full_transaction_rollback (test_contact_metadata_schema.ContactMetadataTests.test_full_transaction_rollback) ... ok
+test_preservation_and_minimization (test_contact_metadata_schema.ContactMetadataTests.test_preservation_and_minimization) ... ok
+test_reject_invalid_time_types (test_contact_metadata_schema.ContactMetadataTests.test_reject_invalid_time_types) ... ok
+test_coexisting_vulnerable_version (test_crypto_advisories.CryptoGateTests.test_coexisting_vulnerable_version) ... ok
+test_empty_lock_fails_closed (test_crypto_advisories.CryptoGateTests.test_empty_lock_fails_closed) ... Cannot validate dependency policy: fuzz/Cargo.lock: empty or invalid package inventory
+ok
+test_exception_rejected (test_crypto_advisories.CryptoGateTests.test_exception_rejected) ... ok
+test_fuzz_only_vulnerability (test_crypto_advisories.CryptoGateTests.test_fuzz_only_vulnerability) ... ok
+test_missing_lock_fails_closed (test_crypto_advisories.CryptoGateTests.test_missing_lock_fails_closed) ... Cannot validate dependency policy: [Errno 2] No such file or directory: '/tmp/tmpw7x3h8lr/fuzz/Cargo.lock'
+ok
+test_numeric_not_lexical (test_crypto_advisories.CryptoGateTests.test_numeric_not_lexical) ... ok
+test_patched (test_crypto_advisories.CryptoGateTests.test_patched) ... ok
+test_prerelease_and_malformed (test_crypto_advisories.CryptoGateTests.test_prerelease_and_malformed) ... ok
+test_removal_allowed (test_crypto_advisories.CryptoGateTests.test_removal_allowed) ... ok
+test_failure_timeout_and_artifact (test_fuzz_campaign.CampaignTests.test_failure_timeout_and_artifact) ... ok
+test_inventory_digest (test_fuzz_campaign.CampaignTests.test_inventory_digest) ... ok
+test_missing_cargo_records_no_fuzz_execution (test_fuzz_campaign.CampaignTests.test_missing_cargo_records_no_fuzz_execution) ... ok
+test_process_exit_code (test_fuzz_campaign.CampaignTests.test_process_exit_code) ... ok
+test_process_timeout (test_fuzz_campaign.CampaignTests.test_process_timeout) ... ok
+test_reported_stats (test_fuzz_campaign.CampaignTests.test_reported_stats) ... ok
+test_short_duration_is_incomplete (test_fuzz_campaign.CampaignTests.test_short_duration_is_incomplete) ... ok
+test_success_without_fuzzer_stats_is_incomplete (test_fuzz_campaign.CampaignTests.test_success_without_fuzzer_stats_is_incomplete) ... ok
+test_checksum_mismatch (test_locked_graphs.LockPolicyTests.test_checksum_mismatch) ... ok
+test_duplicate_and_empty_locks_rejected (test_locked_graphs.LockPolicyTests.test_duplicate_and_empty_locks_rejected) ... ok
+test_guard_success_failure_and_mutation (test_locked_graphs.LockPolicyTests.test_guard_success_failure_and_mutation) ... ok
+test_identical (test_locked_graphs.LockPolicyTests.test_identical) ... ok
+test_multiple_versions_detected (test_locked_graphs.LockPolicyTests.test_multiple_versions_detected) ... ok
+test_source_mismatch (test_locked_graphs.LockPolicyTests.test_source_mismatch) ... ok
+test_version_mismatch (test_locked_graphs.LockPolicyTests.test_version_mismatch) ... ok
+test_workspace_only_dependency_allowed (test_locked_graphs.LockPolicyTests.test_workspace_only_dependency_allowed) ... ok
+test_deletion_keeps_ledger_and_rolls_back_together (test_pairwise_enrollment_schema.PairwiseEnrollmentSchemaTests.test_deletion_keeps_ledger_and_rolls_back_together) ... ok
+test_migration_rollback (test_pairwise_enrollment_schema.PairwiseEnrollmentSchemaTests.test_migration_rollback) ... ok
+test_schema_bounds_and_singleton (test_pairwise_enrollment_schema.PairwiseEnrollmentSchemaTests.test_schema_bounds_and_singleton) ... ok
+test_disk_wal_and_main_file_sentinel (test_private_metadata_schema.PrivateMetadataSchemaTests.test_disk_wal_and_main_file_sentinel) ... ok
+test_legacy_sql_fails (test_private_metadata_schema.PrivateMetadataSchemaTests.test_legacy_sql_fails) ... ok
+test_reject_integer_and_wrong_length (test_private_metadata_schema.PrivateMetadataSchemaTests.test_reject_integer_and_wrong_length) ... ok
+test_rollback_after_drop_and_version_update (test_private_metadata_schema.PrivateMetadataSchemaTests.test_rollback_after_drop_and_version_update) ... ok
+test_schema_and_payload_preservation (test_private_metadata_schema.PrivateMetadataSchemaTests.test_schema_and_payload_preservation) ... ok
+test_transaction_rollback_preserves_v13 (test_private_metadata_schema.PrivateMetadataSchemaTests.test_transaction_rollback_preserves_v13) ... ok
+test_invalid_expiry_blob_rejected (test_record_integrity_schema.RecordIntegritySchemaTests.test_invalid_expiry_blob_rejected) ... ok
+test_migration_preserves_rows_and_requires_auth (test_record_integrity_schema.RecordIntegritySchemaTests.test_migration_preserves_rows_and_requires_auth) ... ok
+test_rollback_restores_v14 (test_record_integrity_schema.RecordIntegritySchemaTests.test_rollback_restores_v14) ... ok
+test_added_payload (test_release_manifest.ReleaseManifestTests.test_added_payload) ... Signature Verified Successfully
+ok
+test_incomplete_inventory (test_release_manifest.ReleaseManifestTests.test_incomplete_inventory) ... ok
+test_missing_payload (test_release_manifest.ReleaseManifestTests.test_missing_payload) ... Signature Verified Successfully
+ok
+test_missing_signature (test_release_manifest.ReleaseManifestTests.test_missing_signature) ... ok
+test_modified_manifest (test_release_manifest.ReleaseManifestTests.test_modified_manifest) ... 4097F2E1D07F0000:error:030000EA:digital envelope routines:EVP_DigestVerify:provider signature failure:../crypto/evp/m_sigver.c:779:ED25519 digest_verify:
+Signature Verification Failure
+ok
+test_modified_payload (test_release_manifest.ReleaseManifestTests.test_modified_payload) ... Signature Verified Successfully
+ok
+test_partial_download (test_release_manifest.ReleaseManifestTests.test_partial_download) ... Signature Verified Successfully
+Signature Verified Successfully
+Signature Verified Successfully
+Signature Verified Successfully
+ok
+test_symlink (test_release_manifest.ReleaseManifestTests.test_symlink) ... Signature Verified Successfully
+ok
+test_valid (test_release_manifest.ReleaseManifestTests.test_valid) ... Signature Verified Successfully
+ok
+test_wrong_algorithm (test_release_manifest.ReleaseManifestTests.test_wrong_algorithm) ... ok
+test_wrong_commit (test_release_manifest.ReleaseManifestTests.test_wrong_commit) ... Signature Verified Successfully
+ok
+test_wrong_key (test_release_manifest.ReleaseManifestTests.test_wrong_key) ... 40A7DB0D8E7F0000:error:030000EA:digital envelope routines:EVP_DigestVerify:provider signature failure:../crypto/evp/m_sigver.c:779:ED25519 digest_verify:
+Signature Verification Failure
+ok
+test_actual_subprocess (test_system_validation.SystemValidationTests.test_actual_subprocess) ... ok
+test_actual_timeout (test_system_validation.SystemValidationTests.test_actual_timeout) ... ok
+test_capture_requires_both_channels (test_system_validation.SystemValidationTests.test_capture_requires_both_channels) ... ok
+test_counts_multiple_binaries (test_system_validation.SystemValidationTests.test_counts_multiple_binaries) ... ok
+test_dropped_packets_and_unreadable_trace (test_system_validation.SystemValidationTests.test_dropped_packets_and_unreadable_trace) ... ok
+test_failed_count_overrides_exit_zero (test_system_validation.SystemValidationTests.test_failed_count_overrides_exit_zero) ... ok
+test_failed_summary_overrides_exit_zero (test_system_validation.SystemValidationTests.test_failed_summary_overrides_exit_zero) ... ok
+test_live_requires_delivery (test_system_validation.SystemValidationTests.test_live_requires_delivery) ... ok
+test_missing_tool (test_system_validation.SystemValidationTests.test_missing_tool) ... ok
+test_non_summary_text_not_counted (test_system_validation.SystemValidationTests.test_non_summary_text_not_counted) ... ok
+test_nonzero_exit (test_system_validation.SystemValidationTests.test_nonzero_exit) ... ok
+test_nonzero_tests_pass (test_system_validation.SystemValidationTests.test_nonzero_tests_pass) ... ok
+test_synthetic_leak_detectors (test_system_validation.SystemValidationTests.test_synthetic_leak_detectors) ... ok
+test_unknown_mode_rejected (test_system_validation.SystemValidationTests.test_unknown_mode_rejected) ... ok
+test_zero_tests_rejected (test_system_validation.SystemValidationTests.test_zero_tests_rejected) ... ok
+test_auc_ties_and_separation (test_traffic_shaping_model.TrafficModelTests.test_auc_ties_and_separation) ... ok
+test_batching_preserves_bytes_and_accounts_for_unfinished (test_traffic_shaping_model.TrafficModelTests.test_batching_preserves_bytes_and_accounts_for_unfinished) ... ok
+test_fixed_cover_is_independent_of_messages_in_ideal_model (test_traffic_shaping_model.TrafficModelTests.test_fixed_cover_is_independent_of_messages_in_ideal_model) ... ok
+test_random_cover_schedule_is_independent_of_messages_in_ideal_model (test_traffic_shaping_model.TrafficModelTests.test_random_cover_schedule_is_independent_of_messages_in_ideal_model) ... ok
+test_seed_reproducibility (test_traffic_shaping_model.TrafficModelTests.test_seed_reproducibility) ... ok
+
+----------------------------------------------------------------------
+Ran 86 tests in 2.896s
+
+OK

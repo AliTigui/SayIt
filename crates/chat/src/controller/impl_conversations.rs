@@ -446,34 +446,54 @@ impl MessengerController {
         }
         self.drop_all_channel_groups(conversation_id)?;
         self.prune_removed_peer_state(conversation_id, &peer);
-        self.persist_conversation(conversation_id)?;
+        self.finish_operation_if_ready(conversation_id)?;
         self.dispatch_group_operation(conversation_id)
     }
 
+    /// Check local delivery state before advancing a parent MLS epoch.
+    /// Remote buffers are not observable, so this is a conservative local guard.
+    fn refresh_delivery_clear(&self, conversation_id: [u8; 16]) -> bool {
+        !self.offline_queue.iter().any(|item| item.conversation_id == conversation_id)
+            && !self.pending_receipts.iter().any(|(message_id, peers)| {
+                !peers.is_empty() && self.message_conversations.get(message_id) == Some(&conversation_id)
+            })
+    }
+
+    fn refresh_connectivity_allows(&self, state: &ConversationState) -> bool {
+        let local = self.identity.peer_id();
+        state.members.iter().all(|member| *member == local || self.is_connected(member))
+            || (self.key_refresh_policy.allows_offline_start()
+                && state.members.iter().any(|member| *member != local && self.is_connected(member)))
+    }
+
     /// Refresh the administrator's MLS leaf key with a signed Update commit.
-    /// Every other member must acknowledge it before the operation completes.
+    /// Every other member must acknowledge before normal sends resume. The
+    /// local key age starts at commit generation, not at a delayed final ACK.
     pub fn update_member_key(&mut self, conversation_id: [u8; 16]) -> Result<(), ChatError> {
         let local = self.identity.peer_id();
         let transaction_id = random_id()?;
         {
-            let state = self
-                .conversations
-                .get_mut(&conversation_id)
+            let state = self.conversations.get(&conversation_id)
                 .ok_or(ChatError::UnknownConversation)?;
-            Self::check_admin(
-                state.admin,
-                local,
-                &state.status,
-                state.pending_operation.is_some(),
-            )?;
+            Self::check_admin(state.admin, local, &state.status, state.pending_operation.is_some())?;
+            if !state.members.contains(&local) {
+                return Err(ChatError::NotGroupMember);
+            }
+            if !self.refresh_delivery_clear(conversation_id) {
+                return Err(ChatError::KeyRefreshDeliveryPending);
+            }
+            if !self.refresh_connectivity_allows(state) {
+                return Err(ChatError::PeerNotConnected);
+            }
+        }
+        {
+            let state = self.conversations.get_mut(&conversation_id)
+                .ok_or(ChatError::UnknownConversation)?;
             let commit = state.conversation.self_update_commit()?;
-            let awaited = state
-                .members
-                .iter()
-                .copied()
+            state.last_key_refresh = unix_time_seconds();
+            let awaited = state.members.iter().copied()
                 .filter(|member| *member != local)
-                .map(|member| (member, false))
-                .collect();
+                .map(|member| (member, false)).collect();
             state.pending_operation = Some(PendingOperation {
                 transaction_id,
                 operation: GroupOperation::Update,
@@ -484,40 +504,88 @@ impl MessengerController {
                 welcome: None,
                 welcome_acked: true,
             });
-            // The local leaf changed, but the group operation is not complete
-            // until every peer acknowledges the Update. The key age is recorded
-            // in `finish_operation_if_ready`, not here.
         }
-        self.persist_conversation(conversation_id)?;
+        // A singleton has no remote ACKs to wait for. Clear its operation
+        // before persisting, or it would remain blocked indefinitely.
+        self.finish_operation_if_ready(conversation_id)?;
         self.dispatch_group_operation(conversation_id)
     }
 
-    /// Conversations whose locally recorded MLS key age has reached the policy
-    /// bound and that this local administrator can refresh now. Pending group
-    /// operations, non-joined conversations, non-admin conversations, and groups
-    /// with an offline member are excluded rather than forced. Results are
-    /// sorted for stable callers.
+    /// Retry the existing signed operation on already-connected routes. Never
+    /// generate a second commit for the same epoch or ignore an absent ACK.
+    /// Useful when transport failure occurs without a disconnect event.
+    pub fn retry_pending_group_operation(&mut self, conversation_id: [u8; 16]) -> Result<(), ChatError> {
+        let state = self.conversations.get(&conversation_id).ok_or(ChatError::UnknownConversation)?;
+        if state.admin != self.identity.peer_id() {
+            return Err(ChatError::NotAdmin);
+        }
+        if state.status != ConversationStatus::Joined {
+            return Err(ChatError::ConversationNotReady);
+        }
+        if state.pending_operation.is_none() {
+            return Ok(());
+        }
+        self.finish_operation_if_ready(conversation_id)?;
+        self.dispatch_group_operation(conversation_id)
+    }
+
+    /// Select a pending Update with actionable work. Round-robin ordering
+    /// prevents one unreachable or rejecting group from monopolizing retries.
+    fn pending_update_retry_candidate(&self) -> Option<[u8; 16]> {
+        let local = self.identity.peer_id();
+        let eligible: BTreeSet<[u8; 16]> = self.conversations.iter().filter_map(|(id, state)| {
+            let operation = state.pending_operation.as_ref()?;
+            if state.admin != local || state.status != ConversationStatus::Joined
+                || operation.operation != GroupOperation::Update {
+                return None;
+            }
+            let complete = operation.welcome_acked && operation.awaited.values().all(|acked| *acked);
+            let actionable = operation.awaited.iter().any(|(peer, acked)| {
+                !*acked && self.is_connected(peer) && !self.group_requests.values().any(|request| {
+                    request.conversation_id == *id && request.channel_scope.is_none()
+                        && request.transaction_id == operation.transaction_id
+                        && request.peer == *peer && request.kind == GroupRequestKind::Commit
+                })
+            });
+            (complete || actionable).then_some(*id)
+        }).collect();
+        eligible.iter().copied().find(|id| self.last_group_retry.is_none_or(|last| *id > last))
+            .or_else(|| eligible.iter().next().copied())
+    }
+
+    /// At most one pending Update is retried per ten seconds, independently
+    /// of the due-key check. Existing in-flight requests are not duplicated.
+    fn maybe_retry_pending_update(&mut self) {
+        let now = Instant::now();
+        if self.next_group_retry_check.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        self.next_group_retry_check = Some(now + Duration::from_secs(10));
+        if let Some(id) = self.pending_update_retry_candidate() {
+            self.last_group_retry = Some(id);
+            if let Err(error) = self.retry_pending_group_operation(id) {
+                self.last_error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Locally due refreshes. Pending operations and local deliveries always
+    /// block epoch advancement, including when every member is connected.
     pub fn refresh_due_conversations(&self) -> Vec<[u8; 16]> {
         let local = self.identity.peer_id();
         let now = unix_time_seconds();
         let max_age = self.key_refresh_policy.max_key_age_secs();
-        self.conversations
-            .iter()
-            .filter(|(_, state)| {
-                state.status == ConversationStatus::Joined
-                    && state.admin == local
-                    && state.members.contains(&local)
-                    && state.pending_operation.is_none()
-                    && state
-                        .members
-                        .iter()
-                        .all(|member| *member == local || self.is_connected(member))
-                    && now.saturating_sub(state.last_key_refresh) >= max_age
-            })
-            .map(|(conversation_id, _)| *conversation_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        self.conversations.iter().filter(|(conversation_id, state)| {
+            state.status == ConversationStatus::Joined
+                && state.admin == local
+                && state.members.contains(&local)
+                && state.pending_operation.is_none()
+                && (state.last_key_refresh == 0 || state.last_key_refresh > now
+                    || now.saturating_sub(state.last_key_refresh) >= max_age)
+                && self.refresh_delivery_clear(**conversation_id)
+                && self.refresh_connectivity_allows(state)
+        }).map(|(conversation_id, _)| *conversation_id)
+            .collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     /// Apply every currently due refresh. Refreshes are applied in the sorted
@@ -535,7 +603,7 @@ impl MessengerController {
 
     /// Refresh at most one due conversation. Callers that poll should normally
     /// use [`Self::maybe_refresh_due_key`] so a burst of transport events cannot
-    /// start a burst of commits; it never forces an offline or pending group.
+    /// start a burst of commits; offline starts require explicit policy opt-in.
     pub fn refresh_one_due_key(&mut self) -> Result<Option<[u8; 16]>, ChatError> {
         let Some(conversation_id) = self.refresh_due_conversations().into_iter().next() else {
             return Ok(None);

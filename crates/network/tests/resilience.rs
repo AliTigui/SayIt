@@ -1,6 +1,8 @@
 //! Milestone 6 resilience acceptance tests: duplicate dials, connection
 //! admission limits, and per-peer application request budgets.
 
+mod common;
+
 use std::io::Read;
 use std::net::TcpStream;
 use std::str::FromStr;
@@ -74,10 +76,8 @@ where
     }
 }
 
-fn start_listener(config: NetworkConfig) -> (Identity, Network) {
-    let identity = Identity::generate().expect("identity");
-    let network = Network::start(&identity, config).expect("network");
-    (identity, network)
+fn start_listener(identity: &Identity, config: NetworkConfig, peers: &[&Identity]) -> Network {
+    Network::start(identity, common::with_pins(config, peers)).expect("network")
 }
 
 fn listening_address(network: &mut Network) -> Multiaddr {
@@ -99,8 +99,10 @@ fn target_for(address: Multiaddr, identity: &Identity) -> Multiaddr {
 
 #[test]
 fn duplicate_dial_is_rejected_until_the_address_settles() {
-    let (_, mut alice) = start_listener(local_config());
-    let (bob_identity, mut bob) = start_listener(local_config());
+    let alice_identity = Identity::generate().expect("alice identity");
+    let bob_identity = Identity::generate().expect("bob identity");
+    let mut alice = start_listener(&alice_identity, local_config(), &[&bob_identity]);
+    let mut bob = start_listener(&bob_identity, local_config(), &[&alice_identity]);
     let target = target_for(listening_address(&mut bob), &bob_identity);
 
     alice.dial(target.clone()).expect("first dial queued");
@@ -124,9 +126,12 @@ fn total_connection_limit_blocks_an_extra_peer() {
         max_connections_per_ip: 4,
         ..local_config()
     };
-    let (_, mut alice) = start_listener(alice_config);
-    let (bob_identity, mut bob) = start_listener(local_config());
-    let (carol_identity, mut carol) = start_listener(local_config());
+    let alice_identity = Identity::generate().expect("alice identity");
+    let bob_identity = Identity::generate().expect("bob identity");
+    let carol_identity = Identity::generate().expect("carol identity");
+    let mut alice = start_listener(&alice_identity, alice_config, &[&bob_identity, &carol_identity]);
+    let mut bob = start_listener(&bob_identity, local_config(), &[&alice_identity]);
+    let mut carol = start_listener(&carol_identity, local_config(), &[&alice_identity]);
     let bob_target = target_for(listening_address(&mut bob), &bob_identity);
     let carol_target = target_for(listening_address(&mut carol), &carol_identity);
 
@@ -157,8 +162,10 @@ fn per_peer_request_budget_drops_excess_requests() {
         max_request_bytes_per_peer_per_window: 1024,
         ..local_config()
     };
-    let (alice_identity, mut alice) = start_listener(local_config());
-    let (bob_identity, mut bob) = start_listener(bob_config);
+    let alice_identity = Identity::generate().expect("alice identity");
+    let bob_identity = Identity::generate().expect("bob identity");
+    let mut alice = start_listener(&alice_identity, local_config(), &[&bob_identity]);
+    let mut bob = start_listener(&bob_identity, bob_config, &[&alice_identity]);
     let alice_swarm_peer =
         libp2p::PeerId::from_str(&alice_identity.peer_id().to_string()).expect("swarm peer id");
     let bob_swarm_peer =
@@ -214,8 +221,10 @@ fn saturated_control_traffic_does_not_block_messages() {
         max_request_bytes_per_peer_per_window: 1024,
         ..local_config()
     };
-    let (alice_identity, mut alice) = start_listener(local_config());
-    let (bob_identity, mut bob) = start_listener(bob_config);
+    let alice_identity = Identity::generate().expect("alice identity");
+    let bob_identity = Identity::generate().expect("bob identity");
+    let mut alice = start_listener(&alice_identity, local_config(), &[&bob_identity]);
+    let mut bob = start_listener(&bob_identity, bob_config, &[&alice_identity]);
     let alice_swarm_peer =
         libp2p::PeerId::from_str(&alice_identity.peer_id().to_string()).expect("swarm peer id");
     let bob_swarm_peer =
@@ -292,7 +301,9 @@ fn pending_incoming_limit_blocks_a_stalled_socket_before_noise() {
         max_pending_incoming_connections: 1,
         ..local_config()
     };
-    let (listener_identity, mut listener) = start_listener(listener_config);
+    let listener_identity = Identity::generate().expect("listener identity");
+    let peer_identity = Identity::generate().expect("peer identity");
+    let mut listener = start_listener(&listener_identity, listener_config, &[&peer_identity]);
     let listen_address = listening_address(&mut listener);
     let port = listen_address
         .iter()
@@ -307,7 +318,7 @@ fn pending_incoming_limit_blocks_a_stalled_socket_before_noise() {
     let stalled = TcpStream::connect(("127.0.0.1", port)).expect("stalled inbound socket");
     thread::sleep(Duration::from_millis(250));
 
-    let (_, mut peer) = start_listener(local_config());
+    let mut peer = start_listener(&peer_identity, local_config(), &[&listener_identity]);
     let target = target_for(listen_address.clone(), &listener_identity);
     peer.dial(target.clone()).expect("dial queued");
     thread::sleep(Duration::from_millis(500));
@@ -349,7 +360,9 @@ fn pending_incoming_per_ip_limit_drops_extra_socket_before_noise() {
         max_pending_incoming_connections: 16,
         ..local_config()
     };
-    let (listener_identity, mut listener) = start_listener(listener_config);
+    let listener_identity = Identity::generate().expect("listener identity");
+    let peer_identity = Identity::generate().expect("peer identity");
+    let mut listener = start_listener(&listener_identity, listener_config, &[&peer_identity]);
     let listen_address = listening_address(&mut listener);
     let port = listen_address
         .iter()
@@ -393,7 +406,7 @@ fn pending_incoming_per_ip_limit_drops_extra_socket_before_noise() {
     // complete Noise through the remaining slot.
     held.pop();
     thread::sleep(Duration::from_millis(150));
-    let (_, mut peer) = start_listener(local_config());
+    let mut peer = start_listener(&peer_identity, local_config(), &[&listener_identity]);
     let target = target_for(listen_address, &listener_identity);
     peer.dial(target).expect("dial queued");
     assert!(wait_until(

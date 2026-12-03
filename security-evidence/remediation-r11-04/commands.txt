@@ -1,0 +1,44 @@
+R11-04 validation, current sandbox
+cargo: not found
+rustc: not found
+rustup: not found
+rustfmt: not found
+Python 3.13.5
+SQLite 3.46.1
+$ python3 -m unittest discover -s scripts -p test_*.py -v
+
+----------------------------------------------------------------------
+Ran 86 tests in 2.896s
+
+OK
+$ python3 scripts/check_diagnostics.py
+Diagnostic guard passed: 172 Rust source file(s) checked.
+exit=0
+$ python3 scripts/list_fuzz_targets.py
+fuzz_channel
+fuzz_contact_uri
+fuzz_envelope
+fuzz_file
+fuzz_identity_certificates
+fuzz_identity_export
+fuzz_pairwise_identity
+fuzz_pairwise_lifecycle
+fuzz_pairwise_routes
+fuzz_pq_proof
+fuzz_setup
+fuzz_trust_contact
+fuzz_v3_envelope
+fuzz_v4_envelope
+fuzz_vault_db
+exit=0
+$ python3 scripts/check_crypto_advisories.py
+exit=1
+$ python3 scripts/check_locked_graphs.py
+exit=1
+$ python3 scripts/run_system_validation.py --suite storage --output ...
+BLOCKED storage
+NOT_EXECUTED live-tor
+exit=1
+Workflow YAML: PASS
+Cargo.lock unchanged d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee
+fuzz/Cargo.lock unchanged 45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870

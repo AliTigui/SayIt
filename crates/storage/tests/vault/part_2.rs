@@ -838,8 +838,8 @@ fn trusted_contact_store_enforces_record_cap() {
     for index in 0..p2p_storage::MAX_TRUSTED_CONTACTS {
         let blind_index = format!("cap-row-{index}").into_bytes();
         conn.execute(
-            "INSERT INTO trusted_contacts (blind_index, ciphertext, state, updated_at)
-             VALUES (?1, ?2, 0, 0)",
+            "INSERT INTO trusted_contacts (blind_index, ciphertext, encrypted_updated_at)
+             VALUES (?1, ?2, zeroblob(48))",
             rusqlite::params![blind_index, vec![0u8; 1]],
         )
         .expect("insert cap row");

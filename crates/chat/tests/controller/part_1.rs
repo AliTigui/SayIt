@@ -75,24 +75,14 @@ where
     panic!("{label} was not met before the timeout");
 }
 
-fn start_pq_controller(
+// These fixtures test application protocols after authentication. The SAS
+// onboarding and revocation path is exercised separately by contact_trust.rs.
+fn seed_verified_contacts(
+    session: &p2p_storage::Session,
     identity: &Identity,
-    config: NetworkConfig,
-    pin_for: &[Identity],
-) -> MessengerController {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let vault = Vault::open(dir.path()).expect("vault");
-    let session = vault
-        .create("tester", "password", identity)
-        .expect("session");
+    peers: &[&Identity],
+) {
     let now = unix_time_seconds();
-    let peers: Vec<&Identity> = if pin_for.is_empty() {
-        // Need at least one verified PQ pin to satisfy mandatory PQ.
-        let dummy = Box::leak(Box::new(Identity::generate().expect("dummy")));
-        vec![dummy]
-    } else {
-        pin_for.iter().collect()
-    };
     for peer in peers {
         let offer = new_verification_offer(identity, peer.peer_id(), now).expect("offer");
         let response = accept_verification_offer(peer, &offer, now).expect("response");
@@ -103,10 +93,42 @@ fn start_pq_controller(
         record.apply_verified(&summary, now).expect("verified");
         session.store_trusted_contact(&record).expect("store");
     }
+}
+
+fn start_pq_controller(
+    identity: &Identity,
+    config: NetworkConfig,
+    pin_for: &[&Identity],
+) -> MessengerController {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault = Vault::open(dir.path()).expect("vault");
+    let session = vault
+        .create("tester", "password", identity)
+        .expect("session");
+    seed_verified_contacts(&session, identity, pin_for);
     let controller =
         MessengerController::start_with_control_log(identity, config, session).expect("controller");
     std::mem::forget(dir);
     controller
+}
+
+fn start_file_controller(
+    identity: &Identity,
+    peer: &Identity,
+    vault_path: &Path,
+    file_config: FileConfig,
+    security_config: SecurityConfig,
+    timeout: Duration,
+) -> MessengerController {
+    let vault = Vault::open(vault_path).expect("file test vault");
+    let session = vault
+        .create("tester", "password", identity)
+        .expect("file test session");
+    seed_verified_contacts(&session, identity, &[peer]);
+    MessengerController::start_with_vault_and_file_policy(
+        identity, local_config(), session, file_config, security_config, timeout,
+    )
+    .expect("file controller")
 }
 
 fn connected_controllers() -> (
@@ -130,8 +152,8 @@ fn connected_controllers_with_config(
 ) {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = start_pq_controller(&alice_identity, alice_config, &[bob_identity.clone()]);
-    let mut bob = start_pq_controller(&bob_identity, local_config(), &[alice_identity.clone()]);
+    let mut alice = start_pq_controller(&alice_identity, alice_config, &[&bob_identity]);
+    let mut bob = start_pq_controller(&bob_identity, local_config(), &[&alice_identity]);
     let target = connect_controllers(&mut alice, &mut bob, &bob_identity);
     (alice_identity, bob_identity, alice, bob, target)
 }
@@ -311,7 +333,7 @@ fn mls_setup_exchange_and_text_delivery_work_end_to_end() {
 fn setup_requires_an_authenticated_connection() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = start_pq_controller(&alice_identity, local_config(), &[bob_identity.clone()]);
+    let mut alice = start_pq_controller(&alice_identity, local_config(), &[&bob_identity]);
 
     assert!(matches!(
         alice.start_conversation(bob_identity.peer_id()),
@@ -440,17 +462,23 @@ fn offline_text_is_queued_and_retried_only_after_reconnect() {
 
 #[test]
 fn queued_text_is_not_persisted_in_plaintext() {
-    let (alice_identity, bob_identity, mut alice, mut bob, _bob_target) = connected_controllers();
-    let bob_peer = bob_identity.peer_id();
-
-    alice.start_conversation(bob_peer).expect("start MLS setup");
-    wait_for_joined(&mut alice, &mut bob);
-
+    let alice_identity = Identity::generate().expect("alice identity");
+    let bob_identity = Identity::generate().expect("bob identity");
     let directory = tempfile::tempdir().expect("temp vault directory");
     let vault = Vault::open(directory.path()).expect("open vault");
-    let _session = vault
+    let session = vault
         .create("offline-user", "offline-password", &alice_identity)
         .expect("create vault");
+    seed_verified_contacts(&session, &alice_identity, &[&bob_identity]);
+    let mut alice = MessengerController::start_with_control_log(
+        &alice_identity, local_config(), session,
+    )
+    .expect("vault-backed alice");
+    let mut bob = start_pq_controller(&bob_identity, local_config(), &[&alice_identity]);
+    connect_controllers(&mut alice, &mut bob, &bob_identity);
+    let bob_peer = bob_identity.peer_id();
+    alice.start_conversation(bob_peer).expect("start MLS setup");
+    wait_for_joined(&mut alice, &mut bob);
 
     alice.disconnect_all().expect("disconnect all");
     wait_for(
@@ -472,11 +500,13 @@ fn queued_text_is_not_persisted_in_plaintext() {
     assert_eq!(alice.queued_count(&bob_peer), 1);
     assert!(!format!("{alice:?}").contains(secret));
 
-    for name in ["profile.db", "profile.db-wal", "profile.db-shm"] {
-        let bytes = fs::read(directory.path().join(name)).unwrap_or_default();
+    let database = vault.database_path();
+    assert!(database.is_file(), "active vault database must exist");
+    for path in every_file(directory.path()) {
+        let bytes = fs::read(&path).expect("read active vault file");
         assert!(
             !contains(&bytes, secret.as_bytes()),
-            "{name} contains queued plaintext"
+            "{} contains queued plaintext", path.display()
         );
     }
 }
@@ -490,13 +520,14 @@ fn vault_backed_offline_queue_and_receipts_restore_after_restart() {
     let session = vault
         .create("restore-user", "restore-password", &alice_identity)
         .expect("create vault session");
+    seed_verified_contacts(&session, &alice_identity, &[&bob_identity]);
     let mut alice = MessengerController::start_with_control_log(
         &alice_identity,
         local_config(),
         session.try_clone().expect("clone session"),
     )
     .expect("vault-backed alice");
-    let mut bob = start_pq_controller(&bob_identity, local_config(), &[alice_identity.clone()]);
+    let mut bob = start_pq_controller(&bob_identity, local_config(), &[&alice_identity]);
     let target = connect_controllers(&mut alice, &mut bob, &bob_identity);
 
     let bob_peer = bob_identity.peer_id();
@@ -578,7 +609,7 @@ fn vault_backed_offline_queue_and_receipts_restore_after_restart() {
 fn automatic_redial_is_bounded_and_reports_honest_state() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = start_pq_controller(&alice_identity, redial_config(), &[bob_identity.clone()]);
+    let mut alice = start_pq_controller(&alice_identity, redial_config(), &[&bob_identity]);
     let bob_peer = bob_identity.peer_id();
 
     wait_for(
@@ -677,15 +708,14 @@ fn encrypted_file_transfer_verifies_integrity_without_claiming_a_scan() {
         quarantine_dir: directory.path().join("quarantine"),
         quarantine_deletion: QuarantineDeletionPolicy::Retain,
     };
-    let mut alice = MessengerController::start_with_file_config(
-        &alice_identity,
-        local_config(),
-        file_config.clone(),
-    )
-    .expect("alice controller");
-    let mut bob =
-        MessengerController::start_with_file_config(&bob_identity, local_config(), file_config)
-            .expect("bob controller");
+    let mut alice = start_file_controller(
+        &alice_identity, &bob_identity, &directory.path().join("alice-controller-vault"),
+        file_config.clone(), SecurityConfig::default(), p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
+    );
+    let mut bob = start_file_controller(
+        &bob_identity, &alice_identity, &directory.path().join("bob-controller-vault"),
+        file_config, SecurityConfig::default(), p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
+    );
     connect_controllers(&mut alice, &mut bob, &bob_identity);
 
     let bob_peer = bob_identity.peer_id();
@@ -760,22 +790,14 @@ fn stalled_transfer_times_out_and_terminal_state_allows_a_new_transfer() {
 
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = MessengerController::start_with_transfer_timeout(
-        &alice_identity,
-        local_config(),
-        file_config("alice-quarantine"),
-        SecurityConfig::default(),
-        timeout,
-    )
-    .expect("alice controller");
-    let mut bob = MessengerController::start_with_transfer_timeout(
-        &bob_identity,
-        local_config(),
-        file_config("bob-quarantine"),
-        SecurityConfig::default(),
-        timeout,
-    )
-    .expect("bob controller");
+    let mut alice = start_file_controller(
+        &alice_identity, &bob_identity, &directory.path().join("alice-controller-vault"),
+        file_config("alice-quarantine"), SecurityConfig::default(), timeout,
+    );
+    let mut bob = start_file_controller(
+        &bob_identity, &alice_identity, &directory.path().join("bob-controller-vault"),
+        file_config("bob-quarantine"), SecurityConfig::default(), timeout,
+    );
     let _target = connect_controllers(&mut alice, &mut bob, &bob_identity);
     let alice_peer = alice_identity.peer_id();
     let bob_peer = bob_identity.peer_id();

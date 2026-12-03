@@ -18,6 +18,8 @@ mod socks5;
 
 mod tor;
 
+mod traffic_shaping;
+
 include!("lib/part_1.rs");
 include!("lib/part_2.rs");
 include!("lib/part_3.rs");

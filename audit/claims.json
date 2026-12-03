@@ -1,0 +1,386 @@
+[
+  {
+    "id": "C01",
+    "claim": "No mandatory centralized account or message server",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "README.md",
+        "anchor": "There is no mandatory account",
+        "line": 3
+      },
+      {
+        "path": "crates/network/src/lib/part_6.rs",
+        "anchor": "build_tor_transport",
+        "line": 84
+      }
+    ],
+    "evidence": [
+      "SECURITY_ARCHITECTURE.md"
+    ],
+    "acceptance": "Inspect all native runtime egress and deployment dependencies",
+    "limitations": "Tor directories and peers remain external infrastructure; offline delivery not guaranteed."
+  },
+  {
+    "id": "C02",
+    "claim": "Managed Tor has no direct fallback transport construction",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "crates/network/src/lib/part_6.rs",
+        "anchor": "is_managed_tor()",
+        "line": 78
+      },
+      {
+        "path": "crates/network/src/tor/transport.rs",
+        "anchor": "fn build_tor_transport",
+        "line": 241
+      }
+    ],
+    "evidence": [
+      "SECURITY_ARCHITECTURE.md"
+    ],
+    "acceptance": "Test two native clients, Tor failure, DNS/IPv4/IPv6 egress, restarts and proxy misconfiguration",
+    "limitations": "Static branch review, not packet-level evidence."
+  },
+  {
+    "id": "C03",
+    "claim": "Pinned PQ transport uses signed ephemeral KEM exchange and directional AEAD",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "crates/network/src/pq_transport.rs",
+        "anchor": "fn full_transcript",
+        "line": 130
+      },
+      {
+        "path": "crates/network/src/pq_transport.rs",
+        "anchor": "fn derive_keys",
+        "line": 149
+      },
+      {
+        "path": "crates/network/src/pq_transport.rs",
+        "anchor": "fn aad(",
+        "line": 503
+      }
+    ],
+    "evidence": [
+      "SECURITY_TRAFFIC_SHAPING.md"
+    ],
+    "acceptance": "Review authentication composition, key confirmation, replay, negotiated version binding and secret destruction; execute transport tests",
+    "limitations": "Noise is classical, PQ protocol is custom composition; no formal proof."
+  },
+  {
+    "id": "C04",
+    "claim": "Explicit contact verification and PQ admission",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "crates/chat/src/controller/impl_trust.rs",
+        "anchor": "fn complete_contact_verification",
+        "line": 374
+      },
+      {
+        "path": "crates/network/src/pq_auth.rs",
+        "anchor": "fn claim_request_nonce",
+        "line": 327
+      }
+    ],
+    "evidence": [
+      "SECURITY_ARCHITECTURE.md"
+    ],
+    "acceptance": "Test pin substitution, first contact, SAS mismatch, replay and revoked credentials",
+    "limitations": "Honest out-of-band verification required; cache and restart behavior not established."
+  },
+  {
+    "id": "C05",
+    "claim": "Mandatory MLS ciphersuite and group confidentiality",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "crates/groups/src/lib/part_1.rs",
+        "anchor": "fn is_supported_ciphersuite_id",
+        "line": 52
+      },
+      {
+        "path": "crates/groups/src/lib/part_2.rs",
+        "anchor": "fn load(",
+        "line": 63
+      },
+      {
+        "path": "crates/groups/tests/mls_conversation.rs",
+        "anchor": "fn three_member_group_applies_authorized_remove_and_excludes_removed_member",
+        "line": 266
+      }
+    ],
+    "evidence": [
+      "SECURITY_MLS_LIFECYCLE.md"
+    ],
+    "acceptance": "Execute official vectors where applicable, wrong-suite admission, membership and cross-group tests",
+    "limitations": "Pre-release provider and draft suite support; integration unvalidated."
+  },
+  {
+    "id": "C06",
+    "claim": "Forward secrecy and post-compromise security",
+    "status": "BLOCKED",
+    "source": [
+      {
+        "path": "crates/chat/src/controller/impl_conversations.rs",
+        "anchor": "fn update_member_key",
+        "line": 472
+      },
+      {
+        "path": "crates/groups/tests/mls_conversation.rs",
+        "anchor": "fn delayed_refresh_commit_catches_up_and_replay_cannot_advance_epoch",
+        "line": 386
+      }
+    ],
+    "evidence": [
+      "SECURITY_MLS_LIFECYCLE.md",
+      "SECURITY_MLS_REMEDIATION.md"
+    ],
+    "acceptance": "Test compromise model with positive controls, fresh own-leaf updates, removed members, secret erasure and rollback",
+    "limitations": "Admin-only commit, ACK barrier, channel groups and durable state gaps remain."
+  },
+  {
+    "id": "C07",
+    "claim": "Independent scheduled authenticated idle cover traffic",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "crates/network/src/traffic_shaping.rs",
+        "anchor": "async fn run_writer",
+        "line": 111
+      },
+      {
+        "path": "crates/network/src/traffic_shaping.rs",
+        "anchor": "async fn timer_emits_idle_and_batches_before_flush",
+        "line": 329
+      },
+      {
+        "path": "crates/network/src/pq_transport.rs",
+        "anchor": "fn shaped_real_and_dummy_have_equal_ciphertext_lengths_and_tampering_fails",
+        "line": 798
+      }
+    ],
+    "evidence": [
+      "SECURITY_TRAFFIC_SHAPING.md",
+      "security-evidence/phase-3/synthetic-model.json"
+    ],
+    "acceptance": "Compile and test real transport with idle, load, loss, churn and resource constraints",
+    "limitations": "Simulation is not a Rust or Tor measurement."
+  },
+  {
+    "id": "C08",
+    "claim": "Global traffic correlation resistance",
+    "status": "NOT_ESTABLISHED",
+    "source": [
+      {
+        "path": "crates/network/src/traffic_shaping.rs",
+        "anchor": "fn next_slot",
+        "line": 106
+      }
+    ],
+    "evidence": [
+      "SECURITY_TRAFFIC_SHAPING.md",
+      "security-evidence/phase-3/synthetic-model.json"
+    ],
+    "acceptance": "Controlled multi-vantage lab with reproducible traffic traces and uncertainty",
+    "limitations": "Tor is low latency; no unconditional guarantee even after experiments."
+  },
+  {
+    "id": "C09",
+    "claim": "Enrolled contact route fails closed",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "crates/chat/src/controller/impl_pairwise.rs",
+        "anchor": "fn requires_pairwise_route",
+        "line": 474
+      },
+      {
+        "path": "crates/chat/src/controller/impl_pairwise.rs",
+        "anchor": "fn validate_pairwise_route_owner",
+        "line": 527
+      },
+      {
+        "path": "crates/chat/src/controller/tests_2.rs",
+        "anchor": "fn pairwise_identity_lifecycle_survives_restart_without_changing_trust",
+        "line": 700
+      },
+      {
+        "path": "crates/storage/src/lib/part_2_impl_1.rs",
+        "anchor": "pub fn pairwise_enrolled",
+        "line": 518
+      }
+    ],
+    "evidence": [
+      "SECURITY_PAIRWISE_IDENTITIES.md",
+      "SECURITY_PAIRWISE_REMEDIATION.md"
+    ],
+    "acceptance": "Test provisioning, restart, revoke, wrong worker and queued global traffic",
+    "limitations": "Legacy contacts, global bootstrap, caller-controlled state directory, ledger rollback and root/MLS linkability remain. Explicit restoration and ledger candidates uncompiled."
+  },
+  {
+    "id": "C10",
+    "claim": "Password-protected record encryption and timestamp migration",
+    "status": "SOURCE_ONLY",
+    "source": [
+      {
+        "path": "crates/crypto/src/kdf.rs",
+        "anchor": "pub const RECOMMENDED",
+        "line": 34
+      },
+      {
+        "path": "crates/crypto/src/subkeys.rs",
+        "anchor": "pub fn derive(",
+        "line": 89
+      },
+      {
+        "path": "crates/storage/src/metadata.rs",
+        "anchor": "fn migrate_private_times",
+        "line": 66
+      },
+      {
+        "path": "crates/storage/tests/private_metadata.rs",
+        "anchor": "fn private_metadata_migration_preserves_payloads_order_and_exact_attachment_time",
+        "line": 43
+      },
+      {
+        "path": "crates/storage/src/record_integrity.rs",
+        "anchor": "fn verify_record",
+        "line": 52
+      },
+      {
+        "path": "crates/storage/src/contact_metadata.rs",
+        "anchor": "fn migrate_contact_metadata",
+        "line": 75
+      }
+    ],
+    "evidence": [
+      "SECURITY_STORAGE_METADATA.md",
+      "security-evidence/phase-6/commands.txt",
+      "SECURITY_REMEDIATION_CYCLE.md",
+      "SECURITY_METADATA_REMEDIATION.md",
+      "security-evidence/remediation-r11-04/commands.txt"
+    ],
+    "acceptance": "Real legacy vault migration, wrong password, crash and extraction tests",
+    "limitations": "SQL fixtures use dummy ciphertext; metadata indexes, counts and historical data leak. V15 binds record ciphertext and encrypted time to row; legacy authenticity and rollback not established. V17 candidate encrypts five update timestamps and minimizes trust/profile metadata; SQL fixtures only. MLS/control/route state and generation remain exposed."
+  },
+  {
+    "id": "C11",
+    "claim": "Authenticated expiry and rollback resistance",
+    "status": "NOT_ESTABLISHED",
+    "source": [
+      {
+        "path": "crates/storage/src/lib/part_1.rs",
+        "anchor": "let expiry = session.verified_expiry()?",
+        "line": 463
+      },
+      {
+        "path": "crates/storage/src/lib/part_1.rs",
+        "anchor": "session.verify_control_log()?",
+        "line": 456
+      }
+    ],
+    "evidence": [
+      "SECURITY_STORAGE_METADATA.md",
+      "RESIDUAL_RISKS.md",
+      "SECURITY_REMEDIATION_CYCLE.md"
+    ],
+    "acceptance": "Review pre-auth expiry, duress semantics, external trust anchor and crash consistency",
+    "limitations": "V15 candidate authenticates expiry after password verification; legacy nonzero policies require reconfirmation. Duress integrity, replay and full snapshot rollback remain open; Rust not executed."
+  },
+  {
+    "id": "C12",
+    "claim": "Dependency integrity and reproducible locked builds",
+    "status": "BLOCKED",
+    "source": [
+      {
+        "path": "Cargo.lock",
+        "anchor": "name = \"crypto-bigint\"",
+        "line": 1413
+      },
+      {
+        "path": "fuzz/Cargo.lock",
+        "anchor": "name = \"rsa\"",
+        "line": 5588
+      },
+      {
+        "path": "scripts/check_locked_graphs.py",
+        "anchor": "def ",
+        "line": 23
+      }
+    ],
+    "evidence": [
+      "security-evidence/phase-2/lock-policy.json",
+      "security-evidence/phase-8/advisory-gate.txt",
+      "security-evidence/phase-8/graph-gate.txt"
+    ],
+    "acceptance": "Resolve upstream advisories, sync graphs, validate SBOM and locked target builds",
+    "limitations": "P0 blockers; no Rust compilation."
+  },
+  {
+    "id": "C13",
+    "claim": "Release manifest authenticates asset bytes under trusted key",
+    "status": "LOCAL_FIXTURE_ONLY",
+    "source": [
+      {
+        "path": "scripts/release_manifest.py",
+        "anchor": "def ",
+        "line": 17
+      },
+      {
+        "path": "scripts/test_release_manifest.py",
+        "anchor": "def test_",
+        "line": 31
+      }
+    ],
+    "evidence": [
+      "SECURITY_SUPPLY_CHAIN.md",
+      "security-evidence/phase-7/commands.txt"
+    ],
+    "acceptance": "Verify production key distribution, hosted provenance and native signatures",
+    "limitations": "Test keys only; no production credentials or deployed protections."
+  },
+  {
+    "id": "C14",
+    "claim": "Fuzzing detects security-critical parser defects",
+    "status": "BLOCKED",
+    "source": [
+      {
+        "path": "crates/identity/src/pairwise.rs",
+        "anchor": "fn truncated_bundle_length_is_rejected_without_panic",
+        "line": 481
+      },
+      {
+        "path": "fuzz/Cargo.toml",
+        "anchor": "fuzz_pairwise_lifecycle",
+        "line": 122
+      }
+    ],
+    "evidence": [
+      "SECURITY_FUZZING.md",
+      "security-evidence/phase-8/blocked-campaign/index.json"
+    ],
+    "acceptance": "Compile, run bounded and extended campaigns with actual coverage and triage",
+    "limitations": "15 declared targets, zero executed in recorded campaign; parser fix static only."
+  },
+  {
+    "id": "C15",
+    "claim": "Independent cryptographic assurance",
+    "status": "REQUIRES_EXTERNAL_VALIDATION",
+    "source": [
+      {
+        "path": "SECURITY_FINDINGS.md",
+        "anchor": "SEC-014",
+        "line": 20
+      }
+    ],
+    "evidence": [
+      "RESIDUAL_RISKS.md"
+    ],
+    "acceptance": "Independent qualified team reviews exact source, reproduces findings and retests fixes",
+    "limitations": "No external audit has occurred."
+  }
+]

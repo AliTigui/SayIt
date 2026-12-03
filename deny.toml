@@ -12,9 +12,10 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-  "RUSTSEC-2023-0071",
-]
+unmaintained = "all"
+unsound = "all"
+# No exceptions approved. See SECURITY_DEPENDENCY_REMEDIATION.md.
+ignore = []
 
 [licenses]
 version = 2

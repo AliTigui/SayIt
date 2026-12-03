@@ -109,6 +109,8 @@ pub enum ChatError {
     NotGroupMember,
     #[error("another group operation is still pending")]
     GroupOperationPending,
+    #[error("key refresh deferred until local pending deliveries are resolved")]
+    KeyRefreshDeliveryPending,
     #[error("group operation target is invalid: {0}")]
     InvalidGroupTarget(&'static str),
     #[error("group operation was rejected by a member")]

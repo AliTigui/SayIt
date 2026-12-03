@@ -4,7 +4,7 @@ P2P Messenger is licensed under `MIT OR Apache-2.0`. Build and run instructions 
 
 This application has no mandatory server, account, bootstrap list, relay, telemetry, auto-updater, browser engine, webview, JavaScript runtime, or npm dependency. Release archives are only a distribution convenience: the application does not phone home, and building from source is always supported.
 
-By default these packages are **unsigned** and macOS packages are **not notarized**. Verify the published `SHA256SUMS` file over an authenticated channel before installing. Signing can be enabled only by the release operator with platform credentials; this repository contains no signing secrets.
+Local and CI test packages may be unsigned. The production tag workflow requires an authenticated release inventory, per-build provenance verification, Windows Authenticode, and macOS Developer ID signing and notarization. Verify the manifest signature with an independently authenticated release key and the expected tag and commit before installing. SHA256SUMS alone does not authenticate a publisher. No production signing secrets are included in this repository.
 
 Published releases include `sbom-root.spdx.json` and `sbom-fuzz.spdx.json`, generated from the locked Cargo graphs. They are source/lockfile inventories for supply-chain review, not binary composition analysis, legal license review, build provenance, or vulnerability proof. See `docs/SBOM.md`.
 

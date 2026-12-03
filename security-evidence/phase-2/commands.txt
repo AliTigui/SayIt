@@ -1,0 +1,144 @@
+
+$ python3 -m unittest discover -s scripts -p test_*.py
+.Cannot validate dependency policy: fuzz/Cargo.lock: empty or invalid package inventory
+...Cannot validate dependency policy: [Errno 2] No such file or directory: '/tmp/tmp806pfqgu/fuzz/Cargo.lock'
+.............
+----------------------------------------------------------------------
+Ran 17 tests in 0.007s
+
+OK
+exit=0
+
+$ python3 scripts/check_locked_graphs.py --output security-evidence/phase-2/lock-policy.json
+exit=1
+
+$ python3 scripts/check_crypto_advisories.py
+{
+  "errors": [
+    "Cargo.lock: RUSTSEC-2026-0387: crypto-bigint 0.5.5 does not meet stable version floor 0.7.6",
+    "Cargo.lock: RUSTSEC-2023-0071: rsa 0.9.10 does not meet stable version floor 0.10.0",
+    "fuzz/Cargo.lock: RUSTSEC-2026-0387: crypto-bigint 0.5.5 does not meet stable version floor 0.7.6",
+    "fuzz/Cargo.lock: RUSTSEC-2023-0071: rsa 0.9.10 does not meet stable version floor 0.10.0"
+  ],
+  "locks": {
+    "Cargo.lock": [
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.13.8"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.5.5"
+      },
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.14.3",
+          "primefield 0.14.0",
+          "rfc6979 0.6.0"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": true,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.7.11"
+      },
+      {
+        "advisory": "RUSTSEC-2023-0071",
+        "lock_parents": [
+          "ssh-key-fork-arti 0.6.7",
+          "tor-key-forge 0.49.0",
+          "tor-llcrypto 0.49.0"
+        ],
+        "minimum_stable": "0.10.0",
+        "name": "rsa",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.9.10"
+      }
+    ],
+    "fuzz/Cargo.lock": [
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.13.8"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.5.5"
+      },
+      {
+        "advisory": "RUSTSEC-2026-0387",
+        "lock_parents": [
+          "elliptic-curve 0.14.3",
+          "primefield 0.14.0",
+          "rfc6979 0.6.0"
+        ],
+        "minimum_stable": "0.7.6",
+        "name": "crypto-bigint",
+        "passes_version_floor": true,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.7.11"
+      },
+      {
+        "advisory": "RUSTSEC-2023-0071",
+        "lock_parents": [
+          "ssh-key-fork-arti 0.6.7",
+          "tor-key-forge 0.48.0",
+          "tor-llcrypto 0.48.0"
+        ],
+        "minimum_stable": "0.10.0",
+        "name": "rsa",
+        "passes_version_floor": false,
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+        "version": "0.9.10"
+      }
+    ]
+  },
+  "pass": false,
+  "scope": "Known advisory version floors and deny exceptions only; no runtime or full database assessment"
+}
+exit=1
+
+$ python3 scripts/check_diagnostics.py
+Diagnostic guard passed: 163 Rust source file(s) checked.
+exit=0
+
+$ python3 scripts/list_fuzz_targets.py
+fuzz_channel
+fuzz_contact_uri
+fuzz_envelope
+fuzz_file
+fuzz_identity_export
+fuzz_pq_proof
+fuzz_setup
+fuzz_trust_contact
+fuzz_v3_envelope
+fuzz_v4_envelope
+fuzz_vault_db
+exit=0
+
+$ env PYTHONPATH=scripts python3 -c import generate_sbom; generate_sbom.run_self_tests(); print("SBOM internal tests passed")
+SBOM internal tests passed
+exit=0
+
+$ python3 scripts/run_locked_command.py -- cargo build --locked --workspace
+Locked command blocked: [Errno 2] No such file or directory: 'cargo'
+exit=1
+
+$ python3 scripts/generate_sbom.py --workspace-name root --output /tmp/phase2-root.spdx.json
+SBOM generation failed: [Errno 2] No such file or directory: 'cargo'
+exit=1
+
+$ sh -c command -v cargo && command -v rustc && command -v rustup
+exit=127
+
+$ sha256sum Cargo.lock fuzz/Cargo.lock
+d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee  Cargo.lock
+45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870  fuzz/Cargo.lock
+exit=0

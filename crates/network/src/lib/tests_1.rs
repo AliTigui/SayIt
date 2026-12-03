@@ -158,7 +158,7 @@ fn managed_tor_swarm_construction_fails_without_artis_handles() {
             .expect("keypair import");
     let (tx, _rx) = tokio_mpsc::channel(4);
     let config = NetworkConfig::managed_tor();
-    let result = build_swarm(&keypair, &identity, &config, &tx, None);
+    let result = build_swarm(&keypair, &identity, &config, &tx, None, PqPinRegistry::new(&config.pq_transport));
     assert!(
         matches!(result, Err(reason) if reason.contains("handles were not initialized")),
         "managed Tor must fail closed when Arti handles are missing"
@@ -504,7 +504,7 @@ fn relay_only_dial_rejects_direct_paths_and_queues_configured_circuits() {
         .expect("relayed dial queued");
     assert_eq!(network.pending_addresses.len(), 1);
     match commands.try_recv() {
-        Ok(Command::Dial { address, expected }) => {
+        Ok(Command::Dial { address, expected, .. }) => {
             assert_eq!(expected, destination);
             assert_eq!(address, relayed_peer_address(&relay, destination));
         }
@@ -810,6 +810,7 @@ fn network_with_test_channels() -> (
         worker: None,
         pairwise_commands: HashMap::new(),
         pairwise_configs: HashMap::new(),
+        pairwise_pins: HashMap::new(),
         pairwise_local_peers: HashMap::new(),
         pairwise_workers: HashMap::new(),
         worker_event_senders,

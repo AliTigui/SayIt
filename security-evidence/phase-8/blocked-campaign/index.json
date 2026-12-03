@@ -1,0 +1,212 @@
+[
+  {
+    "target": "fuzz_channel",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_contact_uri",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_envelope",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_file",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_identity_certificates",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_identity_export",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_pairwise_identity",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_pairwise_lifecycle",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_pairwise_routes",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_pq_proof",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_setup",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_trust_contact",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_v3_envelope",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_v4_envelope",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  },
+  {
+    "target": "fuzz_vault_db",
+    "status": "FAILED_OR_BLOCKED",
+    "returncode": 127,
+    "requested_fuzz_seconds": 30,
+    "command_wall_seconds": 0.0,
+    "reported_stats": {
+      "executed_units": null,
+      "coverage_counter_reported": null,
+      "features_reported": null,
+      "fuzzer_reported_seconds": null,
+      "done_line": false
+    }
+  }
+]

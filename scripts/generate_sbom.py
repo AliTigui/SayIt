@@ -280,10 +280,9 @@ def run_self_tests() -> None:
         raise AssertionError("document serialization is not deterministic")
 
 
-def cargo_metadata(manifest_path: Path) -> dict[str, Any]:
+def cargo_metadata(manifest_path: Path, features: str | None = None, platform: str | None = None) -> dict[str, Any]:
     """Read locked Cargo metadata without modifying the lockfile."""
-    result = subprocess.run(
-        [
+    command = [
             "cargo",
             "metadata",
             "--locked",
@@ -291,7 +290,13 @@ def cargo_metadata(manifest_path: Path) -> dict[str, Any]:
             "1",
             "--manifest-path",
             str(manifest_path),
-        ],
+        ]
+    if features:
+        command.extend(["--features", features])
+    if platform:
+        command.extend(["--filter-platform", platform])
+    result = subprocess.run(
+        command,
         check=False,
         capture_output=True,
         text=True,
@@ -324,6 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output", required=True, help="path for the generated SPDX JSON file"
     )
+    parser.add_argument("--features", help="Cargo feature selection")
+    parser.add_argument("--filter-platform", help="Cargo target triple")
     args = parser.parse_args(argv)
 
     try:
@@ -331,9 +338,14 @@ def main(argv: list[str] | None = None) -> int:
         manifest = Path(args.manifest_path)
         if not manifest.is_file():
             raise FileNotFoundError(f"missing manifest: {manifest}")
-        metadata = cargo_metadata(manifest)
+        metadata = cargo_metadata(manifest, args.features, args.filter_platform)
         digest = read_lockfile_digest(manifest)
         document = build_document(metadata, args.workspace_name, digest)
+        if args.features or args.filter_platform:
+            scope = f"features={args.features or 'default'}; target={args.filter_platform or 'all'}"
+            document["creationInfo"]["comment"] += f" {scope}. Workspace resolution, not binary analysis."
+            # Scope-specific name plus configuration digest avoids namespace collisions.
+            document["documentNamespace"] += ":" + hashlib.sha256(scope.encode()).hexdigest()
         validate(document, Path(normalize_path_text(str(metadata["workspace_root"]))))
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)

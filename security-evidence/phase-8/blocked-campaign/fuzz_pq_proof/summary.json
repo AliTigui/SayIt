@@ -1,0 +1,176 @@
+{
+  "target": "fuzz_pq_proof",
+  "command": [
+    "/opt/pyvenv/bin/python3",
+    "/mnt/data/phase8/p2p-main/scripts/run_locked_command.py",
+    "--fuzz",
+    "--",
+    "cargo",
+    "+nightly-2026-12-01",
+    "fuzz",
+    "run",
+    "--sanitizer",
+    "address",
+    "fuzz_pq_proof",
+    "/mnt/data/phase8/p2p-main/security-evidence/phase-8/blocked-campaign/fuzz_pq_proof/corpus",
+    "--",
+    "-max_total_time=30",
+    "-max_len=131072",
+    "-timeout=10",
+    "-rss_limit_mb=2048",
+    "-seed=12345",
+    "-print_final_stats=1",
+    "-artifact_prefix=/mnt/data/phase8/p2p-main/security-evidence/phase-8/blocked-campaign/fuzz_pq_proof/artifacts/"
+  ],
+  "requested_fuzz_seconds": 30,
+  "command_wall_seconds": 0.0,
+  "returncode": 127,
+  "external_timeout": false,
+  "seed": 12345,
+  "max_len": 131072,
+  "lockfile_sha256_before": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "lockfile_sha256_after": {
+    "Cargo.lock": "d965418015347bcc8a96200d6ce63f156b5b503cec085a188b2ad598316acfee",
+    "fuzz/Cargo.lock": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870"
+  },
+  "initial_corpus": {
+    "files": 14,
+    "bytes": 206,
+    "entries": [
+      {
+        "path": "0625fbc256a177d5a438b1acd6507c8f0f7ea6b9",
+        "sha256": "301a4c4be2b8bb799a29a9dfc2487530f45bb5721932a248bb0a6c18f5bca60c"
+      },
+      {
+        "path": "1dd4a894e282552712d555e0b94d630505313724",
+        "sha256": "c1583e1fac5269225ed4734135eb79d79de84ae9dad91c9b6113e84dae84ec11"
+      },
+      {
+        "path": "278f5b6f74bd339753de635970b7910fe378389d",
+        "sha256": "e411101e37984b9ad7263513a49d1280f77d10c89a45523a47f2245b456d913a"
+      },
+      {
+        "path": "655f2b71ddfafbcbd5af517f02eb9386a2a7a2a1",
+        "sha256": "d4b0c0a4a8cc6c257aed34d16d39dd3c2d3539ed67fd4badd40aef16c1591715"
+      },
+      {
+        "path": "6a78caea1317824378db9fff6d300946942cd6f2",
+        "sha256": "1ea01440d5eafce50cc83840653dd7a4f8cdc6a9aa2891229028b1a023e9a0b0"
+      },
+      {
+        "path": "763dc121dfaa679b81749c6c3c55f5766a0f6e1e",
+        "sha256": "a33a3fa83af0badb8deec13116c00bf9950612ad35964b8a2aa8c5ae906996ba"
+      },
+      {
+        "path": "8a40f057ebd902072569dfc3aa62d45938ce1450",
+        "sha256": "da71ef7be16b7517c6c0dda57e57bc8beaf7dff113a28011df656a75f185fdfb"
+      },
+      {
+        "path": "8c493e31b375936be25207adac4b5fd1f3e05e24",
+        "sha256": "36f653f19dea5003ec2bbe84a729492a70375fd345102d0f7fa6559418b6529d"
+      },
+      {
+        "path": "94cfc6d45012eeae5a608a83866695bdb951a3e2",
+        "sha256": "e98132f4bb6b44511394ff427543b472735dec61e5918bee2d6dc2b8f9ae6850"
+      },
+      {
+        "path": "975d40236d7b649c6000f76c1c9ae338876b5853",
+        "sha256": "05ce8840b474a7ac329daa3f04b1cde370e12175822eb40c287caa646c6b7315"
+      },
+      {
+        "path": "98d8303696e35a9986eacf3e14bec0d3cc878945",
+        "sha256": "df5c290393b98d8bf584925eee1b4f67434b1b3af237499d64f1148b128df0ac"
+      },
+      {
+        "path": "be34332fab6c8674f833278290c4456a368bad78",
+        "sha256": "0c54f769b3fe4f8464056d1ee96f7a2384cbfca2bb6694ba25743061d7175786"
+      },
+      {
+        "path": "ecb7b1310b36d7ce19dd74e267445ddf7533c26d",
+        "sha256": "3d54f059bdfc651139ece7542ad5582157da61fc356f4c901d9d8ac07e94d02e"
+      },
+      {
+        "path": "f5a3c1a2aefe2584abcf64d0192212c184c44c83",
+        "sha256": "87c3eb14c10d34ca2aec943538511ed364611d302e1a7521d0a02a5025cc9907"
+      }
+    ]
+  },
+  "final_corpus": {
+    "files": 14,
+    "bytes": 206,
+    "entries": [
+      {
+        "path": "0625fbc256a177d5a438b1acd6507c8f0f7ea6b9",
+        "sha256": "301a4c4be2b8bb799a29a9dfc2487530f45bb5721932a248bb0a6c18f5bca60c"
+      },
+      {
+        "path": "1dd4a894e282552712d555e0b94d630505313724",
+        "sha256": "c1583e1fac5269225ed4734135eb79d79de84ae9dad91c9b6113e84dae84ec11"
+      },
+      {
+        "path": "278f5b6f74bd339753de635970b7910fe378389d",
+        "sha256": "e411101e37984b9ad7263513a49d1280f77d10c89a45523a47f2245b456d913a"
+      },
+      {
+        "path": "655f2b71ddfafbcbd5af517f02eb9386a2a7a2a1",
+        "sha256": "d4b0c0a4a8cc6c257aed34d16d39dd3c2d3539ed67fd4badd40aef16c1591715"
+      },
+      {
+        "path": "6a78caea1317824378db9fff6d300946942cd6f2",
+        "sha256": "1ea01440d5eafce50cc83840653dd7a4f8cdc6a9aa2891229028b1a023e9a0b0"
+      },
+      {
+        "path": "763dc121dfaa679b81749c6c3c55f5766a0f6e1e",
+        "sha256": "a33a3fa83af0badb8deec13116c00bf9950612ad35964b8a2aa8c5ae906996ba"
+      },
+      {
+        "path": "8a40f057ebd902072569dfc3aa62d45938ce1450",
+        "sha256": "da71ef7be16b7517c6c0dda57e57bc8beaf7dff113a28011df656a75f185fdfb"
+      },
+      {
+        "path": "8c493e31b375936be25207adac4b5fd1f3e05e24",
+        "sha256": "36f653f19dea5003ec2bbe84a729492a70375fd345102d0f7fa6559418b6529d"
+      },
+      {
+        "path": "94cfc6d45012eeae5a608a83866695bdb951a3e2",
+        "sha256": "e98132f4bb6b44511394ff427543b472735dec61e5918bee2d6dc2b8f9ae6850"
+      },
+      {
+        "path": "975d40236d7b649c6000f76c1c9ae338876b5853",
+        "sha256": "05ce8840b474a7ac329daa3f04b1cde370e12175822eb40c287caa646c6b7315"
+      },
+      {
+        "path": "98d8303696e35a9986eacf3e14bec0d3cc878945",
+        "sha256": "df5c290393b98d8bf584925eee1b4f67434b1b3af237499d64f1148b128df0ac"
+      },
+      {
+        "path": "be34332fab6c8674f833278290c4456a368bad78",
+        "sha256": "0c54f769b3fe4f8464056d1ee96f7a2384cbfca2bb6694ba25743061d7175786"
+      },
+      {
+        "path": "ecb7b1310b36d7ce19dd74e267445ddf7533c26d",
+        "sha256": "3d54f059bdfc651139ece7542ad5582157da61fc356f4c901d9d8ac07e94d02e"
+      },
+      {
+        "path": "f5a3c1a2aefe2584abcf64d0192212c184c44c83",
+        "sha256": "87c3eb14c10d34ca2aec943538511ed364611d302e1a7521d0a02a5025cc9907"
+      }
+    ]
+  },
+  "artifacts": {
+    "files": 0,
+    "bytes": 0,
+    "entries": []
+  },
+  "reported_stats": {
+    "executed_units": null,
+    "coverage_counter_reported": null,
+    "features_reported": null,
+    "fuzzer_reported_seconds": null,
+    "done_line": false
+  },
+  "status": "FAILED_OR_BLOCKED"
+}

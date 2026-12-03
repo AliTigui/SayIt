@@ -1,0 +1,7 @@
+.Cannot validate dependency policy: fuzz/Cargo.lock: empty or invalid package inventory
+...Cannot validate dependency policy: [Errno 2] No such file or directory: '/tmp/tmpmp0j3p21/fuzz/Cargo.lock'
+..................
+----------------------------------------------------------------------
+Ran 22 tests in 0.012s
+
+OK

@@ -1,0 +1,5906 @@
+{
+  "graphs": {
+    "fuzz": {
+      "lock_sha256": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870",
+      "package_entries": 751,
+      "registry_entries": 739,
+      "reverse_edges": {
+        "crypto-bigint": [
+          {
+            "dependency": "crypto-bigint 0.5.5",
+            "parent": "elliptic-curve",
+            "version": "0.13.8"
+          },
+          {
+            "dependency": "crypto-bigint 0.7.11",
+            "parent": "elliptic-curve",
+            "version": "0.14.3"
+          },
+          {
+            "dependency": "crypto-bigint 0.7.11",
+            "parent": "primefield",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "crypto-bigint 0.7.11",
+            "parent": "rfc6979",
+            "version": "0.6.0"
+          }
+        ],
+        "elliptic-curve": [
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "ecdsa",
+            "version": "0.16.9"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "ecdsa",
+            "version": "0.17.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "hpke-rs-rust-crypto",
+            "version": "0.8.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "k256",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "p256",
+            "version": "0.13.2"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "p256",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "p384",
+            "version": "0.13.1"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "p384",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "p521",
+            "version": "0.13.3"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "primeorder",
+            "version": "0.13.6"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "primeorder",
+            "version": "0.14.0"
+          }
+        ],
+        "p256": [
+          {
+            "dependency": "p256 0.14.0",
+            "parent": "hpke-rs-rust-crypto",
+            "version": "0.8.0"
+          },
+          {
+            "dependency": "p256 0.14.0",
+            "parent": "openmls_rust_crypto",
+            "version": "0.7.0-rc.1"
+          },
+          {
+            "dependency": "p256 0.13.2",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          }
+        ],
+        "p384": [
+          {
+            "dependency": "p384 0.14.0",
+            "parent": "hpke-rs-rust-crypto",
+            "version": "0.8.0"
+          },
+          {
+            "dependency": "p384 0.14.0",
+            "parent": "openmls_rust_crypto",
+            "version": "0.7.0-rc.1"
+          },
+          {
+            "dependency": "p384 0.13.1",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          }
+        ],
+        "p521": [
+          {
+            "dependency": "p521",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          }
+        ],
+        "rsa": [
+          {
+            "dependency": "rsa",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          },
+          {
+            "dependency": "rsa",
+            "parent": "tor-key-forge",
+            "version": "0.48.0"
+          },
+          {
+            "dependency": "rsa",
+            "parent": "tor-llcrypto",
+            "version": "0.48.0"
+          }
+        ],
+        "ssh-key-fork-arti": [
+          {
+            "dependency": "ssh-key-fork-arti",
+            "parent": "tor-key-forge",
+            "version": "0.48.0"
+          },
+          {
+            "dependency": "ssh-key-fork-arti",
+            "parent": "tor-keymgr",
+            "version": "0.48.0"
+          }
+        ]
+      },
+      "sbom_digest_matches": true,
+      "sbom_entries": 751,
+      "sbom_lock_digest": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870",
+      "versions": {
+        "adler2": [
+          "2.0.1"
+        ],
+        "aead": [
+          "0.5.2",
+          "0.6.1"
+        ],
+        "aes": [
+          "0.8.4",
+          "0.9.4"
+        ],
+        "aes-gcm": [
+          "0.10.3",
+          "0.11.1"
+        ],
+        "aho-corasick": [
+          "1.1.5"
+        ],
+        "amplify": [
+          "4.9.0"
+        ],
+        "amplify_derive": [
+          "4.0.1"
+        ],
+        "amplify_num": [
+          "0.5.4"
+        ],
+        "amplify_syn": [
+          "2.0.1"
+        ],
+        "android_system_properties": [
+          "0.1.6"
+        ],
+        "anyhow": [
+          "1.0.105"
+        ],
+        "arbitrary": [
+          "1.5.0"
+        ],
+        "argon2": [
+          "0.6.0"
+        ],
+        "array-const-fn-init": [
+          "0.1.1"
+        ],
+        "arrayvec": [
+          "0.7.9"
+        ],
+        "arti-client": [
+          "0.48.0"
+        ],
+        "ascii": [
+          "1.1.0"
+        ],
+        "asn1-rs": [
+          "0.7.2"
+        ],
+        "asn1-rs-derive": [
+          "0.6.0"
+        ],
+        "asn1-rs-impl": [
+          "0.2.0"
+        ],
+        "async-compression": [
+          "0.4.54"
+        ],
+        "async-io": [
+          "2.6.0"
+        ],
+        "async-native-tls": [
+          "0.6.0"
+        ],
+        "async-trait": [
+          "0.1.92"
+        ],
+        "async_executors": [
+          "0.7.0"
+        ],
+        "asynchronous-codec": [
+          "0.7.0"
+        ],
+        "atomic": [
+          "0.5.3",
+          "0.6.1"
+        ],
+        "atomic-waker": [
+          "1.1.2"
+        ],
+        "attohttpc": [
+          "0.30.1"
+        ],
+        "autocfg": [
+          "1.5.1"
+        ],
+        "aws-lc-rs": [
+          "1.19.0"
+        ],
+        "aws-lc-sys": [
+          "0.47.0"
+        ],
+        "base-x": [
+          "0.2.11"
+        ],
+        "base16ct": [
+          "0.2.0",
+          "1.0.0"
+        ],
+        "base256emoji": [
+          "1.0.2"
+        ],
+        "base45": [
+          "3.2.0"
+        ],
+        "base64": [
+          "0.22.1",
+          "0.23.1"
+        ],
+        "base64ct": [
+          "1.8.3"
+        ],
+        "bincode": [
+          "2.0.1"
+        ],
+        "bindgen": [
+          "0.73.2"
+        ],
+        "bitflags": [
+          "2.13.2"
+        ],
+        "bitvec": [
+          "1.1.1"
+        ],
+        "blake2": [
+          "0.10.6",
+          "0.11.0"
+        ],
+        "blanket": [
+          "0.3.0"
+        ],
+        "block-buffer": [
+          "0.10.4",
+          "0.12.1"
+        ],
+        "bs58": [
+          "0.5.1"
+        ],
+        "bstr": [
+          "1.14.0"
+        ],
+        "bumpalo": [
+          "3.20.4"
+        ],
+        "by_address": [
+          "1.2.1"
+        ],
+        "bytemuck": [
+          "1.25.2"
+        ],
+        "byteorder": [
+          "1.5.0"
+        ],
+        "bytes": [
+          "1.12.2"
+        ],
+        "caret": [
+          "0.11.1"
+        ],
+        "cc": [
+          "1.11.3"
+        ],
+        "cexpr": [
+          "0.6.0"
+        ],
+        "cfg-if": [
+          "1.0.5"
+        ],
+        "cfg_aliases": [
+          "0.2.2"
+        ],
+        "chacha20": [
+          "0.10.2",
+          "0.9.1"
+        ],
+        "chacha20poly1305": [
+          "0.10.1",
+          "0.11.0"
+        ],
+        "chrono": [
+          "0.4.45"
+        ],
+        "cipher": [
+          "0.4.4",
+          "0.5.2"
+        ],
+        "clang-sys": [
+          "1.9.1"
+        ],
+        "cmake": [
+          "0.1.58"
+        ],
+        "cmov": [
+          "0.5.4"
+        ],
+        "coarsetime": [
+          "0.1.38"
+        ],
+        "combine": [
+          "4.6.9"
+        ],
+        "compression-codecs": [
+          "0.4.49"
+        ],
+        "compression-core": [
+          "0.4.34"
+        ],
+        "concurrent-queue": [
+          "2.5.0"
+        ],
+        "const-oid": [
+          "0.10.3",
+          "0.9.6"
+        ],
+        "const-str": [
+          "0.4.3"
+        ],
+        "convert_case": [
+          "0.10.0"
+        ],
+        "cookie-factory": [
+          "0.3.3"
+        ],
+        "core-foundation": [
+          "0.10.1",
+          "0.9.4"
+        ],
+        "core-foundation-sys": [
+          "0.8.7"
+        ],
+        "core-models": [
+          "0.0.7"
+        ],
+        "cpubits": [
+          "0.1.1"
+        ],
+        "cpufeatures": [
+          "0.2.17",
+          "0.3.1"
+        ],
+        "crabgrind": [
+          "0.4.0"
+        ],
+        "crc32fast": [
+          "1.5.6"
+        ],
+        "critical-section": [
+          "1.2.0"
+        ],
+        "crossbeam-channel": [
+          "0.5.17"
+        ],
+        "crossbeam-deque": [
+          "0.8.8"
+        ],
+        "crossbeam-epoch": [
+          "0.9.21"
+        ],
+        "crossbeam-queue": [
+          "0.3.14"
+        ],
+        "crossbeam-utils": [
+          "0.8.23"
+        ],
+        "crunchy": [
+          "0.2.4"
+        ],
+        "crypto-bigint": [
+          "0.5.5",
+          "0.7.11"
+        ],
+        "crypto-common": [
+          "0.1.7",
+          "0.2.2"
+        ],
+        "ctr": [
+          "0.10.1",
+          "0.9.2"
+        ],
+        "ctutils": [
+          "0.4.8"
+        ],
+        "curve25519-dalek": [
+          "4.1.3",
+          "5.0.0"
+        ],
+        "curve25519-dalek-derive": [
+          "0.1.1"
+        ],
+        "darling": [
+          "0.14.4",
+          "0.21.3",
+          "0.24.1"
+        ],
+        "darling_core": [
+          "0.14.4",
+          "0.21.3",
+          "0.24.1"
+        ],
+        "darling_macro": [
+          "0.14.4",
+          "0.21.3",
+          "0.24.1"
+        ],
+        "data-encoding": [
+          "2.11.1"
+        ],
+        "data-encoding-macro": [
+          "0.1.21"
+        ],
+        "data-encoding-macro-internal": [
+          "0.1.19"
+        ],
+        "der": [
+          "0.7.10",
+          "0.8.3"
+        ],
+        "der-parser": [
+          "10.0.0"
+        ],
+        "deranged": [
+          "0.5.9"
+        ],
+        "derive-deftly": [
+          "1.14.0"
+        ],
+        "derive-deftly-macros": [
+          "1.14.0"
+        ],
+        "derive_builder_core_fork_arti": [
+          "0.11.2"
+        ],
+        "derive_builder_fork_arti": [
+          "0.11.2"
+        ],
+        "derive_builder_macro_fork_arti": [
+          "0.11.2"
+        ],
+        "derive_more": [
+          "2.1.1"
+        ],
+        "derive_more-impl": [
+          "2.1.1"
+        ],
+        "digest": [
+          "0.10.7",
+          "0.11.3"
+        ],
+        "directories": [
+          "6.0.0"
+        ],
+        "dirs": [
+          "6.0.0",
+          "7.0.0"
+        ],
+        "dirs-sys": [
+          "0.5.0"
+        ],
+        "displaydoc": [
+          "0.2.7"
+        ],
+        "downcast-rs": [
+          "2.0.2"
+        ],
+        "dtoa": [
+          "1.0.11"
+        ],
+        "dunce": [
+          "1.0.5"
+        ],
+        "dyn-clone": [
+          "1.0.20"
+        ],
+        "ecdsa": [
+          "0.16.9",
+          "0.17.0"
+        ],
+        "ed25519": [
+          "3.0.0"
+        ],
+        "ed25519-dalek": [
+          "3.0.0"
+        ],
+        "educe": [
+          "0.4.23"
+        ],
+        "either": [
+          "1.19.0"
+        ],
+        "elliptic-curve": [
+          "0.13.8",
+          "0.14.3"
+        ],
+        "enum-ordinalize": [
+          "3.1.15"
+        ],
+        "enum_dispatch": [
+          "0.3.13"
+        ],
+        "enumset": [
+          "1.1.15"
+        ],
+        "enumset_derive": [
+          "0.15.1"
+        ],
+        "equivalent": [
+          "1.0.3"
+        ],
+        "errno": [
+          "0.3.15"
+        ],
+        "event-listener": [
+          "5.4.2"
+        ],
+        "extend": [
+          "1.2.0"
+        ],
+        "fallible-iterator": [
+          "0.3.0"
+        ],
+        "fallible-streaming-iterator": [
+          "0.1.9"
+        ],
+        "fastbloom": [
+          "0.17.0"
+        ],
+        "fastrand": [
+          "2.5.0"
+        ],
+        "ff": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "fiat-crypto": [
+          "0.2.9",
+          "0.3.0"
+        ],
+        "figment": [
+          "0.10.19"
+        ],
+        "filetime": [
+          "0.2.30"
+        ],
+        "find-msvc-tools": [
+          "0.1.15"
+        ],
+        "flate2": [
+          "1.1.11"
+        ],
+        "fluid-let": [
+          "1.0.0"
+        ],
+        "fnv": [
+          "1.0.7"
+        ],
+        "foldhash": [
+          "0.1.5",
+          "0.2.0"
+        ],
+        "foreign-types": [
+          "0.3.2"
+        ],
+        "foreign-types-shared": [
+          "0.1.1"
+        ],
+        "form_urlencoded": [
+          "1.2.3"
+        ],
+        "fs-mistrust": [
+          "0.16.1"
+        ],
+        "fs_extra": [
+          "1.3.0"
+        ],
+        "fslock-guard": [
+          "0.9.1"
+        ],
+        "funty": [
+          "2.0.0"
+        ],
+        "futures": [
+          "0.3.34"
+        ],
+        "futures-bounded": [
+          "0.3.1"
+        ],
+        "futures-channel": [
+          "0.3.34"
+        ],
+        "futures-core": [
+          "0.3.34"
+        ],
+        "futures-executor": [
+          "0.3.34"
+        ],
+        "futures-io": [
+          "0.3.34"
+        ],
+        "futures-lite": [
+          "2.6.1"
+        ],
+        "futures-macro": [
+          "0.3.34"
+        ],
+        "futures-rustls": [
+          "0.26.0"
+        ],
+        "futures-sink": [
+          "0.3.34"
+        ],
+        "futures-task": [
+          "0.3.34"
+        ],
+        "futures-timer": [
+          "3.0.3"
+        ],
+        "futures-util": [
+          "0.3.34"
+        ],
+        "generic-array": [
+          "0.14.7"
+        ],
+        "getrandom": [
+          "0.2.17",
+          "0.3.4",
+          "0.4.3"
+        ],
+        "getset": [
+          "0.1.7"
+        ],
+        "ghash": [
+          "0.5.1",
+          "0.6.0"
+        ],
+        "glob": [
+          "0.3.4"
+        ],
+        "glob-match": [
+          "0.2.1"
+        ],
+        "gloo-timers": [
+          "0.2.6"
+        ],
+        "group": [
+          "0.13.0",
+          "0.14.0"
+        ],
+        "growable-bloom-filter": [
+          "2.1.1"
+        ],
+        "h2": [
+          "0.4.21"
+        ],
+        "hashbrown": [
+          "0.12.3",
+          "0.15.5",
+          "0.16.1",
+          "0.17.2"
+        ],
+        "hashlink": [
+          "0.11.1",
+          "0.12.2"
+        ],
+        "hax-lib": [
+          "0.3.7",
+          "0.4.2"
+        ],
+        "hax-lib-macros": [
+          "0.3.7",
+          "0.4.2"
+        ],
+        "hax-lib-macros-types": [
+          "0.3.7",
+          "0.4.2"
+        ],
+        "heck": [
+          "0.5.0"
+        ],
+        "hermit-abi": [
+          "0.5.3"
+        ],
+        "hex": [
+          "0.4.3"
+        ],
+        "hickory-net": [
+          "0.26.4"
+        ],
+        "hickory-proto": [
+          "0.26.4"
+        ],
+        "hickory-resolver": [
+          "0.26.4"
+        ],
+        "hkdf": [
+          "0.13.0"
+        ],
+        "hmac": [
+          "0.12.1",
+          "0.13.0"
+        ],
+        "hostname-validator": [
+          "1.1.1"
+        ],
+        "hpke-rs": [
+          "0.8.1"
+        ],
+        "hpke-rs-crypto": [
+          "0.8.0"
+        ],
+        "hpke-rs-libcrux": [
+          "0.8.1"
+        ],
+        "hpke-rs-rust-crypto": [
+          "0.8.0"
+        ],
+        "http": [
+          "1.5.0"
+        ],
+        "http-body": [
+          "1.1.0"
+        ],
+        "http-body-util": [
+          "0.1.5"
+        ],
+        "httparse": [
+          "1.10.1"
+        ],
+        "httpdate": [
+          "1.0.3"
+        ],
+        "humantime": [
+          "2.4.0"
+        ],
+        "humantime-serde": [
+          "1.1.1"
+        ],
+        "hybrid-array": [
+          "0.4.15"
+        ],
+        "hyper": [
+          "1.13.0"
+        ],
+        "hyper-util": [
+          "0.1.21"
+        ],
+        "iana-time-zone": [
+          "0.1.65"
+        ],
+        "iana-time-zone-haiku": [
+          "0.1.2"
+        ],
+        "icu_collections": [
+          "2.4.0"
+        ],
+        "icu_locale_core": [
+          "2.4.0"
+        ],
+        "icu_normalizer": [
+          "2.4.0"
+        ],
+        "icu_normalizer_data": [
+          "2.4.0"
+        ],
+        "icu_properties": [
+          "2.4.0"
+        ],
+        "icu_properties_data": [
+          "2.4.0"
+        ],
+        "icu_provider": [
+          "2.4.0"
+        ],
+        "ident_case": [
+          "1.0.1"
+        ],
+        "idna": [
+          "1.1.0"
+        ],
+        "idna_adapter": [
+          "1.2.2"
+        ],
+        "if-addrs": [
+          "0.15.0"
+        ],
+        "if-watch": [
+          "3.2.2"
+        ],
+        "igd-next": [
+          "0.17.1"
+        ],
+        "imara-diff": [
+          "0.2.0"
+        ],
+        "indexmap": [
+          "1.9.3",
+          "2.14.2"
+        ],
+        "inotify": [
+          "0.11.5"
+        ],
+        "inotify-sys": [
+          "0.1.8"
+        ],
+        "inout": [
+          "0.1.4",
+          "0.2.6"
+        ],
+        "inventory": [
+          "0.3.25"
+        ],
+        "ipconfig": [
+          "0.3.4"
+        ],
+        "ipnet": [
+          "2.12.2"
+        ],
+        "iprange": [
+          "0.6.7"
+        ],
+        "itertools": [
+          "0.15.0"
+        ],
+        "itoa": [
+          "1.0.19"
+        ],
+        "jiff": [
+          "0.2.46",
+          "1.0.3"
+        ],
+        "jiff-core": [
+          "0.1.8",
+          "1.0.2"
+        ],
+        "jiff-static": [
+          "0.2.46",
+          "1.0.3"
+        ],
+        "jiff-tzdb": [
+          "0.1.10",
+          "1.0.0"
+        ],
+        "jiff-tzdb-platform": [
+          "0.1.3",
+          "1.0.0"
+        ],
+        "jni": [
+          "0.22.4"
+        ],
+        "jni-macros": [
+          "0.22.4"
+        ],
+        "jni-sys": [
+          "0.4.1"
+        ],
+        "jni-sys-macros": [
+          "0.4.1"
+        ],
+        "jobserver": [
+          "0.1.35"
+        ],
+        "js-sys": [
+          "0.3.85"
+        ],
+        "k12": [
+          "0.5.1"
+        ],
+        "k256": [
+          "0.14.0"
+        ],
+        "keccak": [
+          "0.2.2"
+        ],
+        "kem": [
+          "0.3.0"
+        ],
+        "kqueue": [
+          "1.2.1"
+        ],
+        "kqueue-sys": [
+          "1.1.2"
+        ],
+        "lazy_static": [
+          "1.5.1"
+        ],
+        "libc": [
+          "0.2.191"
+        ],
+        "libcrux-aead": [
+          "0.0.11"
+        ],
+        "libcrux-aes": [
+          "0.0.11"
+        ],
+        "libcrux-chacha20poly1305": [
+          "0.0.11"
+        ],
+        "libcrux-curve25519": [
+          "0.0.10"
+        ],
+        "libcrux-ecdh": [
+          "0.0.10"
+        ],
+        "libcrux-hacl-rs": [
+          "0.0.7"
+        ],
+        "libcrux-hkdf": [
+          "0.0.10"
+        ],
+        "libcrux-hmac": [
+          "0.0.10"
+        ],
+        "libcrux-hmac-drbg": [
+          "0.0.3"
+        ],
+        "libcrux-intrinsics": [
+          "0.0.10"
+        ],
+        "libcrux-kem": [
+          "0.0.11"
+        ],
+        "libcrux-macros": [
+          "0.0.4"
+        ],
+        "libcrux-ml-kem": [
+          "0.0.12"
+        ],
+        "libcrux-p256": [
+          "0.0.10"
+        ],
+        "libcrux-p384": [
+          "0.0.2"
+        ],
+        "libcrux-platform": [
+          "0.0.4"
+        ],
+        "libcrux-poly1305": [
+          "0.0.8"
+        ],
+        "libcrux-secrets": [
+          "0.0.8"
+        ],
+        "libcrux-sha2": [
+          "0.0.10"
+        ],
+        "libcrux-sha3": [
+          "0.0.12"
+        ],
+        "libcrux-traits": [
+          "0.0.10"
+        ],
+        "libfuzzer-sys": [
+          "0.4.13"
+        ],
+        "libloading": [
+          "0.8.9"
+        ],
+        "libm": [
+          "0.2.16"
+        ],
+        "libp2p": [
+          "0.57.1"
+        ],
+        "libp2p-allow-block-list": [
+          "0.7.0"
+        ],
+        "libp2p-autonat": [
+          "0.16.0"
+        ],
+        "libp2p-connection-limits": [
+          "0.7.0"
+        ],
+        "libp2p-core": [
+          "0.44.0"
+        ],
+        "libp2p-dcutr": [
+          "0.15.0"
+        ],
+        "libp2p-dns": [
+          "0.45.0"
+        ],
+        "libp2p-identify": [
+          "0.48.0"
+        ],
+        "libp2p-identity": [
+          "0.3.1"
+        ],
+        "libp2p-kad": [
+          "0.49.0"
+        ],
+        "libp2p-mdns": [
+          "0.49.0"
+        ],
+        "libp2p-metrics": [
+          "0.18.0"
+        ],
+        "libp2p-noise": [
+          "0.47.0"
+        ],
+        "libp2p-ping": [
+          "0.48.0"
+        ],
+        "libp2p-quic": [
+          "0.14.0"
+        ],
+        "libp2p-relay": [
+          "0.22.0"
+        ],
+        "libp2p-request-response": [
+          "0.30.0"
+        ],
+        "libp2p-swarm": [
+          "0.48.0"
+        ],
+        "libp2p-swarm-derive": [
+          "0.36.0"
+        ],
+        "libp2p-tcp": [
+          "0.45.0"
+        ],
+        "libp2p-tls": [
+          "0.7.0"
+        ],
+        "libp2p-upnp": [
+          "0.7.0"
+        ],
+        "libp2p-yamux": [
+          "0.48.0"
+        ],
+        "libredox": [
+          "0.1.25"
+        ],
+        "libsqlite3-sys": [
+          "0.38.2"
+        ],
+        "linux-raw-sys": [
+          "0.12.1"
+        ],
+        "litemap": [
+          "0.8.3"
+        ],
+        "lock_api": [
+          "0.4.14"
+        ],
+        "log": [
+          "0.4.35"
+        ],
+        "lru-slab": [
+          "0.1.3"
+        ],
+        "match-lookup": [
+          "0.1.3"
+        ],
+        "maybe-async": [
+          "0.2.11"
+        ],
+        "memchr": [
+          "2.8.3"
+        ],
+        "memmap2": [
+          "0.9.12"
+        ],
+        "minimal-lexical": [
+          "0.2.1"
+        ],
+        "miniz_oxide": [
+          "0.9.1"
+        ],
+        "mio": [
+          "1.2.5"
+        ],
+        "ml-dsa": [
+          "0.1.2"
+        ],
+        "ml-kem": [
+          "0.3.4"
+        ],
+        "module-lattice": [
+          "0.2.4"
+        ],
+        "moka": [
+          "0.12.16"
+        ],
+        "multiaddr": [
+          "0.19.1"
+        ],
+        "multibase": [
+          "0.9.3"
+        ],
+        "multihash": [
+          "0.19.5"
+        ],
+        "multistream-select": [
+          "0.14.0"
+        ],
+        "native-tls": [
+          "0.2.18"
+        ],
+        "ndk-context": [
+          "0.1.1"
+        ],
+        "netlink-packet-core": [
+          "0.8.2"
+        ],
+        "netlink-packet-route": [
+          "0.28.0"
+        ],
+        "netlink-proto": [
+          "0.12.2"
+        ],
+        "netlink-sys": [
+          "0.8.8"
+        ],
+        "nix": [
+          "0.30.1"
+        ],
+        "nohash-hasher": [
+          "0.2.0"
+        ],
+        "nom": [
+          "7.1.3"
+        ],
+        "nonany": [
+          "0.3.0"
+        ],
+        "notify": [
+          "8.2.2"
+        ],
+        "notify-types": [
+          "2.3.1"
+        ],
+        "ntapi": [
+          "0.4.3"
+        ],
+        "num-bigint": [
+          "0.4.8"
+        ],
+        "num-bigint-dig": [
+          "0.8.6"
+        ],
+        "num-conv": [
+          "0.2.2"
+        ],
+        "num-integer": [
+          "0.1.47"
+        ],
+        "num-iter": [
+          "0.1.46"
+        ],
+        "num-traits": [
+          "0.2.19"
+        ],
+        "num_enum": [
+          "0.7.6"
+        ],
+        "num_enum_derive": [
+          "0.7.6"
+        ],
+        "objc2-core-foundation": [
+          "0.3.2"
+        ],
+        "objc2-io-kit": [
+          "0.3.2"
+        ],
+        "oid-registry": [
+          "0.8.1"
+        ],
+        "once_cell": [
+          "1.21.4"
+        ],
+        "oneshot-fused-workaround": [
+          "0.8.1"
+        ],
+        "opaque-debug": [
+          "0.3.1"
+        ],
+        "openmls": [
+          "0.10.0-rc.1"
+        ],
+        "openmls_memory_storage": [
+          "0.7.0-rc.1"
+        ],
+        "openmls_rust_crypto": [
+          "0.7.0-rc.1"
+        ],
+        "openmls_serialization_helpers": [
+          "0.1.1-rc.1"
+        ],
+        "openmls_traits": [
+          "0.7.0-rc.1"
+        ],
+        "openssl": [
+          "0.10.82"
+        ],
+        "openssl-macros": [
+          "0.1.1"
+        ],
+        "openssl-probe": [
+          "0.2.2"
+        ],
+        "openssl-sys": [
+          "0.9.118"
+        ],
+        "option-ext": [
+          "0.2.0"
+        ],
+        "ordered-float": [
+          "2.10.1"
+        ],
+        "os_str_bytes": [
+          "6.6.1"
+        ],
+        "p256": [
+          "0.13.2",
+          "0.14.0"
+        ],
+        "p2p-chat": [
+          "0.1.0"
+        ],
+        "p2p-core": [
+          "0.1.0"
+        ],
+        "p2p-crypto": [
+          "0.1.0"
+        ],
+        "p2p-files": [
+          "0.1.0"
+        ],
+        "p2p-fuzz": [
+          "0.0.0"
+        ],
+        "p2p-groups": [
+          "0.1.0"
+        ],
+        "p2p-identity": [
+          "0.1.0"
+        ],
+        "p2p-messaging": [
+          "0.1.0"
+        ],
+        "p2p-network": [
+          "0.1.0"
+        ],
+        "p2p-platform-acl": [
+          "0.1.0"
+        ],
+        "p2p-security": [
+          "0.1.0"
+        ],
+        "p2p-storage": [
+          "0.1.0"
+        ],
+        "p384": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "p521": [
+          "0.13.3"
+        ],
+        "parking": [
+          "2.2.1"
+        ],
+        "parking_lot": [
+          "0.12.5"
+        ],
+        "parking_lot_core": [
+          "0.9.12"
+        ],
+        "password-hash": [
+          "0.6.1"
+        ],
+        "paste": [
+          "1.0.15"
+        ],
+        "pastey": [
+          "0.2.3"
+        ],
+        "pem": [
+          "3.0.6"
+        ],
+        "pem-rfc7468": [
+          "0.7.0",
+          "1.0.0"
+        ],
+        "percent-encoding": [
+          "2.3.2"
+        ],
+        "phc": [
+          "0.6.1"
+        ],
+        "phf": [
+          "0.14.0"
+        ],
+        "phf_generator": [
+          "0.14.0"
+        ],
+        "phf_macros": [
+          "0.14.0"
+        ],
+        "phf_shared": [
+          "0.14.0"
+        ],
+        "pin-project": [
+          "1.2.0"
+        ],
+        "pin-project-internal": [
+          "1.2.0"
+        ],
+        "pin-project-lite": [
+          "0.2.18"
+        ],
+        "pkcs1": [
+          "0.7.5"
+        ],
+        "pkcs8": [
+          "0.10.2",
+          "0.11.0"
+        ],
+        "pkg-config": [
+          "0.3.34"
+        ],
+        "polling": [
+          "3.11.0"
+        ],
+        "poly1305": [
+          "0.8.0",
+          "0.9.1"
+        ],
+        "polyval": [
+          "0.6.2",
+          "0.7.3"
+        ],
+        "portable-atomic": [
+          "1.15.0"
+        ],
+        "portable-atomic-util": [
+          "0.2.8"
+        ],
+        "postage": [
+          "0.5.0"
+        ],
+        "potential_utf": [
+          "0.1.6"
+        ],
+        "powerfmt": [
+          "0.2.1"
+        ],
+        "ppv-lite86": [
+          "0.2.21"
+        ],
+        "prefix-trie": [
+          "0.10.2"
+        ],
+        "prettyplease": [
+          "0.3.0"
+        ],
+        "primefield": [
+          "0.14.0"
+        ],
+        "primeorder": [
+          "0.13.6",
+          "0.14.0"
+        ],
+        "proc-macro-crate": [
+          "3.5.0"
+        ],
+        "proc-macro-error-attr2": [
+          "2.0.0"
+        ],
+        "proc-macro-error2": [
+          "2.0.1"
+        ],
+        "proc-macro2": [
+          "1.0.107"
+        ],
+        "prometheus-client": [
+          "0.25.2"
+        ],
+        "prometheus-client-derive-encode": [
+          "0.5.1"
+        ],
+        "prost": [
+          "0.14.6"
+        ],
+        "prost-codec": [
+          "0.4.0"
+        ],
+        "prost-derive": [
+          "0.14.6"
+        ],
+        "pwd-grp": [
+          "1.0.2"
+        ],
+        "qrcode": [
+          "0.15.0"
+        ],
+        "quinn": [
+          "0.11.12"
+        ],
+        "quinn-proto": [
+          "0.11.19"
+        ],
+        "quinn-udp": [
+          "0.5.16"
+        ],
+        "quote": [
+          "1.0.47"
+        ],
+        "r-efi": [
+          "5.3.0",
+          "6.0.0"
+        ],
+        "radium": [
+          "0.7.0"
+        ],
+        "rand": [
+          "0.10.4",
+          "0.8.8"
+        ],
+        "rand_chacha": [
+          "0.10.0",
+          "0.3.1"
+        ],
+        "rand_core": [
+          "0.10.1",
+          "0.6.4"
+        ],
+        "rand_jitter": [
+          "0.6.1"
+        ],
+        "rand_pcg": [
+          "0.10.3"
+        ],
+        "rangemap": [
+          "1.9.0"
+        ],
+        "rayon": [
+          "1.12.0"
+        ],
+        "rayon-core": [
+          "1.13.0"
+        ],
+        "rcgen": [
+          "0.13.2"
+        ],
+        "rdrand": [
+          "0.9.0"
+        ],
+        "redox_syscall": [
+          "0.5.18"
+        ],
+        "redox_users": [
+          "0.5.3"
+        ],
+        "ref-cast": [
+          "1.0.27"
+        ],
+        "ref-cast-impl": [
+          "1.0.27"
+        ],
+        "regex": [
+          "1.13.2"
+        ],
+        "regex-automata": [
+          "0.4.19"
+        ],
+        "regex-syntax": [
+          "0.8.12"
+        ],
+        "reseeding_rng": [
+          "0.10.7"
+        ],
+        "resolv-conf": [
+          "0.7.6"
+        ],
+        "retry-error": [
+          "0.14.1"
+        ],
+        "rfc6979": [
+          "0.4.0",
+          "0.6.0"
+        ],
+        "ring": [
+          "0.17.14"
+        ],
+        "rsa": [
+          "0.9.10"
+        ],
+        "rsqlite-vfs": [
+          "0.1.1"
+        ],
+        "rtnetlink": [
+          "0.20.0"
+        ],
+        "rusqlite": [
+          "0.40.0"
+        ],
+        "rustc-hash": [
+          "2.1.3"
+        ],
+        "rustc_version": [
+          "0.4.1"
+        ],
+        "rusticata-macros": [
+          "4.1.0"
+        ],
+        "rustix": [
+          "1.1.6"
+        ],
+        "rustls": [
+          "0.23.46"
+        ],
+        "rustls-pki-types": [
+          "1.16.0"
+        ],
+        "rustls-webpki": [
+          "0.103.17"
+        ],
+        "rustversion": [
+          "1.0.23"
+        ],
+        "rw-stream-sink": [
+          "0.5.0"
+        ],
+        "safelog": [
+          "0.10.1"
+        ],
+        "same-file": [
+          "1.0.6"
+        ],
+        "sanitize-filename": [
+          "0.6.0"
+        ],
+        "saturating-time": [
+          "0.6.0"
+        ],
+        "schannel": [
+          "0.1.30"
+        ],
+        "schemars": [
+          "0.9.0",
+          "1.2.3"
+        ],
+        "scopeguard": [
+          "1.2.0"
+        ],
+        "sec1": [
+          "0.7.3",
+          "0.8.1"
+        ],
+        "security-framework": [
+          "3.7.0"
+        ],
+        "security-framework-sys": [
+          "2.17.0"
+        ],
+        "semver": [
+          "1.0.28"
+        ],
+        "send_wrapper": [
+          "0.4.0"
+        ],
+        "serde": [
+          "1.0.229"
+        ],
+        "serde-value": [
+          "0.7.0"
+        ],
+        "serde_bytes": [
+          "0.11.19"
+        ],
+        "serde_core": [
+          "1.0.229"
+        ],
+        "serde_derive": [
+          "1.0.229"
+        ],
+        "serde_ignored": [
+          "0.1.14"
+        ],
+        "serde_json": [
+          "1.0.154"
+        ],
+        "serde_spanned": [
+          "0.6.9",
+          "1.1.3"
+        ],
+        "serde_with": [
+          "3.25.0"
+        ],
+        "serde_with_macros": [
+          "3.25.0"
+        ],
+        "serdect": [
+          "0.4.3"
+        ],
+        "sha1": [
+          "0.11.0"
+        ],
+        "sha2": [
+          "0.10.9",
+          "0.11.2"
+        ],
+        "sha3": [
+          "0.12.0"
+        ],
+        "shake": [
+          "0.1.0"
+        ],
+        "shellexpand": [
+          "3.1.2"
+        ],
+        "shlex": [
+          "2.0.1"
+        ],
+        "signal-hook-registry": [
+          "1.4.8"
+        ],
+        "signature": [
+          "2.2.0",
+          "3.0.0"
+        ],
+        "simd-adler32": [
+          "0.3.10"
+        ],
+        "simd_cesu8": [
+          "1.2.0"
+        ],
+        "simdutf8": [
+          "0.1.5"
+        ],
+        "siphasher": [
+          "1.0.4"
+        ],
+        "slab": [
+          "0.4.12"
+        ],
+        "slotmap": [
+          "1.1.1"
+        ],
+        "slotmap-careful": [
+          "0.9.1"
+        ],
+        "smallvec": [
+          "1.16.6"
+        ],
+        "snow": [
+          "0.10.0"
+        ],
+        "socket2": [
+          "0.6.5"
+        ],
+        "spin": [
+          "0.9.9"
+        ],
+        "spki": [
+          "0.7.3",
+          "0.8.1"
+        ],
+        "sponge-cursor": [
+          "0.1.0"
+        ],
+        "sqlite-wasm-rs": [
+          "0.5.5"
+        ],
+        "ssh-cipher-fork-arti": [
+          "0.2.0"
+        ],
+        "ssh-encoding-fork-arti": [
+          "0.2.0"
+        ],
+        "ssh-key-fork-arti": [
+          "0.6.7"
+        ],
+        "stable_deref_trait": [
+          "1.2.1"
+        ],
+        "static_assertions": [
+          "1.1.0"
+        ],
+        "strobe-rs": [
+          "0.13.0"
+        ],
+        "strsim": [
+          "0.10.0",
+          "0.11.1"
+        ],
+        "strum": [
+          "0.28.0"
+        ],
+        "strum_macros": [
+          "0.28.0"
+        ],
+        "subtle": [
+          "2.6.1"
+        ],
+        "syn": [
+          "1.0.109",
+          "2.0.119",
+          "3.0.10"
+        ],
+        "sync_wrapper": [
+          "1.0.2"
+        ],
+        "synstructure": [
+          "0.13.2",
+          "0.14.0"
+        ],
+        "sysinfo": [
+          "0.38.4"
+        ],
+        "system-configuration": [
+          "0.7.0",
+          "0.8.0"
+        ],
+        "system-configuration-sys": [
+          "0.6.0"
+        ],
+        "tagptr": [
+          "0.2.0"
+        ],
+        "tap": [
+          "1.0.1"
+        ],
+        "tempfile": [
+          "3.27.0"
+        ],
+        "thiserror": [
+          "1.0.69",
+          "2.0.21"
+        ],
+        "thiserror-impl": [
+          "1.0.69",
+          "2.0.21"
+        ],
+        "time": [
+          "0.3.55"
+        ],
+        "time-core": [
+          "0.1.9"
+        ],
+        "time-macros": [
+          "0.2.32"
+        ],
+        "tinystr": [
+          "0.8.5"
+        ],
+        "tinyvec": [
+          "1.13.3"
+        ],
+        "tls_codec": [
+          "0.5.0"
+        ],
+        "tls_codec_derive": [
+          "0.5.0"
+        ],
+        "tokio": [
+          "1.54.1"
+        ],
+        "tokio-macros": [
+          "2.7.2"
+        ],
+        "tokio-socks": [
+          "0.5.3"
+        ],
+        "tokio-util": [
+          "0.7.20"
+        ],
+        "toml": [
+          "0.8.23",
+          "1.2.3+spec-1.1.0"
+        ],
+        "toml_datetime": [
+          "0.6.11",
+          "1.1.3+spec-1.1.0"
+        ],
+        "toml_edit": [
+          "0.22.27",
+          "0.25.21+spec-1.1.0"
+        ],
+        "toml_parser": [
+          "1.1.7+spec-1.1.0"
+        ],
+        "toml_write": [
+          "0.1.2"
+        ],
+        "toml_writer": [
+          "1.2.0+spec-1.1.0"
+        ],
+        "tor-async-utils": [
+          "0.48.0"
+        ],
+        "tor-basic-utils": [
+          "0.48.0"
+        ],
+        "tor-bytes": [
+          "0.48.0"
+        ],
+        "tor-cell": [
+          "0.48.0"
+        ],
+        "tor-cert": [
+          "0.48.0"
+        ],
+        "tor-chanmgr": [
+          "0.48.0"
+        ],
+        "tor-checkable": [
+          "0.48.0"
+        ],
+        "tor-circmgr": [
+          "0.48.0"
+        ],
+        "tor-config": [
+          "0.48.0"
+        ],
+        "tor-config-path": [
+          "0.48.0"
+        ],
+        "tor-consdiff": [
+          "0.48.0"
+        ],
+        "tor-dirclient": [
+          "0.48.0"
+        ],
+        "tor-dircommon": [
+          "0.48.0"
+        ],
+        "tor-dirmgr": [
+          "0.48.0"
+        ],
+        "tor-error": [
+          "0.48.0"
+        ],
+        "tor-general-addr": [
+          "0.48.0"
+        ],
+        "tor-guardmgr": [
+          "0.48.0"
+        ],
+        "tor-hsclient": [
+          "0.48.0"
+        ],
+        "tor-hscrypto": [
+          "0.48.0"
+        ],
+        "tor-hsservice": [
+          "0.48.0"
+        ],
+        "tor-key-forge": [
+          "0.48.0"
+        ],
+        "tor-keymgr": [
+          "0.48.0"
+        ],
+        "tor-linkspec": [
+          "0.48.0"
+        ],
+        "tor-llcrypto": [
+          "0.48.0"
+        ],
+        "tor-log-ratelim": [
+          "0.48.0"
+        ],
+        "tor-memquota": [
+          "0.48.0"
+        ],
+        "tor-memquota-cost": [
+          "0.48.0"
+        ],
+        "tor-netdir": [
+          "0.48.0"
+        ],
+        "tor-netdoc": [
+          "0.48.0"
+        ],
+        "tor-persist": [
+          "0.48.0"
+        ],
+        "tor-proto": [
+          "0.48.0"
+        ],
+        "tor-protover": [
+          "0.48.0"
+        ],
+        "tor-ptmgr": [
+          "0.48.0"
+        ],
+        "tor-relay-selection": [
+          "0.48.0"
+        ],
+        "tor-rtcompat": [
+          "0.48.0"
+        ],
+        "tor-socksproto": [
+          "0.48.0"
+        ],
+        "tor-units": [
+          "0.48.0"
+        ],
+        "tower-service": [
+          "0.3.3"
+        ],
+        "tracing": [
+          "0.1.44"
+        ],
+        "tracing-attributes": [
+          "0.1.31"
+        ],
+        "tracing-core": [
+          "0.1.36"
+        ],
+        "try-lock": [
+          "0.2.5"
+        ],
+        "typed-index-collections": [
+          "3.5.0"
+        ],
+        "typenum": [
+          "1.20.1"
+        ],
+        "uint": [
+          "0.10.2"
+        ],
+        "uncased": [
+          "0.9.10"
+        ],
+        "unicode-ident": [
+          "1.0.27"
+        ],
+        "unicode-segmentation": [
+          "1.13.3"
+        ],
+        "unicode-xid": [
+          "0.2.6"
+        ],
+        "universal-hash": [
+          "0.5.1",
+          "0.6.1"
+        ],
+        "unsigned-varint": [
+          "0.8.0"
+        ],
+        "untrusted": [
+          "0.9.0"
+        ],
+        "unty": [
+          "0.0.4"
+        ],
+        "url": [
+          "2.5.9"
+        ],
+        "utf8_iter": [
+          "1.1.0"
+        ],
+        "utf_types": [
+          "1.0.0"
+        ],
+        "uuid": [
+          "1.29.3"
+        ],
+        "vcpkg": [
+          "0.2.15"
+        ],
+        "version_check": [
+          "0.9.5"
+        ],
+        "visibility": [
+          "0.1.1"
+        ],
+        "void": [
+          "1.0.2"
+        ],
+        "walkdir": [
+          "2.5.1"
+        ],
+        "want": [
+          "0.3.2"
+        ],
+        "wasi": [
+          "0.11.1+wasi-snapshot-preview1"
+        ],
+        "wasip2": [
+          "1.0.4+wasi-0.2.12"
+        ],
+        "wasix": [
+          "0.13.2"
+        ],
+        "wasm-bindgen": [
+          "0.2.108"
+        ],
+        "wasm-bindgen-futures": [
+          "0.4.58"
+        ],
+        "wasm-bindgen-macro": [
+          "0.2.108"
+        ],
+        "wasm-bindgen-macro-support": [
+          "0.2.108"
+        ],
+        "wasm-bindgen-shared": [
+          "0.2.108"
+        ],
+        "weak-table": [
+          "0.4.0"
+        ],
+        "web-sys": [
+          "0.3.85"
+        ],
+        "web-time": [
+          "1.1.0"
+        ],
+        "web-time-compat": [
+          "0.3.1"
+        ],
+        "widestring": [
+          "1.2.1"
+        ],
+        "winapi": [
+          "0.3.9"
+        ],
+        "winapi-i686-pc-windows-gnu": [
+          "0.4.0"
+        ],
+        "winapi-util": [
+          "0.1.11"
+        ],
+        "winapi-x86_64-pc-windows-gnu": [
+          "0.4.0"
+        ],
+        "windows": [
+          "0.62.2"
+        ],
+        "windows-collections": [
+          "0.3.2"
+        ],
+        "windows-core": [
+          "0.62.2"
+        ],
+        "windows-future": [
+          "0.3.2"
+        ],
+        "windows-implement": [
+          "0.60.2"
+        ],
+        "windows-interface": [
+          "0.59.3"
+        ],
+        "windows-link": [
+          "0.2.1"
+        ],
+        "windows-numerics": [
+          "0.3.1"
+        ],
+        "windows-registry": [
+          "0.6.1"
+        ],
+        "windows-result": [
+          "0.4.1"
+        ],
+        "windows-strings": [
+          "0.5.1"
+        ],
+        "windows-sys": [
+          "0.52.0",
+          "0.59.0",
+          "0.61.2"
+        ],
+        "windows-targets": [
+          "0.52.6"
+        ],
+        "windows-threading": [
+          "0.2.1"
+        ],
+        "windows_aarch64_gnullvm": [
+          "0.52.6"
+        ],
+        "windows_aarch64_msvc": [
+          "0.52.6"
+        ],
+        "windows_i686_gnu": [
+          "0.52.6"
+        ],
+        "windows_i686_gnullvm": [
+          "0.52.6"
+        ],
+        "windows_i686_msvc": [
+          "0.52.6"
+        ],
+        "windows_x86_64_gnu": [
+          "0.52.6"
+        ],
+        "windows_x86_64_gnullvm": [
+          "0.52.6"
+        ],
+        "windows_x86_64_msvc": [
+          "0.52.6"
+        ],
+        "winnow": [
+          "0.7.15",
+          "1.0.5"
+        ],
+        "wit-bindgen": [
+          "0.57.1"
+        ],
+        "wnaf": [
+          "0.14.1"
+        ],
+        "writeable": [
+          "0.6.4"
+        ],
+        "wyz": [
+          "0.5.1"
+        ],
+        "x-wing": [
+          "0.1.1"
+        ],
+        "x25519-dalek": [
+          "3.0.0"
+        ],
+        "x509-parser": [
+          "0.18.1"
+        ],
+        "xml-rs": [
+          "0.8.29"
+        ],
+        "xmltree": [
+          "0.10.3"
+        ],
+        "xxhash-rust": [
+          "0.8.21"
+        ],
+        "yamux": [
+          "0.14.1"
+        ],
+        "yasna": [
+          "0.5.2",
+          "0.6.0"
+        ],
+        "yoke": [
+          "0.8.4"
+        ],
+        "yoke-derive": [
+          "0.8.4"
+        ],
+        "zerocopy": [
+          "0.8.65"
+        ],
+        "zerocopy-derive": [
+          "0.8.65"
+        ],
+        "zerofrom": [
+          "0.1.8"
+        ],
+        "zerofrom-derive": [
+          "0.1.8"
+        ],
+        "zeroize": [
+          "1.9.2"
+        ],
+        "zeroize_derive": [
+          "1.5.0"
+        ],
+        "zerotrie": [
+          "0.2.5"
+        ],
+        "zerovec": [
+          "0.11.9"
+        ],
+        "zerovec-derive": [
+          "0.11.7"
+        ],
+        "zlib-rs": [
+          "0.6.9"
+        ],
+        "zmij": [
+          "1.0.23"
+        ]
+      }
+    },
+    "root": {
+      "lock_sha256": "390b05a74838661fc24eee44a6ba114cb9885edb7bd1057bbe2c7c73397a255d",
+      "package_entries": 938,
+      "registry_entries": 926,
+      "reverse_edges": {
+        "crypto-bigint": [
+          {
+            "dependency": "crypto-bigint 0.5.5",
+            "parent": "elliptic-curve",
+            "version": "0.13.8"
+          },
+          {
+            "dependency": "crypto-bigint 0.7.11",
+            "parent": "elliptic-curve",
+            "version": "0.14.3"
+          },
+          {
+            "dependency": "crypto-bigint 0.7.11",
+            "parent": "primefield",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "crypto-bigint 0.7.11",
+            "parent": "rfc6979",
+            "version": "0.6.0"
+          }
+        ],
+        "elliptic-curve": [
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "ecdsa",
+            "version": "0.16.9"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "ecdsa",
+            "version": "0.17.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "hpke-rs-rust-crypto",
+            "version": "0.8.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "k256",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "p256",
+            "version": "0.13.2"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "p256",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "p384",
+            "version": "0.13.1"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "p384",
+            "version": "0.14.0"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "p521",
+            "version": "0.13.3"
+          },
+          {
+            "dependency": "elliptic-curve 0.13.8",
+            "parent": "primeorder",
+            "version": "0.13.6"
+          },
+          {
+            "dependency": "elliptic-curve 0.14.3",
+            "parent": "primeorder",
+            "version": "0.14.0"
+          }
+        ],
+        "p256": [
+          {
+            "dependency": "p256 0.14.0",
+            "parent": "hpke-rs-rust-crypto",
+            "version": "0.8.0"
+          },
+          {
+            "dependency": "p256 0.14.0",
+            "parent": "openmls_rust_crypto",
+            "version": "0.7.0-rc.1"
+          },
+          {
+            "dependency": "p256 0.13.2",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          }
+        ],
+        "p384": [
+          {
+            "dependency": "p384 0.14.0",
+            "parent": "hpke-rs-rust-crypto",
+            "version": "0.8.0"
+          },
+          {
+            "dependency": "p384 0.14.0",
+            "parent": "openmls_rust_crypto",
+            "version": "0.7.0-rc.1"
+          },
+          {
+            "dependency": "p384 0.13.1",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          }
+        ],
+        "p521": [
+          {
+            "dependency": "p521",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          }
+        ],
+        "rsa": [
+          {
+            "dependency": "rsa",
+            "parent": "ssh-key-fork-arti",
+            "version": "0.6.7"
+          },
+          {
+            "dependency": "rsa",
+            "parent": "tor-key-forge",
+            "version": "0.49.0"
+          },
+          {
+            "dependency": "rsa",
+            "parent": "tor-llcrypto",
+            "version": "0.49.0"
+          }
+        ],
+        "ssh-key-fork-arti": [
+          {
+            "dependency": "ssh-key-fork-arti",
+            "parent": "tor-key-forge",
+            "version": "0.49.0"
+          },
+          {
+            "dependency": "ssh-key-fork-arti",
+            "parent": "tor-keymgr",
+            "version": "0.49.0"
+          }
+        ]
+      },
+      "sbom_digest_matches": false,
+      "sbom_entries": 749,
+      "sbom_lock_digest": "4868ea553a049bd9fbb6b58de2a2c74941d4d355162b4b9018bcc484f67e7950",
+      "versions": {
+        "accesskit": [
+          "0.24.1"
+        ],
+        "accesskit_atspi_common": [
+          "0.18.1"
+        ],
+        "accesskit_consumer": [
+          "0.35.0",
+          "0.36.0",
+          "0.38.0"
+        ],
+        "accesskit_macos": [
+          "0.26.3"
+        ],
+        "accesskit_unix": [
+          "0.21.1"
+        ],
+        "accesskit_windows": [
+          "0.32.1"
+        ],
+        "accesskit_winit": [
+          "0.32.2"
+        ],
+        "adler2": [
+          "2.0.1"
+        ],
+        "aead": [
+          "0.6.1"
+        ],
+        "aes": [
+          "0.9.4"
+        ],
+        "aes-gcm": [
+          "0.11.1"
+        ],
+        "ahash": [
+          "0.8.15"
+        ],
+        "aho-corasick": [
+          "1.1.5"
+        ],
+        "amplify": [
+          "4.9.0"
+        ],
+        "amplify_derive": [
+          "4.0.1"
+        ],
+        "amplify_num": [
+          "0.5.4"
+        ],
+        "amplify_syn": [
+          "2.0.1"
+        ],
+        "android-activity": [
+          "0.6.1"
+        ],
+        "android-properties": [
+          "0.2.2"
+        ],
+        "android_system_properties": [
+          "0.1.7"
+        ],
+        "anyhow": [
+          "1.0.105"
+        ],
+        "arboard": [
+          "3.7.0"
+        ],
+        "argon2": [
+          "0.6.0"
+        ],
+        "array-const-fn-init": [
+          "0.1.1"
+        ],
+        "arrayvec": [
+          "0.7.9"
+        ],
+        "arti-client": [
+          "0.49.0"
+        ],
+        "as-raw-xcb-connection": [
+          "1.0.1"
+        ],
+        "ascii": [
+          "1.1.0"
+        ],
+        "asn1-rs": [
+          "0.7.2"
+        ],
+        "asn1-rs-derive": [
+          "0.6.0"
+        ],
+        "asn1-rs-impl": [
+          "0.2.0"
+        ],
+        "async-broadcast": [
+          "0.7.2"
+        ],
+        "async-channel": [
+          "2.5.0"
+        ],
+        "async-compression": [
+          "0.4.54"
+        ],
+        "async-executor": [
+          "1.14.1"
+        ],
+        "async-io": [
+          "2.6.0"
+        ],
+        "async-lock": [
+          "3.5.0"
+        ],
+        "async-native-tls": [
+          "0.6.0"
+        ],
+        "async-process": [
+          "2.5.0"
+        ],
+        "async-recursion": [
+          "1.2.0"
+        ],
+        "async-signal": [
+          "0.2.14"
+        ],
+        "async-task": [
+          "4.7.1"
+        ],
+        "async-trait": [
+          "0.1.92"
+        ],
+        "async_executors": [
+          "0.7.0"
+        ],
+        "asynchronous-codec": [
+          "0.7.0"
+        ],
+        "atomic": [
+          "0.5.3",
+          "0.6.1"
+        ],
+        "atomic-waker": [
+          "1.1.2"
+        ],
+        "atspi": [
+          "0.29.0"
+        ],
+        "atspi-common": [
+          "0.13.0"
+        ],
+        "atspi-proxies": [
+          "0.13.0"
+        ],
+        "attohttpc": [
+          "0.30.1"
+        ],
+        "autocfg": [
+          "1.5.1"
+        ],
+        "aws-lc-rs": [
+          "1.19.0"
+        ],
+        "aws-lc-sys": [
+          "0.47.0"
+        ],
+        "base-x": [
+          "0.2.11"
+        ],
+        "base16ct": [
+          "0.2.0",
+          "1.0.0"
+        ],
+        "base256emoji": [
+          "1.0.2"
+        ],
+        "base45": [
+          "3.2.0"
+        ],
+        "base64": [
+          "0.22.1",
+          "0.23.1"
+        ],
+        "base64ct": [
+          "1.8.3"
+        ],
+        "bincode": [
+          "2.0.1"
+        ],
+        "bindgen": [
+          "0.73.2"
+        ],
+        "bit-set": [
+          "0.9.1"
+        ],
+        "bit-vec": [
+          "0.9.1"
+        ],
+        "bitflags": [
+          "1.3.2",
+          "2.13.2"
+        ],
+        "bitvec": [
+          "1.1.1"
+        ],
+        "blake2": [
+          "0.11.0"
+        ],
+        "blanket": [
+          "0.3.0"
+        ],
+        "block-buffer": [
+          "0.10.4",
+          "0.12.1"
+        ],
+        "block2": [
+          "0.5.1",
+          "0.6.2"
+        ],
+        "blocking": [
+          "1.7.0"
+        ],
+        "bs58": [
+          "0.5.1"
+        ],
+        "bstr": [
+          "1.14.0"
+        ],
+        "bumpalo": [
+          "3.20.4"
+        ],
+        "by_address": [
+          "1.2.1"
+        ],
+        "bytemuck": [
+          "1.25.2"
+        ],
+        "bytemuck_derive": [
+          "1.12.1"
+        ],
+        "byteorder": [
+          "1.5.1"
+        ],
+        "byteorder-lite": [
+          "0.1.0"
+        ],
+        "bytes": [
+          "1.12.2"
+        ],
+        "calloop": [
+          "0.13.0",
+          "0.14.5"
+        ],
+        "calloop-wayland-source": [
+          "0.3.0",
+          "0.4.1"
+        ],
+        "caret": [
+          "0.11.2"
+        ],
+        "cc": [
+          "1.12.0"
+        ],
+        "cexpr": [
+          "0.6.0"
+        ],
+        "cfg-if": [
+          "1.0.5"
+        ],
+        "cfg_aliases": [
+          "0.2.2"
+        ],
+        "cgl": [
+          "0.3.2"
+        ],
+        "chacha20": [
+          "0.10.2"
+        ],
+        "chacha20poly1305": [
+          "0.11.0"
+        ],
+        "chrono": [
+          "0.4.45"
+        ],
+        "cipher": [
+          "0.4.4",
+          "0.5.2"
+        ],
+        "clang-sys": [
+          "1.9.1"
+        ],
+        "clipboard-win": [
+          "5.4.3"
+        ],
+        "cmake": [
+          "0.1.58"
+        ],
+        "cmov": [
+          "0.5.4"
+        ],
+        "coarsetime": [
+          "0.1.38"
+        ],
+        "codespan-reporting": [
+          "0.13.1"
+        ],
+        "color": [
+          "0.3.3"
+        ],
+        "combine": [
+          "4.6.9"
+        ],
+        "compression-codecs": [
+          "0.4.49"
+        ],
+        "compression-core": [
+          "0.4.34"
+        ],
+        "concurrent-queue": [
+          "2.5.0"
+        ],
+        "const-oid": [
+          "0.10.3",
+          "0.9.6"
+        ],
+        "const-str": [
+          "0.4.3"
+        ],
+        "convert_case": [
+          "0.10.0"
+        ],
+        "cookie-factory": [
+          "0.3.3"
+        ],
+        "core-foundation": [
+          "0.10.1",
+          "0.9.4"
+        ],
+        "core-foundation-sys": [
+          "0.8.7"
+        ],
+        "core-graphics": [
+          "0.23.2"
+        ],
+        "core-graphics-types": [
+          "0.1.3"
+        ],
+        "core-models": [
+          "0.0.7"
+        ],
+        "cpubits": [
+          "0.1.1"
+        ],
+        "cpufeatures": [
+          "0.2.17",
+          "0.3.1"
+        ],
+        "crabgrind": [
+          "0.4.0"
+        ],
+        "crc32fast": [
+          "1.5.6"
+        ],
+        "critical-section": [
+          "1.2.0"
+        ],
+        "crossbeam-channel": [
+          "0.5.17"
+        ],
+        "crossbeam-deque": [
+          "0.8.8"
+        ],
+        "crossbeam-epoch": [
+          "0.9.21"
+        ],
+        "crossbeam-queue": [
+          "0.3.14"
+        ],
+        "crossbeam-utils": [
+          "0.8.23"
+        ],
+        "crunchy": [
+          "0.2.4"
+        ],
+        "crypto-bigint": [
+          "0.5.5",
+          "0.7.11"
+        ],
+        "crypto-common": [
+          "0.1.7",
+          "0.2.2"
+        ],
+        "ctr": [
+          "0.10.1"
+        ],
+        "ctutils": [
+          "0.4.8"
+        ],
+        "cursor-icon": [
+          "1.2.0"
+        ],
+        "curve25519-dalek": [
+          "5.1.0"
+        ],
+        "curve25519-dalek-derive": [
+          "0.1.1"
+        ],
+        "darling": [
+          "0.14.4",
+          "0.21.3",
+          "0.24.1"
+        ],
+        "darling_core": [
+          "0.14.4",
+          "0.21.3",
+          "0.24.1"
+        ],
+        "darling_macro": [
+          "0.14.4",
+          "0.21.3",
+          "0.24.1"
+        ],
+        "data-encoding": [
+          "2.11.1"
+        ],
+        "data-encoding-macro": [
+          "0.1.21"
+        ],
+        "data-encoding-macro-internal": [
+          "0.1.19"
+        ],
+        "der": [
+          "0.7.10",
+          "0.8.3"
+        ],
+        "der-parser": [
+          "10.0.0"
+        ],
+        "deranged": [
+          "0.5.9"
+        ],
+        "derive-deftly": [
+          "1.14.0"
+        ],
+        "derive-deftly-macros": [
+          "1.14.0"
+        ],
+        "derive_builder_core_fork_arti": [
+          "0.11.2"
+        ],
+        "derive_builder_fork_arti": [
+          "0.11.2"
+        ],
+        "derive_builder_macro_fork_arti": [
+          "0.11.2"
+        ],
+        "derive_more": [
+          "2.1.1"
+        ],
+        "derive_more-impl": [
+          "2.1.1"
+        ],
+        "digest": [
+          "0.10.7",
+          "0.11.3"
+        ],
+        "directories": [
+          "6.0.0"
+        ],
+        "dirs": [
+          "6.0.0",
+          "7.0.0"
+        ],
+        "dirs-sys": [
+          "0.5.0"
+        ],
+        "dispatch": [
+          "0.2.0"
+        ],
+        "dispatch2": [
+          "0.3.1"
+        ],
+        "displaydoc": [
+          "0.2.7"
+        ],
+        "dlib": [
+          "0.5.3"
+        ],
+        "document-features": [
+          "0.2.12"
+        ],
+        "downcast-rs": [
+          "1.2.1",
+          "2.0.2"
+        ],
+        "dpi": [
+          "0.1.2"
+        ],
+        "dtoa": [
+          "1.0.11"
+        ],
+        "dunce": [
+          "1.0.5"
+        ],
+        "dyn-clone": [
+          "1.0.20"
+        ],
+        "ecdsa": [
+          "0.16.9",
+          "0.17.0"
+        ],
+        "ecolor": [
+          "0.35.0"
+        ],
+        "ed25519": [
+          "3.0.0"
+        ],
+        "ed25519-dalek": [
+          "3.0.0"
+        ],
+        "educe": [
+          "0.4.23"
+        ],
+        "eframe": [
+          "0.35.0"
+        ],
+        "egui": [
+          "0.35.0"
+        ],
+        "egui-wgpu": [
+          "0.35.0"
+        ],
+        "egui-winit": [
+          "0.35.0"
+        ],
+        "egui_glow": [
+          "0.35.0"
+        ],
+        "either": [
+          "1.19.0"
+        ],
+        "elliptic-curve": [
+          "0.13.8",
+          "0.14.3"
+        ],
+        "emath": [
+          "0.35.0"
+        ],
+        "endi": [
+          "1.1.1"
+        ],
+        "enum-ordinalize": [
+          "3.1.15"
+        ],
+        "enum_dispatch": [
+          "0.3.13"
+        ],
+        "enumflags2": [
+          "0.7.12"
+        ],
+        "enumflags2_derive": [
+          "0.7.12"
+        ],
+        "enumset": [
+          "1.1.15"
+        ],
+        "enumset_derive": [
+          "0.15.1"
+        ],
+        "epaint": [
+          "0.35.0"
+        ],
+        "epaint_default_fonts": [
+          "0.35.0"
+        ],
+        "equivalent": [
+          "1.0.3"
+        ],
+        "errno": [
+          "0.3.15"
+        ],
+        "error-code": [
+          "3.4.0"
+        ],
+        "euclid": [
+          "0.22.14"
+        ],
+        "event-listener": [
+          "5.4.2"
+        ],
+        "event-listener-strategy": [
+          "0.5.4"
+        ],
+        "extend": [
+          "1.2.0"
+        ],
+        "fallible-iterator": [
+          "0.3.0"
+        ],
+        "fallible-streaming-iterator": [
+          "0.1.9"
+        ],
+        "fastbloom": [
+          "0.17.0"
+        ],
+        "fastrand": [
+          "2.5.0"
+        ],
+        "fax": [
+          "0.2.7"
+        ],
+        "fdeflate": [
+          "0.3.7"
+        ],
+        "fearless_simd": [
+          "0.4.1"
+        ],
+        "ff": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "fiat-crypto": [
+          "0.3.0"
+        ],
+        "figment": [
+          "0.10.19"
+        ],
+        "filetime": [
+          "0.2.30"
+        ],
+        "find-msvc-tools": [
+          "0.1.16"
+        ],
+        "flate2": [
+          "1.1.11"
+        ],
+        "fluid-let": [
+          "1.0.0"
+        ],
+        "fnv": [
+          "1.0.7"
+        ],
+        "foldhash": [
+          "0.1.5",
+          "0.2.0"
+        ],
+        "font-types": [
+          "0.11.3"
+        ],
+        "foreign-types": [
+          "0.3.2",
+          "0.5.0"
+        ],
+        "foreign-types-macros": [
+          "0.2.4"
+        ],
+        "foreign-types-shared": [
+          "0.1.1",
+          "0.3.1"
+        ],
+        "form_urlencoded": [
+          "1.2.3"
+        ],
+        "fs-mistrust": [
+          "0.16.1"
+        ],
+        "fs_extra": [
+          "1.3.0"
+        ],
+        "fslock-guard": [
+          "0.9.2"
+        ],
+        "funty": [
+          "2.0.0"
+        ],
+        "futures": [
+          "0.3.34"
+        ],
+        "futures-bounded": [
+          "0.3.1"
+        ],
+        "futures-channel": [
+          "0.3.34"
+        ],
+        "futures-core": [
+          "0.3.34"
+        ],
+        "futures-executor": [
+          "0.3.34"
+        ],
+        "futures-io": [
+          "0.3.34"
+        ],
+        "futures-lite": [
+          "2.7.0"
+        ],
+        "futures-macro": [
+          "0.3.34"
+        ],
+        "futures-rustls": [
+          "0.26.0"
+        ],
+        "futures-sink": [
+          "0.3.34"
+        ],
+        "futures-task": [
+          "0.3.34"
+        ],
+        "futures-timer": [
+          "3.0.3"
+        ],
+        "futures-util": [
+          "0.3.34"
+        ],
+        "generic-array": [
+          "0.14.7"
+        ],
+        "gethostname": [
+          "1.1.0"
+        ],
+        "getrandom": [
+          "0.2.17",
+          "0.3.4",
+          "0.4.3"
+        ],
+        "getset": [
+          "0.1.7"
+        ],
+        "ghash": [
+          "0.6.0"
+        ],
+        "gl_generator": [
+          "0.14.0"
+        ],
+        "glifo": [
+          "0.1.1"
+        ],
+        "glob": [
+          "0.3.4"
+        ],
+        "glob-match": [
+          "0.2.1"
+        ],
+        "gloo-timers": [
+          "0.2.6"
+        ],
+        "glow": [
+          "0.17.0"
+        ],
+        "glutin": [
+          "0.32.3"
+        ],
+        "glutin-winit": [
+          "0.5.0"
+        ],
+        "glutin_egl_sys": [
+          "0.7.1"
+        ],
+        "glutin_glx_sys": [
+          "0.6.1"
+        ],
+        "glutin_wgl_sys": [
+          "0.6.1"
+        ],
+        "group": [
+          "0.13.0",
+          "0.14.0"
+        ],
+        "growable-bloom-filter": [
+          "2.1.1"
+        ],
+        "guillotiere": [
+          "0.7.0"
+        ],
+        "h2": [
+          "0.4.21"
+        ],
+        "half": [
+          "2.7.1"
+        ],
+        "harfrust": [
+          "0.7.0"
+        ],
+        "hashbrown": [
+          "0.12.3",
+          "0.15.5",
+          "0.16.1",
+          "0.17.2"
+        ],
+        "hashlink": [
+          "0.12.2"
+        ],
+        "hax-lib": [
+          "0.3.7",
+          "0.4.2"
+        ],
+        "hax-lib-macros": [
+          "0.3.7",
+          "0.4.2"
+        ],
+        "hax-lib-macros-types": [
+          "0.3.7",
+          "0.4.2"
+        ],
+        "heck": [
+          "0.5.0"
+        ],
+        "hermit-abi": [
+          "0.5.3"
+        ],
+        "hex": [
+          "0.4.3"
+        ],
+        "hexf-parse": [
+          "0.2.1"
+        ],
+        "hickory-net": [
+          "0.26.4"
+        ],
+        "hickory-proto": [
+          "0.26.4"
+        ],
+        "hickory-resolver": [
+          "0.26.4"
+        ],
+        "hkdf": [
+          "0.13.0"
+        ],
+        "hmac": [
+          "0.12.1",
+          "0.13.0"
+        ],
+        "hostname-validator": [
+          "1.1.1"
+        ],
+        "hpke-rs": [
+          "0.8.1"
+        ],
+        "hpke-rs-crypto": [
+          "0.8.0"
+        ],
+        "hpke-rs-libcrux": [
+          "0.8.1"
+        ],
+        "hpke-rs-rust-crypto": [
+          "0.8.0"
+        ],
+        "http": [
+          "1.6.0"
+        ],
+        "http-body": [
+          "1.1.0"
+        ],
+        "http-body-util": [
+          "0.1.5"
+        ],
+        "httparse": [
+          "1.10.1"
+        ],
+        "httpdate": [
+          "1.0.3"
+        ],
+        "humantime": [
+          "2.4.0"
+        ],
+        "humantime-serde": [
+          "1.1.1"
+        ],
+        "hybrid-array": [
+          "0.4.15"
+        ],
+        "hyper": [
+          "1.13.0"
+        ],
+        "hyper-util": [
+          "0.1.21"
+        ],
+        "iana-time-zone": [
+          "0.1.65"
+        ],
+        "iana-time-zone-haiku": [
+          "0.1.2"
+        ],
+        "icu_collections": [
+          "2.4.0"
+        ],
+        "icu_locale_core": [
+          "2.4.0"
+        ],
+        "icu_normalizer": [
+          "2.4.0"
+        ],
+        "icu_normalizer_data": [
+          "2.4.0"
+        ],
+        "icu_properties": [
+          "2.4.0"
+        ],
+        "icu_properties_data": [
+          "2.4.0"
+        ],
+        "icu_provider": [
+          "2.4.0"
+        ],
+        "ident_case": [
+          "1.0.1"
+        ],
+        "idna": [
+          "1.1.0"
+        ],
+        "idna_adapter": [
+          "1.2.2"
+        ],
+        "if-addrs": [
+          "0.15.0"
+        ],
+        "if-watch": [
+          "3.2.2"
+        ],
+        "igd-next": [
+          "0.17.1"
+        ],
+        "image": [
+          "0.25.10"
+        ],
+        "imara-diff": [
+          "0.2.0"
+        ],
+        "indexmap": [
+          "1.9.3",
+          "2.14.2"
+        ],
+        "inotify": [
+          "0.11.5"
+        ],
+        "inotify-sys": [
+          "0.1.8"
+        ],
+        "inout": [
+          "0.1.4",
+          "0.2.6"
+        ],
+        "inventory": [
+          "0.3.25"
+        ],
+        "ipconfig": [
+          "0.3.4"
+        ],
+        "ipnet": [
+          "2.12.3"
+        ],
+        "iprange": [
+          "0.6.7"
+        ],
+        "itertools": [
+          "0.14.0",
+          "0.15.0"
+        ],
+        "itoa": [
+          "1.0.19"
+        ],
+        "jiff": [
+          "0.2.46",
+          "1.1.0"
+        ],
+        "jiff-core": [
+          "0.1.8",
+          "1.1.0"
+        ],
+        "jiff-static": [
+          "0.2.46",
+          "1.1.0"
+        ],
+        "jiff-tzdb": [
+          "0.1.10",
+          "1.0.0"
+        ],
+        "jiff-tzdb-platform": [
+          "0.1.3",
+          "1.0.0"
+        ],
+        "jni": [
+          "0.22.4"
+        ],
+        "jni-macros": [
+          "0.22.4"
+        ],
+        "jni-sys": [
+          "0.3.1",
+          "0.4.1"
+        ],
+        "jni-sys-macros": [
+          "0.4.1"
+        ],
+        "jobserver": [
+          "0.1.35"
+        ],
+        "js-sys": [
+          "0.3.85"
+        ],
+        "k12": [
+          "0.5.1"
+        ],
+        "k256": [
+          "0.14.0"
+        ],
+        "keccak": [
+          "0.2.2"
+        ],
+        "kem": [
+          "0.3.0"
+        ],
+        "khronos_api": [
+          "3.1.0"
+        ],
+        "kqueue": [
+          "1.2.1"
+        ],
+        "kqueue-sys": [
+          "1.1.2"
+        ],
+        "kurbo": [
+          "0.13.1"
+        ],
+        "lazy_static": [
+          "1.5.1"
+        ],
+        "libc": [
+          "0.2.191"
+        ],
+        "libcrux-aead": [
+          "0.0.11"
+        ],
+        "libcrux-aes": [
+          "0.0.11"
+        ],
+        "libcrux-chacha20poly1305": [
+          "0.0.11"
+        ],
+        "libcrux-curve25519": [
+          "0.0.10"
+        ],
+        "libcrux-ecdh": [
+          "0.0.10"
+        ],
+        "libcrux-hacl-rs": [
+          "0.0.7"
+        ],
+        "libcrux-hkdf": [
+          "0.0.10"
+        ],
+        "libcrux-hmac": [
+          "0.0.10"
+        ],
+        "libcrux-hmac-drbg": [
+          "0.0.3"
+        ],
+        "libcrux-intrinsics": [
+          "0.0.10"
+        ],
+        "libcrux-kem": [
+          "0.0.11"
+        ],
+        "libcrux-macros": [
+          "0.0.4"
+        ],
+        "libcrux-ml-kem": [
+          "0.0.12"
+        ],
+        "libcrux-p256": [
+          "0.0.10"
+        ],
+        "libcrux-p384": [
+          "0.0.2"
+        ],
+        "libcrux-platform": [
+          "0.0.4"
+        ],
+        "libcrux-poly1305": [
+          "0.0.8"
+        ],
+        "libcrux-secrets": [
+          "0.0.8"
+        ],
+        "libcrux-sha2": [
+          "0.0.10"
+        ],
+        "libcrux-sha3": [
+          "0.0.12"
+        ],
+        "libcrux-traits": [
+          "0.0.10"
+        ],
+        "libloading": [
+          "0.8.9"
+        ],
+        "libm": [
+          "0.2.16"
+        ],
+        "libp2p": [
+          "0.57.1"
+        ],
+        "libp2p-allow-block-list": [
+          "0.7.0"
+        ],
+        "libp2p-autonat": [
+          "0.16.0"
+        ],
+        "libp2p-connection-limits": [
+          "0.7.0"
+        ],
+        "libp2p-core": [
+          "0.44.0"
+        ],
+        "libp2p-dcutr": [
+          "0.15.0"
+        ],
+        "libp2p-dns": [
+          "0.45.0"
+        ],
+        "libp2p-identify": [
+          "0.48.0"
+        ],
+        "libp2p-identity": [
+          "0.3.1"
+        ],
+        "libp2p-kad": [
+          "0.49.0"
+        ],
+        "libp2p-mdns": [
+          "0.49.0"
+        ],
+        "libp2p-metrics": [
+          "0.18.0"
+        ],
+        "libp2p-noise": [
+          "0.47.0"
+        ],
+        "libp2p-ping": [
+          "0.48.0"
+        ],
+        "libp2p-quic": [
+          "0.14.0"
+        ],
+        "libp2p-relay": [
+          "0.22.0"
+        ],
+        "libp2p-request-response": [
+          "0.30.0"
+        ],
+        "libp2p-swarm": [
+          "0.48.0"
+        ],
+        "libp2p-swarm-derive": [
+          "0.36.0"
+        ],
+        "libp2p-tcp": [
+          "0.45.0"
+        ],
+        "libp2p-tls": [
+          "0.7.0"
+        ],
+        "libp2p-upnp": [
+          "0.7.0"
+        ],
+        "libp2p-yamux": [
+          "0.48.0"
+        ],
+        "libredox": [
+          "0.1.25"
+        ],
+        "libsqlite3-sys": [
+          "0.39.1"
+        ],
+        "linebender_resource_handle": [
+          "0.1.1"
+        ],
+        "linux-raw-sys": [
+          "0.12.1",
+          "0.4.15"
+        ],
+        "litemap": [
+          "0.8.3"
+        ],
+        "litrs": [
+          "1.1.0"
+        ],
+        "lock_api": [
+          "0.4.14"
+        ],
+        "log": [
+          "0.4.35"
+        ],
+        "lru-slab": [
+          "0.1.3"
+        ],
+        "match-lookup": [
+          "0.1.3"
+        ],
+        "maybe-async": [
+          "0.2.11"
+        ],
+        "memchr": [
+          "2.8.3"
+        ],
+        "memmap2": [
+          "0.9.12"
+        ],
+        "memoffset": [
+          "0.9.1"
+        ],
+        "metrics": [
+          "0.24.6"
+        ],
+        "minimal-lexical": [
+          "0.2.1"
+        ],
+        "miniz_oxide": [
+          "0.8.9",
+          "0.9.1"
+        ],
+        "mio": [
+          "1.2.5"
+        ],
+        "ml-dsa": [
+          "0.1.2"
+        ],
+        "ml-kem": [
+          "0.3.4"
+        ],
+        "module-lattice": [
+          "0.2.4"
+        ],
+        "moka": [
+          "0.12.16"
+        ],
+        "moxcms": [
+          "0.8.1"
+        ],
+        "multiaddr": [
+          "0.19.1"
+        ],
+        "multibase": [
+          "0.9.3"
+        ],
+        "multihash": [
+          "0.19.5"
+        ],
+        "multistream-select": [
+          "0.14.0"
+        ],
+        "naga": [
+          "29.0.4"
+        ],
+        "native-tls": [
+          "0.2.18"
+        ],
+        "ndk": [
+          "0.9.0"
+        ],
+        "ndk-context": [
+          "0.1.1"
+        ],
+        "ndk-sys": [
+          "0.6.0+11769913"
+        ],
+        "netlink-packet-core": [
+          "0.8.2"
+        ],
+        "netlink-packet-route": [
+          "0.28.0"
+        ],
+        "netlink-proto": [
+          "0.12.2"
+        ],
+        "netlink-sys": [
+          "0.8.8"
+        ],
+        "nix": [
+          "0.30.1"
+        ],
+        "nohash-hasher": [
+          "0.2.0"
+        ],
+        "nom": [
+          "7.1.3"
+        ],
+        "nonany": [
+          "0.3.0"
+        ],
+        "notify": [
+          "8.2.2"
+        ],
+        "notify-types": [
+          "2.3.1"
+        ],
+        "ntapi": [
+          "0.4.3"
+        ],
+        "num-bigint": [
+          "0.4.8"
+        ],
+        "num-bigint-dig": [
+          "0.8.6"
+        ],
+        "num-conv": [
+          "0.2.2"
+        ],
+        "num-integer": [
+          "0.1.47"
+        ],
+        "num-iter": [
+          "0.1.46"
+        ],
+        "num-traits": [
+          "0.2.19"
+        ],
+        "num_enum": [
+          "0.7.6"
+        ],
+        "num_enum_derive": [
+          "0.7.6"
+        ],
+        "objc-sys": [
+          "0.3.5"
+        ],
+        "objc2": [
+          "0.5.3",
+          "0.6.5"
+        ],
+        "objc2-app-kit": [
+          "0.2.2",
+          "0.3.2"
+        ],
+        "objc2-cloud-kit": [
+          "0.2.2"
+        ],
+        "objc2-contacts": [
+          "0.2.2"
+        ],
+        "objc2-core-data": [
+          "0.2.2"
+        ],
+        "objc2-core-foundation": [
+          "0.3.2"
+        ],
+        "objc2-core-graphics": [
+          "0.3.2"
+        ],
+        "objc2-core-image": [
+          "0.2.2"
+        ],
+        "objc2-core-location": [
+          "0.2.2"
+        ],
+        "objc2-encode": [
+          "4.1.0"
+        ],
+        "objc2-foundation": [
+          "0.2.2",
+          "0.3.2"
+        ],
+        "objc2-io-kit": [
+          "0.3.2"
+        ],
+        "objc2-io-surface": [
+          "0.3.2"
+        ],
+        "objc2-link-presentation": [
+          "0.2.2"
+        ],
+        "objc2-metal": [
+          "0.2.2"
+        ],
+        "objc2-quartz-core": [
+          "0.2.2"
+        ],
+        "objc2-symbols": [
+          "0.2.2"
+        ],
+        "objc2-ui-kit": [
+          "0.2.2",
+          "0.3.2"
+        ],
+        "objc2-uniform-type-identifiers": [
+          "0.2.2",
+          "0.3.2"
+        ],
+        "objc2-user-notifications": [
+          "0.2.2"
+        ],
+        "oid-registry": [
+          "0.8.1"
+        ],
+        "once_cell": [
+          "1.21.4"
+        ],
+        "oneshot-fused-workaround": [
+          "0.8.2"
+        ],
+        "openmls": [
+          "0.10.0-rc.1"
+        ],
+        "openmls_memory_storage": [
+          "0.7.0-rc.1"
+        ],
+        "openmls_rust_crypto": [
+          "0.7.0-rc.1"
+        ],
+        "openmls_serialization_helpers": [
+          "0.1.1-rc.1"
+        ],
+        "openmls_traits": [
+          "0.7.0-rc.1"
+        ],
+        "openssl": [
+          "0.10.82"
+        ],
+        "openssl-macros": [
+          "0.1.1"
+        ],
+        "openssl-probe": [
+          "0.2.2"
+        ],
+        "openssl-sys": [
+          "0.9.118"
+        ],
+        "option-ext": [
+          "0.2.0"
+        ],
+        "orbclient": [
+          "0.3.55"
+        ],
+        "ordered-float": [
+          "2.10.1"
+        ],
+        "ordered-stream": [
+          "0.2.0"
+        ],
+        "os_str_bytes": [
+          "6.6.1"
+        ],
+        "p256": [
+          "0.13.2",
+          "0.14.0"
+        ],
+        "p2p-chat": [
+          "0.1.0"
+        ],
+        "p2p-core": [
+          "0.1.0"
+        ],
+        "p2p-crypto": [
+          "0.1.0"
+        ],
+        "p2p-desktop": [
+          "0.1.0"
+        ],
+        "p2p-files": [
+          "0.1.0"
+        ],
+        "p2p-groups": [
+          "0.1.0"
+        ],
+        "p2p-identity": [
+          "0.1.0"
+        ],
+        "p2p-messaging": [
+          "0.1.0"
+        ],
+        "p2p-network": [
+          "0.1.0"
+        ],
+        "p2p-platform-acl": [
+          "0.1.0"
+        ],
+        "p2p-security": [
+          "0.1.0"
+        ],
+        "p2p-storage": [
+          "0.1.0"
+        ],
+        "p384": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "p521": [
+          "0.13.3"
+        ],
+        "parking": [
+          "2.2.1"
+        ],
+        "parking_lot": [
+          "0.12.5"
+        ],
+        "parking_lot_core": [
+          "0.9.12"
+        ],
+        "password-hash": [
+          "0.6.1"
+        ],
+        "paste": [
+          "1.0.15"
+        ],
+        "pastey": [
+          "0.2.3"
+        ],
+        "pem": [
+          "3.0.6"
+        ],
+        "pem-rfc7468": [
+          "0.7.0",
+          "1.0.0"
+        ],
+        "peniko": [
+          "0.6.1"
+        ],
+        "percent-encoding": [
+          "2.3.2"
+        ],
+        "phc": [
+          "0.6.1"
+        ],
+        "phf": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "phf_generator": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "phf_macros": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "phf_shared": [
+          "0.13.1",
+          "0.14.0"
+        ],
+        "pin-project": [
+          "1.2.0"
+        ],
+        "pin-project-internal": [
+          "1.2.0"
+        ],
+        "pin-project-lite": [
+          "0.2.19"
+        ],
+        "piper": [
+          "0.2.5"
+        ],
+        "pkcs1": [
+          "0.7.5"
+        ],
+        "pkcs8": [
+          "0.10.2",
+          "0.11.0"
+        ],
+        "pkg-config": [
+          "0.3.34"
+        ],
+        "plain": [
+          "0.2.3"
+        ],
+        "png": [
+          "0.18.1"
+        ],
+        "polling": [
+          "3.11.0"
+        ],
+        "pollster": [
+          "1.0.3"
+        ],
+        "poly1305": [
+          "0.9.1"
+        ],
+        "polycool": [
+          "0.4.0"
+        ],
+        "polyval": [
+          "0.7.3"
+        ],
+        "portable-atomic": [
+          "1.15.0"
+        ],
+        "portable-atomic-util": [
+          "0.2.8"
+        ],
+        "postage": [
+          "0.5.0"
+        ],
+        "potential_utf": [
+          "0.1.6"
+        ],
+        "powerfmt": [
+          "0.2.1"
+        ],
+        "ppv-lite86": [
+          "0.2.21"
+        ],
+        "prefix-trie": [
+          "0.10.2"
+        ],
+        "prettyplease": [
+          "0.3.0"
+        ],
+        "primefield": [
+          "0.14.0"
+        ],
+        "primeorder": [
+          "0.13.6",
+          "0.14.0"
+        ],
+        "proc-macro-crate": [
+          "3.5.0"
+        ],
+        "proc-macro-error-attr2": [
+          "2.0.0"
+        ],
+        "proc-macro-error2": [
+          "2.0.1"
+        ],
+        "proc-macro2": [
+          "1.0.107"
+        ],
+        "profiling": [
+          "1.0.18"
+        ],
+        "prometheus-client": [
+          "0.25.2"
+        ],
+        "prometheus-client-derive-encode": [
+          "0.5.1"
+        ],
+        "prost": [
+          "0.14.6"
+        ],
+        "prost-codec": [
+          "0.4.0"
+        ],
+        "prost-derive": [
+          "0.14.6"
+        ],
+        "pwd-grp": [
+          "1.0.2"
+        ],
+        "pxfm": [
+          "0.1.30"
+        ],
+        "qrcode": [
+          "0.15.0"
+        ],
+        "quick-error": [
+          "2.0.1"
+        ],
+        "quick-xml": [
+          "0.41.0"
+        ],
+        "quinn": [
+          "0.11.12"
+        ],
+        "quinn-proto": [
+          "0.11.19"
+        ],
+        "quinn-udp": [
+          "0.5.16"
+        ],
+        "quote": [
+          "1.0.47"
+        ],
+        "r-efi": [
+          "5.3.0",
+          "6.0.0"
+        ],
+        "radium": [
+          "0.7.0"
+        ],
+        "rand": [
+          "0.10.4",
+          "0.8.8"
+        ],
+        "rand_chacha": [
+          "0.10.0",
+          "0.3.1"
+        ],
+        "rand_core": [
+          "0.10.1",
+          "0.6.4"
+        ],
+        "rand_jitter": [
+          "0.6.1"
+        ],
+        "rand_pcg": [
+          "0.10.3"
+        ],
+        "rangemap": [
+          "1.9.0"
+        ],
+        "rapidhash": [
+          "4.5.1"
+        ],
+        "raw-window-handle": [
+          "0.6.2"
+        ],
+        "rayon": [
+          "1.12.0"
+        ],
+        "rayon-core": [
+          "1.13.0"
+        ],
+        "rcgen": [
+          "0.13.2"
+        ],
+        "rdrand": [
+          "0.9.0"
+        ],
+        "read-fonts": [
+          "0.39.2"
+        ],
+        "redox_syscall": [
+          "0.4.1",
+          "0.5.18",
+          "0.9.5"
+        ],
+        "redox_users": [
+          "0.5.3"
+        ],
+        "ref-cast": [
+          "1.0.27"
+        ],
+        "ref-cast-impl": [
+          "1.0.27"
+        ],
+        "regex": [
+          "1.13.2"
+        ],
+        "regex-automata": [
+          "0.4.19"
+        ],
+        "regex-syntax": [
+          "0.8.12"
+        ],
+        "renderdoc-sys": [
+          "1.1.0"
+        ],
+        "reseeding_rng": [
+          "0.10.7"
+        ],
+        "resolv-conf": [
+          "0.7.6"
+        ],
+        "retry-error": [
+          "0.14.2"
+        ],
+        "rfc6979": [
+          "0.4.0",
+          "0.6.0"
+        ],
+        "rfd": [
+          "0.18.0"
+        ],
+        "ring": [
+          "0.17.14"
+        ],
+        "rsa": [
+          "0.9.10"
+        ],
+        "rsqlite-vfs": [
+          "0.2.0"
+        ],
+        "rtnetlink": [
+          "0.20.0"
+        ],
+        "rusqlite": [
+          "0.41.0"
+        ],
+        "rustc-hash": [
+          "1.1.0",
+          "2.1.3"
+        ],
+        "rustc_version": [
+          "0.4.1"
+        ],
+        "rusticata-macros": [
+          "4.1.0"
+        ],
+        "rustix": [
+          "0.38.44",
+          "1.1.6"
+        ],
+        "rustls": [
+          "0.23.47"
+        ],
+        "rustls-pki-types": [
+          "1.16.0"
+        ],
+        "rustls-webpki": [
+          "0.103.17"
+        ],
+        "rustversion": [
+          "1.0.23"
+        ],
+        "rw-stream-sink": [
+          "0.5.0"
+        ],
+        "safelog": [
+          "0.10.1"
+        ],
+        "same-file": [
+          "1.0.6"
+        ],
+        "sanitize-filename": [
+          "0.6.0"
+        ],
+        "saturating-time": [
+          "0.6.0"
+        ],
+        "schannel": [
+          "0.1.30"
+        ],
+        "schemars": [
+          "0.9.0",
+          "1.2.3"
+        ],
+        "scoped-tls": [
+          "1.0.1"
+        ],
+        "scopeguard": [
+          "1.2.0"
+        ],
+        "sec1": [
+          "0.7.3",
+          "0.8.1"
+        ],
+        "security-framework": [
+          "3.7.0"
+        ],
+        "security-framework-sys": [
+          "2.17.0"
+        ],
+        "self_cell": [
+          "1.3.0"
+        ],
+        "semver": [
+          "1.0.28"
+        ],
+        "send_wrapper": [
+          "0.4.0"
+        ],
+        "serde": [
+          "1.0.229"
+        ],
+        "serde-value": [
+          "0.7.0"
+        ],
+        "serde_bytes": [
+          "0.11.19"
+        ],
+        "serde_core": [
+          "1.0.229"
+        ],
+        "serde_derive": [
+          "1.0.229"
+        ],
+        "serde_ignored": [
+          "0.1.14"
+        ],
+        "serde_json": [
+          "1.0.154"
+        ],
+        "serde_repr": [
+          "0.1.21"
+        ],
+        "serde_spanned": [
+          "0.6.9",
+          "1.1.3"
+        ],
+        "serde_with": [
+          "3.25.0"
+        ],
+        "serde_with_macros": [
+          "3.25.0"
+        ],
+        "serdect": [
+          "0.4.3"
+        ],
+        "sha1": [
+          "0.11.0"
+        ],
+        "sha2": [
+          "0.10.9",
+          "0.11.3"
+        ],
+        "sha3": [
+          "0.12.0"
+        ],
+        "shake": [
+          "0.1.0"
+        ],
+        "shellexpand": [
+          "3.1.2"
+        ],
+        "shlex": [
+          "2.0.1"
+        ],
+        "signal-hook-registry": [
+          "1.4.8"
+        ],
+        "signature": [
+          "2.2.0",
+          "3.0.0"
+        ],
+        "simd-adler32": [
+          "0.3.10"
+        ],
+        "simd_cesu8": [
+          "1.2.0"
+        ],
+        "simdutf8": [
+          "0.1.5"
+        ],
+        "siphasher": [
+          "1.0.4"
+        ],
+        "skrifa": [
+          "0.42.1"
+        ],
+        "slab": [
+          "0.4.12"
+        ],
+        "slotmap": [
+          "1.1.1"
+        ],
+        "slotmap-careful": [
+          "0.9.2"
+        ],
+        "smallvec": [
+          "1.16.6"
+        ],
+        "smithay-client-toolkit": [
+          "0.19.2",
+          "0.20.0"
+        ],
+        "smithay-clipboard": [
+          "0.7.3"
+        ],
+        "smol_str": [
+          "0.2.2"
+        ],
+        "snow": [
+          "0.10.3"
+        ],
+        "socket2": [
+          "0.6.5"
+        ],
+        "spin": [
+          "0.9.9"
+        ],
+        "spki": [
+          "0.7.3",
+          "0.8.1"
+        ],
+        "sponge-cursor": [
+          "0.1.0"
+        ],
+        "sqlite-wasm-rs": [
+          "0.6.3"
+        ],
+        "ssh-cipher-fork-arti": [
+          "0.2.0"
+        ],
+        "ssh-encoding-fork-arti": [
+          "0.2.0"
+        ],
+        "ssh-key-fork-arti": [
+          "0.6.7"
+        ],
+        "stable_deref_trait": [
+          "1.2.1"
+        ],
+        "static_assertions": [
+          "1.1.0"
+        ],
+        "strobe-rs": [
+          "0.13.0"
+        ],
+        "strsim": [
+          "0.10.0",
+          "0.11.1"
+        ],
+        "strum": [
+          "0.28.0"
+        ],
+        "strum_macros": [
+          "0.28.0"
+        ],
+        "subtle": [
+          "2.6.1"
+        ],
+        "syn": [
+          "1.0.109",
+          "2.0.119",
+          "3.0.10"
+        ],
+        "sync_wrapper": [
+          "1.0.2"
+        ],
+        "synstructure": [
+          "0.13.2",
+          "0.14.0"
+        ],
+        "sysinfo": [
+          "0.38.4"
+        ],
+        "system-configuration": [
+          "0.7.0",
+          "0.8.0"
+        ],
+        "system-configuration-sys": [
+          "0.6.0"
+        ],
+        "tagptr": [
+          "0.2.0"
+        ],
+        "tap": [
+          "1.0.1"
+        ],
+        "tempfile": [
+          "3.27.0"
+        ],
+        "thiserror": [
+          "1.0.69",
+          "2.0.21"
+        ],
+        "thiserror-impl": [
+          "1.0.69",
+          "2.0.21"
+        ],
+        "tiff": [
+          "0.11.3"
+        ],
+        "time": [
+          "0.3.55"
+        ],
+        "time-core": [
+          "0.1.9"
+        ],
+        "time-macros": [
+          "0.2.32"
+        ],
+        "tinystr": [
+          "0.8.5"
+        ],
+        "tinyvec": [
+          "1.13.3"
+        ],
+        "tls_codec": [
+          "0.5.0"
+        ],
+        "tls_codec_derive": [
+          "0.5.0"
+        ],
+        "tokio": [
+          "1.54.1"
+        ],
+        "tokio-macros": [
+          "2.7.2"
+        ],
+        "tokio-socks": [
+          "0.5.3"
+        ],
+        "tokio-util": [
+          "0.7.20"
+        ],
+        "toml": [
+          "0.8.23",
+          "1.2.3+spec-1.1.0"
+        ],
+        "toml_datetime": [
+          "0.6.11",
+          "1.1.3+spec-1.1.0"
+        ],
+        "toml_edit": [
+          "0.22.27",
+          "0.25.21+spec-1.1.0"
+        ],
+        "toml_parser": [
+          "1.1.7+spec-1.1.0"
+        ],
+        "toml_write": [
+          "0.1.2"
+        ],
+        "toml_writer": [
+          "1.2.0+spec-1.1.0"
+        ],
+        "tor-async-utils": [
+          "0.49.0"
+        ],
+        "tor-basic-utils": [
+          "0.49.0"
+        ],
+        "tor-bytes": [
+          "0.49.0"
+        ],
+        "tor-cell": [
+          "0.49.0"
+        ],
+        "tor-cert": [
+          "0.49.0"
+        ],
+        "tor-chanmgr": [
+          "0.49.0"
+        ],
+        "tor-checkable": [
+          "0.49.0"
+        ],
+        "tor-circmgr": [
+          "0.49.0"
+        ],
+        "tor-config": [
+          "0.49.0"
+        ],
+        "tor-config-path": [
+          "0.49.0"
+        ],
+        "tor-consdiff": [
+          "0.49.0"
+        ],
+        "tor-dirclient": [
+          "0.49.0"
+        ],
+        "tor-dircommon": [
+          "0.49.0"
+        ],
+        "tor-dirmgr": [
+          "0.49.0"
+        ],
+        "tor-error": [
+          "0.49.0"
+        ],
+        "tor-general-addr": [
+          "0.49.0"
+        ],
+        "tor-guardmgr": [
+          "0.49.0"
+        ],
+        "tor-hsclient": [
+          "0.49.0"
+        ],
+        "tor-hscrypto": [
+          "0.49.0"
+        ],
+        "tor-hsservice": [
+          "0.49.0"
+        ],
+        "tor-key-forge": [
+          "0.49.0"
+        ],
+        "tor-keymgr": [
+          "0.49.0"
+        ],
+        "tor-linkspec": [
+          "0.49.0"
+        ],
+        "tor-llcrypto": [
+          "0.49.0"
+        ],
+        "tor-log-ratelim": [
+          "0.49.0"
+        ],
+        "tor-memquota": [
+          "0.49.0"
+        ],
+        "tor-memquota-cost": [
+          "0.49.0"
+        ],
+        "tor-netdir": [
+          "0.49.0"
+        ],
+        "tor-netdoc": [
+          "0.49.0"
+        ],
+        "tor-persist": [
+          "0.49.0"
+        ],
+        "tor-proto": [
+          "0.49.0"
+        ],
+        "tor-protover": [
+          "0.49.0"
+        ],
+        "tor-ptmgr": [
+          "0.49.0"
+        ],
+        "tor-relay-selection": [
+          "0.49.0"
+        ],
+        "tor-rtcompat": [
+          "0.49.0"
+        ],
+        "tor-socksproto": [
+          "0.49.0"
+        ],
+        "tor-units": [
+          "0.49.0"
+        ],
+        "tower-service": [
+          "0.3.3"
+        ],
+        "tracing": [
+          "0.1.44"
+        ],
+        "tracing-attributes": [
+          "0.1.31"
+        ],
+        "tracing-core": [
+          "0.1.36"
+        ],
+        "try-lock": [
+          "0.2.5"
+        ],
+        "type-map": [
+          "0.5.1"
+        ],
+        "typed-index-collections": [
+          "3.5.0"
+        ],
+        "typenum": [
+          "1.20.1"
+        ],
+        "uds_windows": [
+          "1.2.1"
+        ],
+        "uint": [
+          "0.10.2"
+        ],
+        "uncased": [
+          "0.9.10"
+        ],
+        "unicode-general-category": [
+          "1.1.0"
+        ],
+        "unicode-ident": [
+          "1.0.27"
+        ],
+        "unicode-segmentation": [
+          "1.13.3"
+        ],
+        "unicode-width": [
+          "0.2.3"
+        ],
+        "unicode-xid": [
+          "0.2.6"
+        ],
+        "universal-hash": [
+          "0.6.1"
+        ],
+        "unsigned-varint": [
+          "0.8.0"
+        ],
+        "untrusted": [
+          "0.9.0"
+        ],
+        "unty": [
+          "0.0.4"
+        ],
+        "url": [
+          "2.5.9"
+        ],
+        "utf8_iter": [
+          "1.1.0"
+        ],
+        "utf_types": [
+          "1.0.0"
+        ],
+        "uuid": [
+          "1.29.3"
+        ],
+        "vcpkg": [
+          "0.2.15"
+        ],
+        "vello_common": [
+          "0.0.9"
+        ],
+        "vello_cpu": [
+          "0.0.9"
+        ],
+        "version_check": [
+          "0.9.5"
+        ],
+        "visibility": [
+          "0.1.1"
+        ],
+        "void": [
+          "1.0.2"
+        ],
+        "walkdir": [
+          "2.5.1"
+        ],
+        "want": [
+          "0.3.2"
+        ],
+        "wasi": [
+          "0.11.1+wasi-snapshot-preview1"
+        ],
+        "wasip2": [
+          "1.0.4+wasi-0.2.12"
+        ],
+        "wasix": [
+          "0.13.2"
+        ],
+        "wasm-bindgen": [
+          "0.2.108"
+        ],
+        "wasm-bindgen-futures": [
+          "0.4.58"
+        ],
+        "wasm-bindgen-macro": [
+          "0.2.108"
+        ],
+        "wasm-bindgen-macro-support": [
+          "0.2.108"
+        ],
+        "wasm-bindgen-shared": [
+          "0.2.108"
+        ],
+        "wayland-backend": [
+          "0.3.17"
+        ],
+        "wayland-client": [
+          "0.31.15"
+        ],
+        "wayland-csd-frame": [
+          "0.3.0"
+        ],
+        "wayland-cursor": [
+          "0.31.14"
+        ],
+        "wayland-protocols": [
+          "0.32.13"
+        ],
+        "wayland-protocols-experimental": [
+          "20250721.0.1"
+        ],
+        "wayland-protocols-misc": [
+          "0.3.12"
+        ],
+        "wayland-protocols-plasma": [
+          "0.3.12"
+        ],
+        "wayland-protocols-wlr": [
+          "0.3.12"
+        ],
+        "wayland-scanner": [
+          "0.31.11"
+        ],
+        "wayland-sys": [
+          "0.31.11"
+        ],
+        "weak-table": [
+          "0.4.0"
+        ],
+        "web-sys": [
+          "0.3.85"
+        ],
+        "web-time": [
+          "1.1.0"
+        ],
+        "web-time-compat": [
+          "0.3.1"
+        ],
+        "webbrowser": [
+          "1.2.8"
+        ],
+        "weezl": [
+          "0.1.12"
+        ],
+        "wgpu": [
+          "29.0.4"
+        ],
+        "wgpu-core": [
+          "29.0.4"
+        ],
+        "wgpu-core-deps-windows-linux-android": [
+          "29.0.4"
+        ],
+        "wgpu-hal": [
+          "29.0.4"
+        ],
+        "wgpu-naga-bridge": [
+          "29.0.4"
+        ],
+        "wgpu-types": [
+          "29.0.4"
+        ],
+        "widestring": [
+          "1.2.1"
+        ],
+        "winapi": [
+          "0.3.9"
+        ],
+        "winapi-i686-pc-windows-gnu": [
+          "0.4.0"
+        ],
+        "winapi-util": [
+          "0.1.11"
+        ],
+        "winapi-x86_64-pc-windows-gnu": [
+          "0.4.0"
+        ],
+        "windows": [
+          "0.62.2"
+        ],
+        "windows-collections": [
+          "0.3.2"
+        ],
+        "windows-core": [
+          "0.62.2"
+        ],
+        "windows-future": [
+          "0.3.2"
+        ],
+        "windows-implement": [
+          "0.60.2"
+        ],
+        "windows-interface": [
+          "0.59.3"
+        ],
+        "windows-link": [
+          "0.101.0",
+          "0.2.1"
+        ],
+        "windows-numerics": [
+          "0.3.1"
+        ],
+        "windows-registry": [
+          "0.6.1"
+        ],
+        "windows-result": [
+          "0.4.1"
+        ],
+        "windows-strings": [
+          "0.5.1"
+        ],
+        "windows-sys": [
+          "0.101.0",
+          "0.52.0",
+          "0.59.0",
+          "0.61.2"
+        ],
+        "windows-targets": [
+          "0.52.6"
+        ],
+        "windows-threading": [
+          "0.2.1"
+        ],
+        "windows_aarch64_gnullvm": [
+          "0.52.6"
+        ],
+        "windows_aarch64_msvc": [
+          "0.52.6"
+        ],
+        "windows_i686_gnu": [
+          "0.52.6"
+        ],
+        "windows_i686_gnullvm": [
+          "0.52.6"
+        ],
+        "windows_i686_msvc": [
+          "0.52.6"
+        ],
+        "windows_x86_64_gnu": [
+          "0.52.6"
+        ],
+        "windows_x86_64_gnullvm": [
+          "0.52.6"
+        ],
+        "windows_x86_64_msvc": [
+          "0.52.6"
+        ],
+        "winit": [
+          "0.30.13"
+        ],
+        "winnow": [
+          "0.7.15",
+          "1.0.5"
+        ],
+        "wit-bindgen": [
+          "0.57.1"
+        ],
+        "wnaf": [
+          "0.14.1"
+        ],
+        "writeable": [
+          "0.6.4"
+        ],
+        "wyz": [
+          "0.5.1"
+        ],
+        "x-wing": [
+          "0.1.1"
+        ],
+        "x11-dl": [
+          "2.21.0"
+        ],
+        "x11rb": [
+          "0.13.2"
+        ],
+        "x11rb-protocol": [
+          "0.13.2"
+        ],
+        "x25519-dalek": [
+          "3.0.0"
+        ],
+        "x509-parser": [
+          "0.18.1"
+        ],
+        "xcursor": [
+          "0.3.12"
+        ],
+        "xkbcommon-dl": [
+          "0.4.2"
+        ],
+        "xkeysym": [
+          "0.2.1"
+        ],
+        "xml-rs": [
+          "0.8.29"
+        ],
+        "xmltree": [
+          "0.10.3"
+        ],
+        "xxhash-rust": [
+          "0.8.21"
+        ],
+        "yamux": [
+          "0.14.1"
+        ],
+        "yasna": [
+          "0.5.2",
+          "0.6.0"
+        ],
+        "yoke": [
+          "0.8.4"
+        ],
+        "yoke-derive": [
+          "0.8.4"
+        ],
+        "zbus": [
+          "5.19.0"
+        ],
+        "zbus-lockstep": [
+          "0.5.2"
+        ],
+        "zbus-lockstep-macros": [
+          "0.5.2"
+        ],
+        "zbus_macros": [
+          "5.19.0"
+        ],
+        "zbus_names": [
+          "4.3.5"
+        ],
+        "zbus_xml": [
+          "5.2.1"
+        ],
+        "zcheapstr": [
+          "1.4.0"
+        ],
+        "zerocopy": [
+          "0.8.66"
+        ],
+        "zerocopy-derive": [
+          "0.8.66"
+        ],
+        "zerofrom": [
+          "0.1.8"
+        ],
+        "zerofrom-derive": [
+          "0.1.8"
+        ],
+        "zeroize": [
+          "1.9.2"
+        ],
+        "zeroize_derive": [
+          "1.5.0"
+        ],
+        "zerotrie": [
+          "0.2.5"
+        ],
+        "zerovec": [
+          "0.11.9"
+        ],
+        "zerovec-derive": [
+          "0.11.7"
+        ],
+        "zlib-rs": [
+          "0.6.9"
+        ],
+        "zmij": [
+          "1.0.23"
+        ],
+        "zune-core": [
+          "0.5.4"
+        ],
+        "zune-jpeg": [
+          "0.5.15"
+        ],
+        "zvariant": [
+          "5.15.1"
+        ],
+        "zvariant_derive": [
+          "5.15.1"
+        ],
+        "zvariant_utils": [
+          "4.2.0"
+        ]
+      }
+    }
+  },
+  "manifest_exact_pins_missing_for_present_packages": {
+    "fuzz": {
+      "arti-client": {
+        "expected": "0.49.0",
+        "locked": [
+          "0.48.0"
+        ]
+      },
+      "rusqlite": {
+        "expected": "0.41.0",
+        "locked": [
+          "0.40.0"
+        ]
+      },
+      "tor-cell": {
+        "expected": "0.49.0",
+        "locked": [
+          "0.48.0"
+        ]
+      },
+      "tor-config": {
+        "expected": "0.49.0",
+        "locked": [
+          "0.48.0"
+        ]
+      },
+      "tor-hscrypto": {
+        "expected": "0.49.0",
+        "locked": [
+          "0.48.0"
+        ]
+      },
+      "tor-hsservice": {
+        "expected": "0.49.0",
+        "locked": [
+          "0.48.0"
+        ]
+      },
+      "tor-rtcompat": {
+        "expected": "0.49.0",
+        "locked": [
+          "0.48.0"
+        ]
+      }
+    },
+    "root": {}
+  },
+  "scope": "Static inventory only: no feature, target, runtime or advisory resolution",
+  "shared_name_version_set_differences": {
+    "aead": {
+      "fuzz": [
+        "0.5.2",
+        "0.6.1"
+      ],
+      "root": [
+        "0.6.1"
+      ]
+    },
+    "aes": {
+      "fuzz": [
+        "0.8.4",
+        "0.9.4"
+      ],
+      "root": [
+        "0.9.4"
+      ]
+    },
+    "aes-gcm": {
+      "fuzz": [
+        "0.10.3",
+        "0.11.1"
+      ],
+      "root": [
+        "0.11.1"
+      ]
+    },
+    "android_system_properties": {
+      "fuzz": [
+        "0.1.6"
+      ],
+      "root": [
+        "0.1.7"
+      ]
+    },
+    "arti-client": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "bitflags": {
+      "fuzz": [
+        "2.13.2"
+      ],
+      "root": [
+        "1.3.2",
+        "2.13.2"
+      ]
+    },
+    "blake2": {
+      "fuzz": [
+        "0.10.6",
+        "0.11.0"
+      ],
+      "root": [
+        "0.11.0"
+      ]
+    },
+    "byteorder": {
+      "fuzz": [
+        "1.5.0"
+      ],
+      "root": [
+        "1.5.1"
+      ]
+    },
+    "caret": {
+      "fuzz": [
+        "0.11.1"
+      ],
+      "root": [
+        "0.11.2"
+      ]
+    },
+    "cc": {
+      "fuzz": [
+        "1.11.3"
+      ],
+      "root": [
+        "1.12.0"
+      ]
+    },
+    "chacha20": {
+      "fuzz": [
+        "0.10.2",
+        "0.9.1"
+      ],
+      "root": [
+        "0.10.2"
+      ]
+    },
+    "chacha20poly1305": {
+      "fuzz": [
+        "0.10.1",
+        "0.11.0"
+      ],
+      "root": [
+        "0.11.0"
+      ]
+    },
+    "ctr": {
+      "fuzz": [
+        "0.10.1",
+        "0.9.2"
+      ],
+      "root": [
+        "0.10.1"
+      ]
+    },
+    "curve25519-dalek": {
+      "fuzz": [
+        "4.1.3",
+        "5.0.0"
+      ],
+      "root": [
+        "5.1.0"
+      ]
+    },
+    "downcast-rs": {
+      "fuzz": [
+        "2.0.2"
+      ],
+      "root": [
+        "1.2.1",
+        "2.0.2"
+      ]
+    },
+    "fiat-crypto": {
+      "fuzz": [
+        "0.2.9",
+        "0.3.0"
+      ],
+      "root": [
+        "0.3.0"
+      ]
+    },
+    "find-msvc-tools": {
+      "fuzz": [
+        "0.1.15"
+      ],
+      "root": [
+        "0.1.16"
+      ]
+    },
+    "foreign-types": {
+      "fuzz": [
+        "0.3.2"
+      ],
+      "root": [
+        "0.3.2",
+        "0.5.0"
+      ]
+    },
+    "foreign-types-shared": {
+      "fuzz": [
+        "0.1.1"
+      ],
+      "root": [
+        "0.1.1",
+        "0.3.1"
+      ]
+    },
+    "fslock-guard": {
+      "fuzz": [
+        "0.9.1"
+      ],
+      "root": [
+        "0.9.2"
+      ]
+    },
+    "futures-lite": {
+      "fuzz": [
+        "2.6.1"
+      ],
+      "root": [
+        "2.7.0"
+      ]
+    },
+    "ghash": {
+      "fuzz": [
+        "0.5.1",
+        "0.6.0"
+      ],
+      "root": [
+        "0.6.0"
+      ]
+    },
+    "hashlink": {
+      "fuzz": [
+        "0.11.1",
+        "0.12.2"
+      ],
+      "root": [
+        "0.12.2"
+      ]
+    },
+    "http": {
+      "fuzz": [
+        "1.5.0"
+      ],
+      "root": [
+        "1.6.0"
+      ]
+    },
+    "ipnet": {
+      "fuzz": [
+        "2.12.2"
+      ],
+      "root": [
+        "2.12.3"
+      ]
+    },
+    "itertools": {
+      "fuzz": [
+        "0.15.0"
+      ],
+      "root": [
+        "0.14.0",
+        "0.15.0"
+      ]
+    },
+    "jiff": {
+      "fuzz": [
+        "0.2.46",
+        "1.0.3"
+      ],
+      "root": [
+        "0.2.46",
+        "1.1.0"
+      ]
+    },
+    "jiff-core": {
+      "fuzz": [
+        "0.1.8",
+        "1.0.2"
+      ],
+      "root": [
+        "0.1.8",
+        "1.1.0"
+      ]
+    },
+    "jiff-static": {
+      "fuzz": [
+        "0.2.46",
+        "1.0.3"
+      ],
+      "root": [
+        "0.2.46",
+        "1.1.0"
+      ]
+    },
+    "jni-sys": {
+      "fuzz": [
+        "0.4.1"
+      ],
+      "root": [
+        "0.3.1",
+        "0.4.1"
+      ]
+    },
+    "libsqlite3-sys": {
+      "fuzz": [
+        "0.38.2"
+      ],
+      "root": [
+        "0.39.1"
+      ]
+    },
+    "linux-raw-sys": {
+      "fuzz": [
+        "0.12.1"
+      ],
+      "root": [
+        "0.12.1",
+        "0.4.15"
+      ]
+    },
+    "miniz_oxide": {
+      "fuzz": [
+        "0.9.1"
+      ],
+      "root": [
+        "0.8.9",
+        "0.9.1"
+      ]
+    },
+    "oneshot-fused-workaround": {
+      "fuzz": [
+        "0.8.1"
+      ],
+      "root": [
+        "0.8.2"
+      ]
+    },
+    "phf": {
+      "fuzz": [
+        "0.14.0"
+      ],
+      "root": [
+        "0.13.1",
+        "0.14.0"
+      ]
+    },
+    "phf_generator": {
+      "fuzz": [
+        "0.14.0"
+      ],
+      "root": [
+        "0.13.1",
+        "0.14.0"
+      ]
+    },
+    "phf_macros": {
+      "fuzz": [
+        "0.14.0"
+      ],
+      "root": [
+        "0.13.1",
+        "0.14.0"
+      ]
+    },
+    "phf_shared": {
+      "fuzz": [
+        "0.14.0"
+      ],
+      "root": [
+        "0.13.1",
+        "0.14.0"
+      ]
+    },
+    "pin-project-lite": {
+      "fuzz": [
+        "0.2.18"
+      ],
+      "root": [
+        "0.2.19"
+      ]
+    },
+    "poly1305": {
+      "fuzz": [
+        "0.8.0",
+        "0.9.1"
+      ],
+      "root": [
+        "0.9.1"
+      ]
+    },
+    "polyval": {
+      "fuzz": [
+        "0.6.2",
+        "0.7.3"
+      ],
+      "root": [
+        "0.7.3"
+      ]
+    },
+    "redox_syscall": {
+      "fuzz": [
+        "0.5.18"
+      ],
+      "root": [
+        "0.4.1",
+        "0.5.18",
+        "0.9.5"
+      ]
+    },
+    "retry-error": {
+      "fuzz": [
+        "0.14.1"
+      ],
+      "root": [
+        "0.14.2"
+      ]
+    },
+    "rsqlite-vfs": {
+      "fuzz": [
+        "0.1.1"
+      ],
+      "root": [
+        "0.2.0"
+      ]
+    },
+    "rusqlite": {
+      "fuzz": [
+        "0.40.0"
+      ],
+      "root": [
+        "0.41.0"
+      ]
+    },
+    "rustc-hash": {
+      "fuzz": [
+        "2.1.3"
+      ],
+      "root": [
+        "1.1.0",
+        "2.1.3"
+      ]
+    },
+    "rustix": {
+      "fuzz": [
+        "1.1.6"
+      ],
+      "root": [
+        "0.38.44",
+        "1.1.6"
+      ]
+    },
+    "rustls": {
+      "fuzz": [
+        "0.23.46"
+      ],
+      "root": [
+        "0.23.47"
+      ]
+    },
+    "sha2": {
+      "fuzz": [
+        "0.10.9",
+        "0.11.2"
+      ],
+      "root": [
+        "0.10.9",
+        "0.11.3"
+      ]
+    },
+    "slotmap-careful": {
+      "fuzz": [
+        "0.9.1"
+      ],
+      "root": [
+        "0.9.2"
+      ]
+    },
+    "snow": {
+      "fuzz": [
+        "0.10.0"
+      ],
+      "root": [
+        "0.10.3"
+      ]
+    },
+    "sqlite-wasm-rs": {
+      "fuzz": [
+        "0.5.5"
+      ],
+      "root": [
+        "0.6.3"
+      ]
+    },
+    "tor-async-utils": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-basic-utils": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-bytes": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-cell": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-cert": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-chanmgr": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-checkable": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-circmgr": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-config": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-config-path": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-consdiff": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-dirclient": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-dircommon": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-dirmgr": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-error": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-general-addr": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-guardmgr": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-hsclient": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-hscrypto": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-hsservice": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-key-forge": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-keymgr": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-linkspec": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-llcrypto": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-log-ratelim": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-memquota": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-memquota-cost": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-netdir": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-netdoc": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-persist": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-proto": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-protover": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-ptmgr": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-relay-selection": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-rtcompat": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-socksproto": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "tor-units": {
+      "fuzz": [
+        "0.48.0"
+      ],
+      "root": [
+        "0.49.0"
+      ]
+    },
+    "universal-hash": {
+      "fuzz": [
+        "0.5.1",
+        "0.6.1"
+      ],
+      "root": [
+        "0.6.1"
+      ]
+    },
+    "windows-link": {
+      "fuzz": [
+        "0.2.1"
+      ],
+      "root": [
+        "0.101.0",
+        "0.2.1"
+      ]
+    },
+    "windows-sys": {
+      "fuzz": [
+        "0.52.0",
+        "0.59.0",
+        "0.61.2"
+      ],
+      "root": [
+        "0.101.0",
+        "0.52.0",
+        "0.59.0",
+        "0.61.2"
+      ]
+    },
+    "zerocopy": {
+      "fuzz": [
+        "0.8.65"
+      ],
+      "root": [
+        "0.8.66"
+      ]
+    },
+    "zerocopy-derive": {
+      "fuzz": [
+        "0.8.65"
+      ],
+      "root": [
+        "0.8.66"
+      ]
+    }
+  },
+  "workspace_exact_pins": {
+    "arti-client": "0.49.0",
+    "fs-mistrust": "0.16.1",
+    "libp2p": "0.57.1",
+    "libp2p-request-response": "0.30.0",
+    "ml-dsa": "0.1.2",
+    "ml-kem": "0.3.4",
+    "openmls": "0.10.0-rc.1",
+    "openmls_rust_crypto": "0.7.0-rc.1",
+    "openmls_traits": "0.7.0-rc.1",
+    "rusqlite": "0.41.0",
+    "safelog": "0.10.1",
+    "tokio-socks": "0.5.3",
+    "tor-cell": "0.49.0",
+    "tor-config": "0.49.0",
+    "tor-hscrypto": "0.49.0",
+    "tor-hsservice": "0.49.0",
+    "tor-rtcompat": "0.49.0"
+  },
+  "workspace_members": [
+    "crates/core",
+    "crates/crypto",
+    "crates/identity",
+    "crates/groups",
+    "crates/chat",
+    "crates/messaging",
+    "crates/files",
+    "crates/security",
+    "crates/network",
+    "crates/storage",
+    "crates/platform-acl",
+    "apps/desktop"
+  ]
+}

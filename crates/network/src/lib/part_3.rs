@@ -72,12 +72,8 @@ impl Network {
         let privacy_status = privacy_status_from_config(&config);
         let dial_policy = config.dial_policy;
         let relay_servers = config.relay_servers.clone();
-        let pq_pinned_peers = config
-            .pq_transport
-            .application_keys
-            .keys()
-            .copied()
-            .collect::<BTreeSet<_>>();
+        let pq_pinned_peers = PqPinRegistry::new(&config.pq_transport);
+        let worker_pins = pq_pinned_peers.clone();
         // libp2p 0.56 uses an older `libp2p-identity` than the identity crate.
         // The protobuf keypair encoding is a stable, version-independent
         // boundary; importing it preserves the exact vault PeerId.
@@ -124,6 +120,7 @@ impl Network {
                     keypair,
                     identity,
                     config,
+                    worker_pins,
                     command_rx,
                     event_tx,
                     message_event_tx,
@@ -168,6 +165,7 @@ impl Network {
                 worker: Some(worker),
                 pairwise_commands: HashMap::new(),
                 pairwise_configs: HashMap::new(),
+                pairwise_pins: HashMap::new(),
                 pairwise_local_peers: HashMap::new(),
                 pairwise_workers: HashMap::new(),
                 worker_event_senders,
@@ -226,6 +224,8 @@ impl Network {
         let (startup_tx, startup_rx) = mpsc::channel::<Startup>();
         let senders = self.worker_event_senders.clone();
         let config_clone = config.clone();
+        let pins = PqPinRegistry::new(&config.pq_transport);
+        let worker_pins = pins.clone();
         let worker = thread::Builder::new()
             .name("p2p-network-pairwise".to_owned())
             .spawn(move || {
@@ -233,6 +233,7 @@ impl Network {
                     keypair,
                     identity,
                     config_clone,
+                    worker_pins,
                     command_rx,
                     senders.events,
                     senders.message_events,
@@ -253,6 +254,7 @@ impl Network {
             Ok(Startup::Ready) => {
                 self.pairwise_commands.insert(owner, command_tx);
                 self.pairwise_configs.insert(owner, config);
+                self.pairwise_pins.insert(owner, pins);
                 self.pairwise_local_peers.insert(owner, local_peer);
                 self.pairwise_workers.insert(owner, worker);
                 Ok(())
@@ -353,6 +355,9 @@ impl Network {
         let Some(sender) = self.pairwise_commands.remove(&owner) else {
             return false;
         };
+        if let Some(pins) = self.pairwise_pins.remove(&owner) {
+            pins.clear();
+        }
         self.pairwise_configs.remove(&owner);
         self.pairwise_local_peers.remove(&owner);
         request_worker_shutdown(sender);
@@ -399,10 +404,9 @@ impl Network {
                 .as_ref()
                 .is_some_and(|pins| !pins.contains(&expected)),
             RequestOwner::Pairwise { .. } => self
-                .pairwise_configs
+                .pairwise_pins
                 .get(&owner)
-                .map(|config| &config.pq_transport)
-                .is_some_and(|pq| !pq.application_keys.contains_key(&expected)),
+                .is_none_or(|pins| !pins.contains(&expected)),
         };
         if pinned {
             return Err(NetworkError::InvalidConfig(format!(
@@ -426,9 +430,37 @@ impl Network {
         if let Err(error) = command_tx.try_send(Command::Dial {
             address: address.clone(),
             expected,
+            authorization: self.authorization_for_owner(owner, &expected),
         }) {
             self.pending_addresses.remove(&address);
             return Err(NetworkError::Dial(error.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Replace one global application pin after the higher-level contact policy
+    /// has authenticated it. None revokes all leases for the old key.
+    pub fn set_verified_application_pin(
+        &mut self,
+        peer: PeerId,
+        key: Option<&[u8]>,
+    ) -> Result<(), NetworkError> {
+        let mut validated = PqTransportConfig::default();
+        if let Some(key) = key {
+            validated.insert(peer, key).map_err(NetworkError::InvalidConfig)?;
+        }
+        let registry = self.pq_pinned_peers.as_ref().ok_or_else(|| {
+            NetworkError::InvalidConfig("missing PQ registry".to_owned())
+        })?;
+        registry.set(peer, validated.application_keys.get(&peer).copied());
+        if key.is_none() {
+            self.pending_addresses.retain(|_, expected| *expected != peer);
+            if let ConnectionState::Connected { peers } = &mut self.state {
+                peers.retain(|connected| *connected != peer);
+                if peers.is_empty() {
+                    self.state = ConnectionState::Disconnected { peer };
+                }
+            }
         }
         Ok(())
     }
@@ -473,6 +505,14 @@ impl Network {
         }
     }
 
+    fn authorization_for_owner(&self, owner: RequestOwner, peer: &PeerId) -> Option<Arc<PinLease>> {
+        let pins = match owner {
+            RequestOwner::Global => self.pq_pinned_peers.as_ref(),
+            RequestOwner::Pairwise { .. } => self.pairwise_pins.get(&owner),
+        }?;
+        pins.acquire(peer).ok()
+    }
+
     pub fn send_message(
         &self,
         peer: PeerId,
@@ -495,6 +535,7 @@ impl Network {
                 id,
                 peer,
                 bytes,
+                authorization: self.authorization_for_owner(owner, &peer),
             })
             .map_err(|error| NetworkError::Message(error.to_string()))?;
         Ok(id)
@@ -542,6 +583,7 @@ impl Network {
                 id,
                 peer,
                 bytes,
+                authorization: self.authorization_for_owner(owner, &peer),
             })
             .map_err(|error| NetworkError::Message(error.to_string()))?;
         Ok(id)
@@ -597,6 +639,7 @@ impl Network {
                 id,
                 peer,
                 bytes,
+                authorization: self.authorization_for_owner(owner, &peer),
             })
             .map_err(|error| NetworkError::File(error.to_string()))?;
         Ok(id)
@@ -645,6 +688,7 @@ impl Network {
                 id,
                 peer,
                 bytes,
+                authorization: self.authorization_for_owner(owner, &peer),
             })
             .map_err(|error| NetworkError::Control(error.to_string()))?;
         Ok(id)
@@ -672,40 +716,67 @@ impl Network {
             .map_err(|error| NetworkError::Control(error.to_string()))
     }
 
+    // Worker events can already be buffered when a contact is revoked. Do
+    // not deliver received application payloads for a currently unpinned peer.
+    fn transport_peer_authorized(&self, peer: &PeerId) -> bool {
+        self.pq_pinned_peers.as_ref().is_none_or(|pins| pins.contains(peer))
+            || self.pairwise_pins.values().any(|pins| pins.contains(peer))
+    }
+
     /// Drain one pending message-protocol event.
     pub fn poll_message_event(&mut self) -> Option<MessageEvent> {
-        match self.message_events.try_recv() {
-            Ok(event) => Some(event),
-            Err(tokio_mpsc::error::TryRecvError::Empty)
-            | Err(tokio_mpsc::error::TryRecvError::Disconnected) => None,
+        while let Ok(queued) = self.message_events.try_recv() {
+            match &queued.event {
+                MessageEvent::RequestReceived { peer, .. }
+                | MessageEvent::ResponseReceived { peer, .. }
+                    if queued.authorization.as_ref().is_none_or(|lease| lease.check().is_err())
+                        || !self.transport_peer_authorized(peer) => continue,
+                _ => return Some(queued.event),
+            }
         }
+        None
     }
 
     /// Drain one pending MLS setup-protocol event.
     pub fn poll_setup_event(&mut self) -> Option<SetupEvent> {
-        match self.setup_events.try_recv() {
-            Ok(event) => Some(event),
-            Err(tokio_mpsc::error::TryRecvError::Empty)
-            | Err(tokio_mpsc::error::TryRecvError::Disconnected) => None,
+        while let Ok(queued) = self.setup_events.try_recv() {
+            match &queued.event {
+                SetupEvent::RequestReceived { peer, .. }
+                | SetupEvent::ResponseReceived { peer, .. }
+                    if queued.authorization.as_ref().is_none_or(|lease| lease.check().is_err())
+                        || !self.transport_peer_authorized(peer) => continue,
+                _ => return Some(queued.event),
+            }
         }
+        None
     }
 
     /// Drain one pending file-protocol event.
     pub fn poll_file_event(&mut self) -> Option<FileEvent> {
-        match self.file_events.try_recv() {
-            Ok(event) => Some(event),
-            Err(tokio_mpsc::error::TryRecvError::Empty)
-            | Err(tokio_mpsc::error::TryRecvError::Disconnected) => None,
+        while let Ok(queued) = self.file_events.try_recv() {
+            match &queued.event {
+                FileEvent::RequestReceived { peer, .. }
+                | FileEvent::ResponseReceived { peer, .. }
+                    if queued.authorization.as_ref().is_none_or(|lease| lease.check().is_err())
+                        || !self.transport_peer_authorized(peer) => continue,
+                _ => return Some(queued.event),
+            }
         }
+        None
     }
 
     /// Drain one pending control-protocol event.
     pub fn poll_control_event(&mut self) -> Option<ControlEvent> {
-        match self.control_events.try_recv() {
-            Ok(event) => Some(event),
-            Err(tokio_mpsc::error::TryRecvError::Empty)
-            | Err(tokio_mpsc::error::TryRecvError::Disconnected) => None,
+        while let Ok(queued) = self.control_events.try_recv() {
+            match &queued.event {
+                ControlEvent::RequestReceived { peer, .. }
+                | ControlEvent::ResponseReceived { peer, .. }
+                    if queued.authorization.as_ref().is_none_or(|lease| lease.check().is_err())
+                        || !self.transport_peer_authorized(peer) => continue,
+                _ => return Some(queued.event),
+            }
         }
+        None
     }
 
     /// Drain one pending discovery observation and update the cached snapshot.
@@ -841,7 +912,10 @@ impl Network {
     /// dial addresses that reached a terminal dial or connection outcome.
     pub fn poll_event(&mut self) -> Option<ConnectionState> {
         match self.events.try_recv() {
-            Ok(state) => {
+            Ok(mut state) => {
+                if let ConnectionState::Connected { peers } = &mut state {
+                    peers.retain(|peer| self.transport_peer_authorized(peer));
+                }
                 self.clear_settled_addresses(&state);
                 // A peerless transport failure (for example a rejected inbound
                 // socket) is advisory: the caller still receives it, but it

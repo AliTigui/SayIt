@@ -498,7 +498,7 @@ struct ConversationState {
     pending_operation: Option<PendingOperation>,
     channels: BTreeMap<[u8; 16], ChannelState>,
     /// Local clock only. Persisted inside encrypted conversation metadata and
-    /// reset only by an explicit MLS Update or a deliberate local restore.
+    /// reset when this device generates its own MLS Update commit.
     last_key_refresh: u64,
 }
 

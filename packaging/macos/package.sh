@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build an unsigned-by-default macOS .app bundle, .dmg, and portable tarball.
 # Set MACOS_SIGNING_IDENTITY to a Developer ID Application identity to sign the
-# bundle; notarization is intentionally not performed by this script.
+# bundle; production mode requires notarization and stapling.
 # Usage: package.sh <binary> [version] [x86_64|aarch64] [out-dir]
 set -euo pipefail
 
@@ -39,7 +39,8 @@ p2p_require_command shasum
 
 mkdir -p "$out_dir"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/p2p-macos-package.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+notary_dir=""
+trap 'rm -rf "$stage"; if [[ -n "$notary_dir" ]]; then rm -rf "$notary_dir"; fi' EXIT
 
 app_path="$stage/P2P Messenger.app"
 mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
@@ -48,10 +49,18 @@ install -m 0644 "$P2P_REPO_ROOT/packaging/NOTICE.md" "$stage/NOTICE.md"
 sed "s/__VERSION__/$version/g" \
     "$P2P_REPO_ROOT/packaging/macos/Info.plist.template" > "$app_path/Contents/Info.plist"
 
+if [[ "${P2P_REQUIRE_NATIVE_SIGNING:-0}" == 1 ]]; then
+    : "${MACOS_SIGNING_IDENTITY:?Missing Developer ID signing identity}"
+    : "${MACOS_NOTARY_APPLE_ID:?Missing Apple notarization account}"
+    : "${MACOS_NOTARY_TEAM_ID:?Missing Apple team ID}"
+    : "${MACOS_NOTARY_PASSWORD:?Missing Apple notarization credential}"
+fi
+
 if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
     p2p_require_command codesign
     codesign --force --options runtime --timestamp \
         --sign "$MACOS_SIGNING_IDENTITY" "$app_path"
+    codesign --verify --strict --deep "$app_path"
     echo "Signed app bundle with: $MACOS_SIGNING_IDENTITY"
 else
     echo "No MACOS_SIGNING_IDENTITY set: producing an unsigned app bundle and DMG."
@@ -61,7 +70,29 @@ base="p2p-messenger-${version}-macos-${asset_arch}"
 dmg_path="$out_dir/$base.dmg"
 tar_path="$out_dir/$base.tar.gz"
 
-hdiutil create -volname "P2P Messenger" -srcfolder "$stage" -ov -format UDZO "$dmg_path"
+if [[ "${P2P_REQUIRE_NATIVE_SIGNING:-0}" == 1 ]]; then
+    # Notarize the app via a ZIP before creating both final distributions.
+    notary_dir="$(mktemp -d)"
+    notary_zip="$notary_dir/app.zip"
+    ditto -c -k --keepParent "$app_path" "$notary_zip"
+    xcrun notarytool submit "$notary_zip" --apple-id "$MACOS_NOTARY_APPLE_ID" \
+        --team-id "$MACOS_NOTARY_TEAM_ID" --password "$MACOS_NOTARY_PASSWORD" --wait --output-format json > "$notary_dir/app.json"
+    python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["status"] != "Accepted")' "$notary_dir/app.json"
+    rm -f "$notary_dir/app.json" "$notary_zip"
+    xcrun stapler staple "$app_path"
+    xcrun stapler validate "$app_path"
+    hdiutil create -volname "P2P Messenger" -srcfolder "$stage" -ov -format UDZO "$dmg_path"
+    codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$dmg_path"
+    codesign --verify --strict "$dmg_path"
+    xcrun notarytool submit "$dmg_path" --apple-id "$MACOS_NOTARY_APPLE_ID" \
+        --team-id "$MACOS_NOTARY_TEAM_ID" --password "$MACOS_NOTARY_PASSWORD" --wait --output-format json > "$notary_dir/dmg.json"
+    python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["status"] != "Accepted")' "$notary_dir/dmg.json"
+    rm -f "$notary_dir/dmg.json"
+    xcrun stapler staple "$dmg_path"
+    xcrun stapler validate "$dmg_path"
+else
+    hdiutil create -volname "P2P Messenger" -srcfolder "$stage" -ov -format UDZO "$dmg_path"
+fi
 tar -C "$stage" -czf "$tar_path" .
 
 (

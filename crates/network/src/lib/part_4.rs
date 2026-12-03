@@ -1,5 +1,11 @@
 impl Drop for Network {
     fn drop(&mut self) {
+        if let Some(pins) = &self.pq_pinned_peers {
+            pins.clear();
+        }
+        for pins in self.pairwise_pins.values() {
+            pins.clear();
+        }
         request_worker_shutdown(self.commands.clone());
         let pairwise_senders = self
             .pairwise_commands
@@ -25,42 +31,15 @@ fn peer_from_address(address: &Multiaddr) -> Option<PeerId> {
     })
 }
 
-// Derive a QUIC listener from the configured direct TCP listener. A listener
-// explicitly configured as `/quic-v1` is left alone; a TCP listener becomes a
-// UDP listener with the same port. This is address derivation only and does not
-// make the configured peer an authority on any cryptographic identity.
-/*
-
-fn quic_listen_addr(address: &Multiaddr) -> Option<Multiaddr> {
-    let mut derived = Multiaddr::empty();
-    let mut have_ip = false;
-    let mut have_transport = false;
-    for protocol in address.iter() {
-        match protocol {
-            Protocol::Ip4(ip) => {
-                derived.push(Protocol::Ip4(ip));
-                have_ip = true;
-            }
-            Protocol::Ip6(ip) => {
-                derived.push(Protocol::Ip6(ip));
-                have_ip = true;
-            }
-            Protocol::Tcp(port) if have_ip && !have_transport => {
-                derived.push(Protocol::Udp(port));
-                derived.push(Protocol::QuicV1);
-                have_transport = true;
-            }
-            // A listener address must not contain an authenticated peer suffix.
-            Protocol::P2p(_) | Protocol::P2pCircuit => return None,
-            _ => return None,
-        }
-    }
-    (have_ip && have_transport).then_some(derived)
-}
-*/
-
 fn validate_direct_peer_address(address: &Multiaddr) -> Result<(), NetworkError> {
     let protocols: Vec<_> = address.iter().collect();
+    if protocols.iter().any(|protocol| {
+        matches!(protocol, Protocol::Udp(_) | Protocol::Quic | Protocol::QuicV1)
+    }) {
+        return Err(NetworkError::InvalidAddress(
+            "mandatory pinned PQ transport does not support UDP/QUIC".to_owned(),
+        ));
+    }
     if !protocols
         .last()
         .is_some_and(|protocol| matches!(protocol, Protocol::P2p(_)))
@@ -90,15 +69,12 @@ fn validate_direct_peer_address(address: &Multiaddr) -> Result<(), NetworkError>
                 | Protocol::Dnsaddr(_)
         )
     });
-    let has_transport = protocols.iter().any(|protocol| {
-        matches!(
-            protocol,
-            Protocol::Tcp(_) | Protocol::Udp(_) | Protocol::Quic | Protocol::QuicV1
-        )
-    });
+    let has_transport = protocols
+        .iter()
+        .any(|protocol| matches!(protocol, Protocol::Tcp(_)));
     if !has_endpoint || !has_transport {
         return Err(NetworkError::InvalidAddress(
-            "address must contain a concrete IP/DNS endpoint and TCP/QUIC transport".to_owned(),
+            "address must contain a concrete IP/DNS endpoint and TCP transport".to_owned(),
         ));
     }
     Ok(())

@@ -4,6 +4,7 @@ fn build_swarm(
     config: &NetworkConfig,
     discovery_events: &tokio_mpsc::Sender<DiscoveryEvent>,
     tor_parts: Option<tor::runtime::TorTransportParts>,
+    pins: PqPinRegistry,
 ) -> Result<Swarm<Behaviour>, String> {
     let local_peer_id = keypair.public().to_peer_id();
     let connection_timeout = config.connection_timeout;
@@ -69,7 +70,7 @@ fn build_swarm(
         .with_interval(Duration::from_secs(60))
         .with_timeout(Duration::from_secs(10));
 
-    // Direct TCP/QUIC transports are constructed only inside the explicit
+    // Direct TCP transport is constructed only inside the explicit
     // direct route below. Managed Tor and external SOCKS5 never instantiate a
     // direct transport object, so no construction-time or retry path can reuse
     // one after a privacy-mode selection.
@@ -88,6 +89,7 @@ fn build_swarm(
             keypair,
             identity,
             config,
+            pins.clone(),
         )?
     } else if config.transport_mode.uses_external_socks5() {
         // Fail closed on a missing proxy in `validate_config`; never build
@@ -96,7 +98,7 @@ fn build_swarm(
             .socks5_proxy
             .ok_or_else(|| "external SOCKS5 route requires a proxy address".to_owned())?;
 
-        let security = PqNoiseConfig::new(keypair, identity.clone(), config.pq_transport.clone())?;
+        let security = PqNoiseConfig::new(keypair, identity.clone(), pins.clone())?;
         PerIpPendingTransport::new(
             socks5::Socks5OnlyTransport::new(proxy)
                 .upgrade(libp2p::core::upgrade::Version::V1Lazy)
@@ -108,7 +110,7 @@ fn build_swarm(
         .boxed()
     } else {
         // Direct mode — PQ is mandatory.
-        let security = PqNoiseConfig::new(keypair, identity.clone(), config.pq_transport.clone())?;
+        let security = PqNoiseConfig::new(keypair, identity.clone(), pins.clone())?;
         PerIpPendingTransport::new(
             libp2p::tcp::tokio::Transport::new(Default::default())
                 .upgrade(libp2p::core::upgrade::Version::V1Lazy)
@@ -208,36 +210,17 @@ fn build_swarm(
         }
     };
 
-    let swarm = if !config.pq_transport.application_keys.is_empty()
-        || config.transport_mode.is_managed_tor()
-    {
-        // Pinned PQ and managed-Tor modes deliberately omit the relay transport. Validation
-        // rejects relay configuration in this mode, so no classical-only path
-        // is constructed.
-        SwarmBuilder::with_existing_identity(keypair.clone())
-            .with_tokio()
-            .with_other_transport(move |_| transport)
-            .map_err(|never| -> String { match never {} })?
-            .with_behaviour(|key| make_behaviour(key, None))
-            .map_err(|never| -> String { match never {} })?
-            .with_swarm_config(std::convert::identity)
-            .with_connection_timeout(connection_timeout)
-            .build()
-    } else {
-        // The relay transport is present so client behaviour can be opted in.
-        // With the behaviour toggled off it never dials or listens on a relay.
-        SwarmBuilder::with_existing_identity(keypair.clone())
-            .with_tokio()
-            .with_other_transport(move |_| transport)
-            .map_err(|never| -> String { match never {} })?
-            .with_relay_client(libp2p::noise::Config::new, libp2p::yamux::Config::default)
-            .map_err(|error| error.to_string())?
-            .with_behaviour(|key, relay_client| make_behaviour(key, Some(relay_client)))
-            .map_err(|never| -> String { match never {} })?
-            .with_swarm_config(std::convert::identity)
-            .with_connection_timeout(connection_timeout)
-            .build()
-    };
+    // Relay mode is rejected by validate_config. Never construct a classical
+    // relay fallback merely because the initial authorization table is empty.
+    let swarm = SwarmBuilder::with_existing_identity(keypair.clone())
+        .with_tokio()
+        .with_other_transport(move |_| transport)
+        .map_err(|never| -> String { match never {} })?
+        .with_behaviour(|key| make_behaviour(key, None))
+        .map_err(|never| -> String { match never {} })?
+        .with_swarm_config(std::convert::identity)
+        .with_connection_timeout(connection_timeout)
+        .build();
     Ok(swarm)
 }
 
@@ -250,7 +233,8 @@ fn handle_message_event(
     outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, MessageRequestId>,
     pending_responses: &mut PendingResponses<MessageResponseId>,
     inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, MessageResponseId>,
-    events: &tokio_mpsc::Sender<MessageEvent>,
+    events: &tokio_mpsc::Sender<QueuedProtocolEvent<MessageEvent>>,
+    authorization: &Arc<PinLease>,
 ) {
     match event {
         request_response::Event::Message { peer, message, .. } => match message {
@@ -264,13 +248,14 @@ fn handle_message_event(
                 let response_id = MessageResponseId(raw);
                 pending_responses.insert((owner, response_id), (peer, request_id, channel));
                 inbound_by_swarm.insert((owner, request_id), response_id);
-                emit_message(
+                emit_authorized(
                     events,
                     MessageEvent::RequestReceived {
                         response_id,
                         peer,
                         bytes: request,
                     },
+                    authorization,
                 );
             }
             request_response::Message::Response {
@@ -279,13 +264,14 @@ fn handle_message_event(
             } => {
                 if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
                     outbound_ids.remove(&(owner, id));
-                    emit_message(
+                    emit_authorized(
                         events,
                         MessageEvent::ResponseReceived {
                             request_id: id,
                             peer,
                             bytes: response,
                         },
+                        authorization,
                     );
                 }
             }
@@ -341,7 +327,8 @@ fn handle_setup_event(
     outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, SetupRequestId>,
     pending_responses: &mut PendingResponses<SetupResponseId>,
     inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, SetupResponseId>,
-    events: &tokio_mpsc::Sender<SetupEvent>,
+    events: &tokio_mpsc::Sender<QueuedProtocolEvent<SetupEvent>>,
+    authorization: &Arc<PinLease>,
 ) {
     match event {
         request_response::Event::Message { peer, message, .. } => match message {
@@ -355,13 +342,14 @@ fn handle_setup_event(
                 let response_id = SetupResponseId(raw);
                 pending_responses.insert((owner, response_id), (peer, request_id, channel));
                 inbound_by_swarm.insert((owner, request_id), response_id);
-                emit_setup(
+                emit_authorized(
                     events,
                     SetupEvent::RequestReceived {
                         response_id,
                         peer,
                         bytes: request,
                     },
+                    authorization,
                 );
             }
             request_response::Message::Response {
@@ -370,13 +358,14 @@ fn handle_setup_event(
             } => {
                 if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
                     outbound_ids.remove(&(owner, id));
-                    emit_setup(
+                    emit_authorized(
                         events,
                         SetupEvent::ResponseReceived {
                             request_id: id,
                             peer,
                             bytes: response,
                         },
+                        authorization,
                     );
                 }
             }
@@ -439,7 +428,7 @@ fn file_request_policy_response_id(
     peer: PeerId,
     relayed_peers: &HashMap<PeerId, usize>,
     next_response_id: &mut u64,
-    events: &tokio_mpsc::Sender<FileEvent>,
+    events: &tokio_mpsc::Sender<QueuedProtocolEvent<FileEvent>>,
 ) -> Option<FileResponseId> {
     let raw = *next_response_id;
     *next_response_id = next_response_id.checked_add(1).unwrap_or(1);
@@ -468,7 +457,8 @@ fn handle_file_event(
     outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, FileRequestId>,
     pending_responses: &mut PendingResponses<FileResponseId>,
     inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, FileResponseId>,
-    events: &tokio_mpsc::Sender<FileEvent>,
+    events: &tokio_mpsc::Sender<QueuedProtocolEvent<FileEvent>>,
+    authorization: &Arc<PinLease>,
 ) {
     match event {
         request_response::Event::Message { peer, message, .. } => match message {
@@ -489,13 +479,14 @@ fn handle_file_event(
                 };
                 pending_responses.insert((owner, response_id), (peer, request_id, channel));
                 inbound_by_swarm.insert((owner, request_id), response_id);
-                emit_file(
+                emit_authorized(
                     events,
                     FileEvent::RequestReceived {
                         response_id,
                         peer,
                         bytes: request,
                     },
+                    authorization,
                 );
             }
             request_response::Message::Response {
@@ -504,13 +495,14 @@ fn handle_file_event(
             } => {
                 if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
                     outbound_ids.remove(&(owner, id));
-                    emit_file(
+                    emit_authorized(
                         events,
                         FileEvent::ResponseReceived {
                             request_id: id,
                             peer,
                             bytes: response,
                         },
+                        authorization,
                     );
                 }
             }
@@ -566,7 +558,8 @@ fn handle_control_event(
     outbound_by_swarm: &mut HashMap<RequestKey<OutboundRequestId>, ControlRequestId>,
     pending_responses: &mut PendingResponses<ControlResponseId>,
     inbound_by_swarm: &mut HashMap<RequestKey<InboundRequestId>, ControlResponseId>,
-    events: &tokio_mpsc::Sender<ControlEvent>,
+    events: &tokio_mpsc::Sender<QueuedProtocolEvent<ControlEvent>>,
+    authorization: &Arc<PinLease>,
 ) {
     match event {
         request_response::Event::Message { peer, message, .. } => match message {
@@ -580,13 +573,14 @@ fn handle_control_event(
                 let response_id = ControlResponseId(raw);
                 pending_responses.insert((owner, response_id), (peer, request_id, channel));
                 inbound_by_swarm.insert((owner, request_id), response_id);
-                emit_control(
+                emit_authorized(
                     events,
                     ControlEvent::RequestReceived {
                         response_id,
                         peer,
                         bytes: request,
                     },
+                    authorization,
                 );
             }
             request_response::Message::Response {
@@ -595,13 +589,14 @@ fn handle_control_event(
             } => {
                 if let Some(id) = outbound_by_swarm.remove(&(owner, request_id)) {
                     outbound_ids.remove(&(owner, id));
-                    emit_control(
+                    emit_authorized(
                         events,
                         ControlEvent::ResponseReceived {
                             request_id: id,
                             peer,
                             bytes: response,
                         },
+                        authorization,
                     );
                 }
             }
@@ -722,29 +717,42 @@ fn denied_request(
     }
 }
 
-fn emit_message(events: &tokio_mpsc::Sender<MessageEvent>, event: MessageEvent) {
-    // Dropping a stale projection is safe; the GUI or application can poll for
-    // the latest protocol state. No message bytes are logged here.
-    let _ = events.try_send(event);
+fn emit_authorized<T>(
+    events: &tokio_mpsc::Sender<QueuedProtocolEvent<T>>,
+    event: T,
+    authorization: &Arc<PinLease>,
+) {
+    if authorization.check().is_ok() {
+        let _ = events.try_send(QueuedProtocolEvent {
+            event,
+            authorization: Some(Arc::clone(authorization)),
+        });
+    }
 }
 
-fn emit_setup(events: &tokio_mpsc::Sender<SetupEvent>, event: SetupEvent) {
+fn emit_message(events: &tokio_mpsc::Sender<QueuedProtocolEvent<MessageEvent>>, event: MessageEvent) {
+    // Dropping a stale projection is safe; the GUI or application can poll for
+    // the latest protocol state. No message bytes are logged here.
+    let _ = events.try_send(QueuedProtocolEvent { event, authorization: None });
+}
+
+fn emit_setup(events: &tokio_mpsc::Sender<QueuedProtocolEvent<SetupEvent>>, event: SetupEvent) {
     // Dropping a stale projection is safe; setup requests are retried by the
     // application, which polls for the latest protocol state. No KeyPackage,
     // Welcome, or signature bytes are logged here.
-    let _ = events.try_send(event);
+    let _ = events.try_send(QueuedProtocolEvent { event, authorization: None });
 }
 
-fn emit_file(events: &tokio_mpsc::Sender<FileEvent>, event: FileEvent) {
+fn emit_file(events: &tokio_mpsc::Sender<QueuedProtocolEvent<FileEvent>>, event: FileEvent) {
     // Dropping a stale file projection is safe; transfer state is driven by
     // authenticated frames and local acknowledgements, not by queue pressure.
     // No file bytes or content keys are logged here.
-    let _ = events.try_send(event);
+    let _ = events.try_send(QueuedProtocolEvent { event, authorization: None });
 }
 
-fn emit_control(events: &tokio_mpsc::Sender<ControlEvent>, event: ControlEvent) {
+fn emit_control(events: &tokio_mpsc::Sender<QueuedProtocolEvent<ControlEvent>>, event: ControlEvent) {
     // Control frames are opaque and never written to logs by the worker.
-    let _ = events.try_send(event);
+    let _ = events.try_send(QueuedProtocolEvent { event, authorization: None });
 }
 
 fn emit_discovery(events: &tokio_mpsc::Sender<DiscoveryEvent>, event: DiscoveryEvent) {

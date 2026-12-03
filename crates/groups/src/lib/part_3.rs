@@ -793,9 +793,9 @@ mod post_quantum_evaluation {
     const LOCKFILE: &str = include_str!("../../../../Cargo.lock");
 
     /// Capability check only: the pinned provider must support the enabled
-    /// hybrid KEM suite. This is not a quantum-resistance or migration claim.
+    /// pure PQ KEM suite. This is not a quantum-resistance or migration claim.
     #[test]
-    fn pinned_openmls_advertises_the_enabled_hybrid_ciphersuite() {
+    fn pinned_openmls_advertises_the_enabled_pq_ciphersuite() {
         let package = LOCKFILE
             .split("[[package]]")
             .find(|block| block.contains("name = \"openmls\""))
@@ -806,26 +806,26 @@ mod post_quantum_evaluation {
         let supported = provider.crypto().supported_ciphersuites();
         assert!(
             supported.contains(&CIPHERSUITE),
-            "pinned RustCrypto provider does not support the hybrid suite"
+            "pinned RustCrypto provider does not support the mandatory PQ suite"
         );
         assert_eq!(u16::from(CIPHERSUITE), CIPHERSUITE_ID);
         assert_eq!(
-            Ciphersuite::try_from(CIPHERSUITE_ID).expect("known hybrid suite"),
+            Ciphersuite::try_from(CIPHERSUITE_ID).expect("known mandatory PQ suite"),
             CIPHERSUITE
         );
     }
 
     #[test]
-    fn hybrid_key_packages_and_welcomes_round_trip() {
+    fn pq_key_packages_and_welcomes_round_trip() {
         let alice = Identity::generate().expect("alice");
         let bob = Identity::generate().expect("bob");
         let conversation_id = [52u8; 16];
         let mut creator = MlsConversation::create(&alice, conversation_id).expect("creator group");
-        let key_package = MlsConversation::key_package(&bob).expect("hybrid key package");
+        let key_package = MlsConversation::key_package(&bob).expect("PQ key package");
 
         assert!(
             key_package.bytes().len() > 256,
-            "hybrid KEM key package should be larger than the classical form"
+            "PQ KEM key package should be larger than the classical form"
         );
         let welcome = creator
             .add_member(
@@ -834,14 +834,14 @@ mod post_quantum_evaluation {
                 &bob.pq_role_public_bytes(IdentityRole::Mls)
                     .expect("bob PQ mls key"),
             )
-            .expect("hybrid welcome");
+            .expect("PQ welcome");
         assert!(
             welcome.len() > 512,
-            "hybrid KEM welcome should be larger than the classical form"
+            "PQ KEM welcome should be larger than the classical form"
         );
 
         let mut joined = MlsConversation::join(&bob, conversation_id, key_package, &welcome)
-            .expect("join hybrid group");
+            .expect("join PQ group");
         assert_eq!(joined.epoch(), creator.epoch());
         assert_eq!(
             creator.members().expect("members"),
@@ -849,11 +849,67 @@ mod post_quantum_evaluation {
         );
 
         let ciphertext = creator
-            .compose(&alice, MessageKind::Text, b"hybrid payload")
-            .expect("compose hybrid");
+            .compose(&alice, MessageKind::Text, b"PQ payload")
+            .expect("compose PQ");
         let decoded =
             Envelope::from_bytes(&ciphertext.to_bytes().expect("encoded")).expect("decode");
-        let plaintext = joined.receive(decoded).expect("receive hybrid");
-        assert_eq!(plaintext.plaintext.as_slice(), b"hybrid payload");
+        let plaintext = joined.receive(decoded).expect("receive PQ");
+        assert_eq!(plaintext.plaintext.as_slice(), b"PQ payload");
+    }
+}
+
+#[cfg(test)]
+mod compromise_snapshot_tests {
+    use super::*;
+
+    // Test-only copy of synthetic MLS provider state. No production export API,
+    // real user credentials, or persisted test secrets are involved.
+    fn snapshot(session: &MlsSession) -> MlsSession {
+        let MlsProvider::Memory(source) = &session.provider else {
+            panic!("test requires in-memory state");
+        };
+        let provider = Box::new(OpenMlsRustCrypto::default());
+        *provider.storage().values.write().expect("snapshot destination") =
+            source.storage().values.read().expect("snapshot source").clone();
+        let group = MlsGroup::load(provider.storage(), &GroupId::from_slice(&session.conversation_id))
+            .expect("load synthetic snapshot")
+            .expect("group in snapshot");
+        MlsSession {
+            provider: MlsProvider::Memory(provider),
+            group,
+            identity: session.identity.clone(),
+            conversation_id: session.conversation_id,
+        }
+    }
+
+    #[test]
+    fn captured_provider_state_before_and_after_own_leaf_refresh() {
+        let alice_identity = Identity::generate().expect("alice");
+        let bob_identity = Identity::generate().expect("bob");
+        let mut alice = MlsConversation::new(&alice_identity).expect("group");
+        let package = MlsConversation::key_package(&bob_identity).expect("key package");
+        let bob_key = bob_identity.pq_role_public_bytes(IdentityRole::Mls).expect("bob key");
+        let alice_key = alice_identity.pq_role_public_bytes(IdentityRole::Mls).expect("alice key");
+        let welcome = alice.add_member(package.bytes(), bob_identity.peer_id(), &bob_key)
+            .expect("welcome");
+        let mut bob = MlsConversation::join(&bob_identity, alice.id(), package, &welcome)
+            .expect("bob joins");
+        let mut captured = snapshot(&alice.session);
+        let before = bob.session.encrypt(b"before recovery").expect("old ciphertext");
+        // Positive control: the copied provider state really can decrypt an
+        // application ciphertext in the compromised epoch.
+        assert!(captured.decrypt(&before, &bob_identity.peer_id(), &bob_key).is_ok());
+        let commit = alice.self_update_commit().expect("fresh own leaf");
+        bob.process_commit(&commit, &alice_identity.peer_id(), &alice_key, GroupOperation::Update, None)
+            .expect("bob applies refresh");
+        let after = bob.session.encrypt(b"after recovery").expect("new ciphertext");
+        assert!(alice.session.decrypt(&after, &bob_identity.peer_id(), &bob_key).is_ok());
+        // Exercise MLS ciphertext processing directly, not just outer envelope
+        // epoch rejection. A stale snapshot cannot decrypt the new ciphertext.
+        assert!(captured.decrypt(&after, &bob_identity.peer_id(), &bob_key).is_err());
+        let mut recovered_snapshot = snapshot(&alice.session);
+        assert!(recovered_snapshot.decrypt(&before, &bob_identity.peer_id(), &bob_key).is_err());
+        // This is a bounded stale-state regression, not a proof against an
+        // active adversary with a stolen signing key or arbitrary MLS code.
     }
 }

@@ -73,6 +73,9 @@ impl MlsSession {
                 .map_err(|_| GroupError::MlsStateMissing)?,
         };
         let group = loaded.ok_or(GroupError::MlsStateMissing)?;
+        if group.ciphersuite() != CIPHERSUITE {
+            return Err(GroupError::UnsupportedCiphersuite);
+        }
         if group.group_id().as_slice() != conversation_id {
             return Err(GroupError::WrongConversation);
         }
@@ -174,6 +177,9 @@ impl MlsSession {
             .validate(crypto, ProtocolVersion::Mls10)
             .map_err(|_| GroupError::Mls("key package validation failed"))?;
 
+        if key_package.ciphersuite() != CIPHERSUITE {
+            return Err(GroupError::UnsupportedCiphersuite);
+        }
         let expected_raw_key = expected_mls_key(expected_public_key)?;
         let leaf = key_package.leaf_node();
         if leaf.credential().serialized_content() != expected_peer.to_bytes()
@@ -391,6 +397,10 @@ impl MlsSession {
                 return Err(error);
             }
         };
+        if group.ciphersuite() != CIPHERSUITE {
+            provider.discard();
+            return Err(GroupError::UnsupportedCiphersuite);
+        }
         if group.group_id().as_slice() != conversation_id {
             provider.discard();
             return Err(GroupError::WrongConversation);
@@ -795,7 +805,10 @@ impl MlsSession {
                 removed.len() == 1 && removed[0] == target && added.is_empty() && updated == 0
             }
             (GroupOperation::Update, None) => {
-                added.is_empty() && removed.is_empty() && staged.update_path_leaf_node().is_some()
+                added.is_empty()
+                    && removed.is_empty()
+                    && updated == 0
+                    && staged.update_path_leaf_node().is_some()
             }
             _ => false,
         };

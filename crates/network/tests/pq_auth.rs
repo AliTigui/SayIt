@@ -1,5 +1,7 @@
 //! Adversarial acceptance checks for mandatory PQ connection admission.
 
+mod common;
+
 use std::str::FromStr;
 use std::sync::mpsc;
 use std::thread;
@@ -60,10 +62,10 @@ fn wait_for_listener(network: &mut Network) -> Multiaddr {
     }
 }
 
-/// Drive a minimal libp2p peer that deliberately omits the PQ admission
-/// protocol. It opens the application message protocol immediately after the
-/// classical Noise/Yamux upgrade.
-fn spawn_legacy_peer(target: Multiaddr, attempted: mpsc::Sender<()>) -> thread::JoinHandle<()> {
+/// Drive a minimal libp2p peer that deliberately omits the PQ security
+/// upgrade and admission protocol. Report whether the classical connection
+/// was accepted, or was rejected during transport negotiation.
+fn spawn_legacy_peer(target: Multiaddr, attempted: mpsc::Sender<bool>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -114,7 +116,11 @@ fn spawn_legacy_peer(target: Multiaddr, attempted: mpsc::Sender<()>) -> thread::
                         .behaviour_mut()
                         .messages
                         .send_request(&peer_id, b"application traffic without PQ auth".to_vec());
-                    let _ = attempted.send(());
+                    let _ = attempted.send(true);
+                    break;
+                } else if matches!(event, SwarmEvent::OutgoingConnectionError { .. }) {
+                    let _ = attempted.send(false);
+                    break;
                 }
             }
         });
@@ -124,7 +130,7 @@ fn spawn_legacy_peer(target: Multiaddr, attempted: mpsc::Sender<()>) -> thread::
 #[test]
 fn legacy_peer_without_pq_admission_is_failed_closed() {
     let identity = Identity::generate().expect("identity");
-    let mut network = Network::start(&identity, local_config()).expect("network");
+    let mut network = Network::start(&identity, identify_config()).expect("network");
     let listener = wait_for_listener(&mut network);
     let target = format!("{listener}/p2p/{}", identity.peer_id())
         .parse::<Multiaddr>()
@@ -132,9 +138,10 @@ fn legacy_peer_without_pq_admission_is_failed_closed() {
 
     let (attempted_tx, attempted_rx) = mpsc::channel();
     let legacy = spawn_legacy_peer(target, attempted_tx);
-    attempted_rx
+    assert!(!attempted_rx
         .recv_timeout(Duration::from_secs(5))
-        .expect("legacy peer did not establish a connection");
+        .expect("legacy peer did not report a dial result"),
+        "legacy transport must fail before application admission");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut saw_failure = false;
@@ -145,7 +152,7 @@ fn legacy_peer_without_pq_admission_is_failed_closed() {
             match state {
                 ConnectionState::Connected { .. } => saw_connected = true,
                 ConnectionState::Failed { reason, .. }
-                    if reason.to_ascii_lowercase().contains("pq authentication") =>
+                    if reason.to_ascii_lowercase().contains("protocol") =>
                 {
                     saw_failure = true;
                 }
@@ -166,7 +173,7 @@ fn legacy_peer_without_pq_admission_is_failed_closed() {
 
     assert!(
         saw_failure,
-        "legacy peer was not failed closed by PQ admission"
+        "legacy peer was not rejected by mandatory PQ transport negotiation"
     );
     assert!(!saw_connected, "legacy peer was reported as connected");
     assert!(
@@ -185,8 +192,8 @@ fn legacy_peer_without_pq_admission_is_failed_closed() {
 fn identify_observation_is_released_only_after_pq_admission() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = Network::start(&alice_identity, identify_config()).expect("alice network");
-    let mut bob = Network::start(&bob_identity, identify_config()).expect("bob network");
+    let mut alice = Network::start(&alice_identity, common::with_pins(identify_config(), &[&bob_identity])).expect("alice network");
+    let mut bob = Network::start(&bob_identity, common::with_pins(identify_config(), &[&alice_identity])).expect("bob network");
     let bob_listener = wait_for_listener(&mut bob);
     let bob_peer = PeerId::from_str(&bob_identity.peer_id().to_string()).expect("bob PeerId");
     let bob_target = format!("{bob_listener}/p2p/{}", bob_identity.peer_id())
