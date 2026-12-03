@@ -68,9 +68,13 @@ impl Default for TrafficShapingConfig {
 
 /// Shaped stream wrapper providing bounded padding, jitter, and cover-traffic
 /// frame support. It fails closed on malformed/oversized frames.
+///
+/// The inner stream is generic so the framing state machine can be exercised
+/// without constructing a live Arti stream. Real transports use the default
+/// [`OnionStream`] parameter.
 #[derive(Debug)]
-pub(crate) struct ShapedStream {
-    inner: OnionStream,
+pub(crate) struct ShapedStream<S = OnionStream> {
+    inner: S,
     config: TrafficShapingConfig,
     /// Buffered decrypted application payload bytes already extracted from frames.
     app_read_buf: Vec<u8>,
@@ -85,8 +89,8 @@ pub(crate) struct ShapedStream {
     last_cover_sent: Instant,
 }
 
-impl ShapedStream {
-    pub fn new(inner: OnionStream, config: TrafficShapingConfig) -> Self {
+impl<S> ShapedStream<S> {
+    pub fn new(inner: S, config: TrafficShapingConfig) -> Self {
         Self {
             inner,
             config,
@@ -150,11 +154,12 @@ impl ShapedStream {
             .find(|&class| class >= payload_len + 2)
     }
 
-    fn poll_flush_write_buf(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_flush_write_buf(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>
+    where
+        S: AsyncWrite + Unpin,
+    {
         while self.write_offset < self.write_buf.len() {
-            match Pin::new(&mut self.inner)
-                .poll_write(cx, &self.write_buf[self.write_offset..])
-            {
+            match Pin::new(&mut self.inner).poll_write(cx, &self.write_buf[self.write_offset..]) {
                 Poll::Ready(Ok(0)) => {
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::WriteZero,
@@ -213,13 +218,22 @@ impl ShapedStream {
     }
 }
 
-impl futures::io::AsyncRead for ShapedStream {
+impl<S> futures::io::AsyncRead for ShapedStream<S>
+where
+    S: futures::io::AsyncRead + Unpin,
+{
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+
+        // With shaping disabled the peer also writes raw bytes, so the read
+        // side must not attempt to parse padding frames.
+        if !this.config.enabled {
+            return Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
 
         if !this.app_read_buf.is_empty() {
             let n = std::cmp::min(buf.len(), this.app_read_buf.len());
@@ -292,12 +306,21 @@ impl futures::io::AsyncRead for ShapedStream {
     }
 }
 
-impl futures::io::AsyncWrite for ShapedStream {
+impl<S> futures::io::AsyncWrite for ShapedStream<S>
+where
+    S: futures::io::AsyncWrite + Unpin,
+{
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        // An empty write must stay a no-op; padding it would emit a cover
+        // frame while reporting that zero bytes were consumed.
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+
         if !self.config.enabled {
             return Pin::new(&mut self.inner).poll_write(cx, buf);
         }
@@ -632,6 +655,132 @@ mod tests {
 
     fn onion_b() -> String {
         "77btvh6pvcbq3vk3r36wavjifjlmnxzu5cre5rwbj6zsjx7aoj7ytbad.onion".to_owned()
+    }
+
+    /// In-memory loopback stream: bytes written are available to subsequent
+    /// reads. Used to exercise framing without a live Arti connection.
+    #[derive(Debug, Default)]
+    struct MemIo {
+        written: Vec<u8>,
+        read_pos: usize,
+    }
+
+    impl futures::io::AsyncRead for MemIo {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            let available = this.written.len().saturating_sub(this.read_pos);
+            let n = available.min(buf.len());
+            if n == 0 {
+                return Poll::Ready(Ok(0));
+            }
+            let start = this.read_pos;
+            buf[..n].copy_from_slice(&this.written[start..start + n]);
+            this.read_pos += n;
+            Poll::Ready(Ok(n))
+        }
+    }
+
+    impl futures::io::AsyncWrite for MemIo {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.get_mut().written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn test_config(enabled: bool) -> TrafficShapingConfig {
+        TrafficShapingConfig {
+            min_jitter_ms: 0,
+            max_jitter_ms: 0,
+            batch_window_ms: 0,
+            cover_traffic_interval_sec: 0,
+            enabled,
+        }
+    }
+
+    #[test]
+    fn disabled_shaping_passes_raw_bytes_through_both_directions() {
+        use futures::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut stream = ShapedStream::new(MemIo::default(), test_config(false));
+        futures::executor::block_on(async {
+            stream.write_all(b"raw payload").await.expect("raw write");
+            stream.flush().await.expect("flush");
+            let mut out = [0u8; 32];
+            let n = stream.read(&mut out).await.expect("raw read");
+            assert_eq!(&out[..n], b"raw payload");
+        });
+    }
+
+    #[test]
+    fn enabled_shaping_round_trips_multiple_frames() {
+        use futures::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut stream = ShapedStream::new(MemIo::default(), test_config(true));
+        futures::executor::block_on(async {
+            stream.write_all(b"first").await.expect("first write");
+            stream
+                .write_all(b"second message")
+                .await
+                .expect("second write");
+            stream.flush().await.expect("flush");
+
+            // One poll_read yields at most one frame's payload, so read the
+            // full expected message across frame boundaries.
+            let expected = b"firstsecond message";
+            let mut out = [0u8; 64];
+            stream
+                .read_exact(&mut out[..expected.len()])
+                .await
+                .expect("read both frames");
+            assert_eq!(&out[..expected.len()], expected);
+        });
+    }
+
+    #[test]
+    fn enabled_shaping_rejects_oversized_frames() {
+        use futures::io::AsyncWriteExt;
+
+        let mut stream = ShapedStream::new(MemIo::default(), test_config(true));
+        let oversized = vec![0u8; 16_384];
+        let result = futures::executor::block_on(stream.write_all(&oversized));
+        assert!(
+            result.is_err(),
+            "frames above the max class must fail closed"
+        );
+    }
+
+    #[test]
+    fn truncated_padded_frame_is_rejected() {
+        use futures::io::AsyncReadExt;
+
+        // Preload a frame header claiming 8 payload bytes, then close early.
+        let mut inner = MemIo::default();
+        inner.written.extend_from_slice(&8u16.to_be_bytes());
+        inner.written.extend_from_slice(b"short");
+
+        let mut stream = ShapedStream::new(inner, test_config(true));
+        let mut out = [0u8; 16];
+        let result = futures::executor::block_on(stream.read(&mut out));
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof
+        ));
     }
 
     #[test]

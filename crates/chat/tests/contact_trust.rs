@@ -23,7 +23,6 @@ fn local_config() -> NetworkConfig {
     }
 }
 
-
 fn seed_dummy_pq_pin(session: &p2p_storage::Session, identity: &Identity) {
     let dummy = Identity::generate().expect("dummy");
     let now = unix_time_seconds();

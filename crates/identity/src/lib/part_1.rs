@@ -1,0 +1,795 @@
+pub use bundle::{MAX_IDENTITY_BUNDLE_BYTES, RootKey};
+
+pub use certificate::{
+    CERTIFICATE_BYTES, CERTIFICATE_VERSION, DEFAULT_CERT_VALIDITY_SECONDS, IdentityCertificate,
+};
+
+pub use contact::{CONTACT_PATH_PREFIX, ContactPayload};
+
+pub use delegation::{RoleDelegation, resolve_delegated_grant};
+
+pub use envelope::{
+    DEFAULT_M_COST, DEFAULT_P_COST, DEFAULT_T_COST, EXPORT_PURPOSE, EncryptedIdentity,
+    KDF_ARGON2ID_V1,
+};
+
+pub use fingerprint::{FINGERPRINT_PREFIX, Fingerprint};
+
+pub use onion::{
+    MAX_ONION_BINDING_BYTES, MAX_ONION_ROTATION_BYTES, OnionBindingProof, OnionRotationProof,
+    decode_onion_binding_proof, decode_onion_rotation_proof, encode_onion_binding_proof,
+    encode_onion_rotation_proof,
+};
+
+pub use pairwise::{
+    MAX_PAIRWISE_IDENTITY_RECORD_BYTES, PAIRWISE_BINDING_DOMAIN, PAIRWISE_CONTEXT_DOMAIN,
+    PairwiseIdentityRecord, PairwiseIdentityState, PairwiseRelationshipId,
+};
+
+pub use pairwise_route::{
+    MAX_PAIRWISE_ENDPOINT_ANNOUNCEMENT_BYTES, MAX_PAIRWISE_REMOTE_PEER_BYTES,
+    MAX_PAIRWISE_ROUTE_RECORD_BYTES, PAIRWISE_ENDPOINT_ACK_MAGIC,
+    PAIRWISE_ENDPOINT_ANNOUNCEMENT_DOMAIN, PAIRWISE_ENDPOINT_ANNOUNCEMENT_MAGIC,
+    PAIRWISE_REMOTE_PEER_DOMAIN, PAIRWISE_ROUTE_BINDING_DOMAIN, PairwiseEndpointAnnouncement,
+    PairwiseRemotePeerRecord, PairwiseRouteRecord, PairwiseRouteState,
+};
+
+pub use pq::{
+    MAX_PQ_IDENTITY_PROOF_BYTES, PQ_PROOF_VERSION, PQ_PROOF_VERSION as PQ_SIGNATURE_VERSION,
+    PQ_PUBLIC_KEY_BYTES, PQ_SCHEME_ID, PQ_SEED_BYTES, PQ_SIGNATURE_BYTES,
+    verify_pq_role_signature_with_key,
+};
+
+pub use pq::{PqIdentityProof, PqSeeds, random_seed, sign_seed};
+
+pub use proof::{IDENTITY_PROOF_HEADER_BYTES, IdentityProof, MAX_IDENTITY_PROOF_BYTES};
+
+pub use roles::IdentityRole;
+
+pub use rotation::{ROTATION_BYTES, ROTATION_VERSION, RotationRecord};
+
+pub use route::{
+    ContactOnionRoute, LocalOnionRotation, LocalOnionRotationState, MAX_CONTACT_ONION_ROUTE_BYTES,
+    MAX_LOCAL_ONION_ROTATION_BYTES, OnionRouteState,
+};
+
+pub use trust::{
+    ContactTrustState, MAX_TRUSTED_CONTACT_RECORD_BYTES, MAX_VERIFICATION_MESSAGE_BYTES,
+    TrustChangeReason, TrustedContactRecord, VERIFICATION_SAS_LEN, VerificationOffer,
+    VerificationResponse, VerificationSummary, accept_verification_offer,
+    decode_verification_offer, decode_verification_response, encode_verification_offer,
+    encode_verification_response, evaluate_contact_proof, new_verification_offer, sas_matches,
+    verify_verification_response,
+};
+
+use std::fmt;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use libp2p_identity::{KeyType, Keypair, PeerId, PublicKey};
+
+use thiserror::Error;
+
+#[cfg(test)]
+use zeroize::Zeroizing;
+
+use bundle::IdentityBundle;
+
+/// Errors produced by identity generation and verification.
+///
+/// Variants deliberately carry only non-secret context. Error strings must
+/// never include key material, passwords, or decrypted bytes.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum IdentityError {
+    #[error("fingerprint is invalid: {0}")]
+    InvalidFingerprint(String),
+    #[error("contact payload is invalid: {0}")]
+    InvalidContactPayload(String),
+    #[error("contact public key does not match its PeerId")]
+    PeerIdMismatch,
+    #[error("encrypted identity envelope is invalid: {0}")]
+    InvalidEnvelope(String),
+    #[error("unsupported encrypted identity envelope version {0}")]
+    UnsupportedEnvelopeVersion(u8),
+    #[error("unsupported key derivation function id {0}")]
+    UnsupportedKdf(u8),
+    #[error("Argon2id parameters in the envelope are outside safe bounds")]
+    UnsafeKdfParams,
+    #[error("password cannot be empty")]
+    EmptyPassword,
+    #[error("password is incorrect or the encrypted envelope is damaged")]
+    DecryptionFailed,
+    #[error("key is not Ed25519; this build only supports Ed25519 identities")]
+    NotEd25519,
+    #[error("requested role is not available for this operation")]
+    WrongRole,
+    #[error("identity certificate is invalid: {0}")]
+    InvalidCertificate(String),
+    #[error("identity proof is invalid: {0}")]
+    InvalidIdentityProof(String),
+    #[error("identity certificate has expired")]
+    ExpiredCertificate,
+    #[error("identity or certificate is revoked")]
+    RevokedIdentity,
+    #[error("root rotation record is invalid: {0}")]
+    InvalidRotation(String),
+    #[error("trusted contact record is invalid: {0}")]
+    InvalidTrustedContact(String),
+    #[error("onion binding is invalid: {0}")]
+    InvalidOnionBinding(String),
+    #[error("pairwise identity record is invalid: {0}")]
+    InvalidPairwiseIdentity(String),
+    #[error("pairwise identity is revoked")]
+    PairwiseRevoked,
+    #[error("pairwise identity generation is stale or downgraded")]
+    PairwiseDowngrade,
+    #[error("contact verification payload is invalid: {0}")]
+    InvalidVerification(String),
+    #[error("contact verification failed: {0}")]
+    VerificationRejected(&'static str),
+    #[error("signature does not match the certified role key")]
+    InvalidSignature,
+    #[error("cryptographic operation failed: {0}")]
+    Crypto(String),
+    #[error("system randomness source failed")]
+    Randomness,
+    #[error("QR code could not be generated: {0}")]
+    Qr(String),
+}
+
+/// Current Unix timestamp in seconds, floored at zero for pre-epoch clocks.
+pub fn unix_time_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Short non-secret prefix for diagnostic output only.
+pub(crate) fn hex_short(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+/// A locally generated, role-separated cryptographic identity.
+///
+/// Private keys are held in memory only. This type intentionally implements a
+/// redacting [`fmt::Debug`] and has no `Serialize` implementation for secret
+/// state; persistence is possible only through encrypted credentials.
+#[derive(Clone)]
+pub struct Identity {
+    bundle: IdentityBundle,
+    peer_id: PeerId,
+    public_key: PublicKey,
+    fingerprint: Fingerprint,
+}
+
+impl Identity {
+    /// Generate a fresh account with independent keys for every role.
+    pub fn generate() -> Result<Self, IdentityError> {
+        Self::from_bundle(IdentityBundle::generate()?)
+    }
+
+    /// Adopt an existing libp2p keypair and bind fresh role keys to it. This
+    /// preserves the PeerId for legacy vault migration while creating a new
+    /// certified account for role-separated operations.
+    pub fn from_keypair(keypair: Keypair) -> Result<Self, IdentityError> {
+        Self::from_bundle(IdentityBundle::from_transport(keypair)?)
+    }
+
+    fn from_bundle(bundle: IdentityBundle) -> Result<Self, IdentityError> {
+        bundle.validate_at(unix_time_seconds())?;
+        let public_key = bundle.transport().public();
+        let fingerprint = Fingerprint::from_public_key(&public_key)?;
+        let peer_id = public_key.to_peer_id();
+        Ok(Self {
+            bundle,
+            peer_id,
+            public_key,
+            fingerprint,
+        })
+    }
+
+    /// Public network identifier derived from the transport Ed25519 key.
+    pub fn peer_id(&self) -> PeerId {
+        self.peer_id
+    }
+
+    /// Transport public key used by libp2p Noise and contact verification.
+    pub fn public_key(&self) -> &PublicKey {
+        &self.public_key
+    }
+
+    /// Protobuf-encoded transport public key, safe to store or transmit.
+    pub fn public_key_bytes(&self) -> Vec<u8> {
+        self.public_key.encode_protobuf()
+    }
+
+    /// Raw 32-byte transport Ed25519 public key.
+    pub fn ed25519_public_bytes(&self) -> Result<[u8; 32], IdentityError> {
+        raw_ed25519_public_bytes_from_protobuf(&self.public_key_bytes())
+    }
+
+    /// Raw 32-byte public key for one purpose-specific role.
+    pub fn role_public_bytes(&self, role: IdentityRole) -> Result<[u8; 32], IdentityError> {
+        self.bundle.proof().role_public_key(role)
+    }
+
+    /// Self-contained ML-DSA-65 proof for this identity. This is the proof
+    /// carried by post-quantum setup and file frames.
+    pub fn pq_proof_bytes(&self) -> Vec<u8> {
+        self.bundle.pq_proof().to_bytes()
+    }
+
+    /// Encoded ML-DSA-65 public key for one non-transport role.
+    pub fn pq_role_public_bytes(&self, role: IdentityRole) -> Result<Vec<u8>, IdentityError> {
+        Ok(self.bundle.pq_proof().role_public_key(role)?.to_vec())
+    }
+
+    /// Zeroizing ML-DSA-65 seed for one role. Used by the MLS signer and never
+    /// exposed on the wire.
+    pub fn pq_role_seed(
+        &self,
+        role: IdentityRole,
+    ) -> Result<zeroize::Zeroizing<[u8; PQ_SEED_BYTES]>, IdentityError> {
+        self.bundle.pq_seeds().get(role).cloned()
+    }
+
+    /// Sign application data with an ML-DSA-65 role key. The signed bytes bind
+    /// the role, message length, message, and exact certified public key.
+    pub fn pq_sign_with_role(
+        &self,
+        role: IdentityRole,
+        message: &[u8],
+    ) -> Result<Vec<u8>, IdentityError> {
+        let signed = self.bundle.pq_proof().signing_bytes(role, message)?;
+        sign_seed(self.bundle.pq_seeds().get(role)?, &signed)
+    }
+
+    /// Sign a raw v3 onion identity (`HsId`) with the certified `Application`
+    /// role key. The resulting proof binds the onion address to this PeerId
+    /// without changing contact trust state.
+    pub fn sign_onion_binding(
+        &self,
+        hsid: [u8; 32],
+        now: u64,
+    ) -> Result<OnionBindingProof, IdentityError> {
+        OnionBindingProof::sign(self, hsid, now)
+    }
+
+    /// Sign an explicit onion routing migration with a caller-supplied nonce.
+    /// This never changes the `PeerId`, contact trust state, or SAS transcript.
+    pub fn sign_onion_rotation(
+        &self,
+        previous_hsid: [u8; 32],
+        next_hsid: [u8; 32],
+        generation: u64,
+        nonce: [u8; onion::NONCE_BYTES],
+        now: u64,
+    ) -> Result<OnionRotationProof, IdentityError> {
+        OnionRotationProof::sign(self, previous_hsid, next_hsid, generation, nonce, now)
+    }
+
+    /// Create a fresh, opt-in onion rotation proposal with a random nonce.
+    pub fn plan_onion_rotation(
+        &self,
+        previous_hsid: [u8; 32],
+        next_hsid: [u8; 32],
+        generation: u64,
+        now: u64,
+    ) -> Result<OnionRotationProof, IdentityError> {
+        let mut nonce = [0u8; onion::NONCE_BYTES];
+        getrandom::fill(&mut nonce).map_err(|_| IdentityError::Randomness)?;
+        self.sign_onion_rotation(previous_hsid, next_hsid, generation, nonce, now)
+    }
+
+    /// Local-only access to the root secret for redaction tests. Never exposed
+    /// through a public API; production derivation happens inside
+    /// [`Self::derive_pairwise`].
+    #[cfg(test)]
+    pub(crate) fn root_secret_bytes(&self) -> Result<Zeroizing<[u8; 32]>, IdentityError> {
+        self.bundle.root_secret()
+    }
+
+    /// Derive a relationship-specific identity from the local root secret.
+    ///
+    /// The returned proof chain is rooted in a derived key, not this account's
+    /// global root key. The relationship id, generation, and local PeerId are
+    /// domain-separated HKDF context, so two contacts receive unrelated public
+    /// credentials and cannot recover the root key from the public material.
+    pub fn derive_pairwise(
+        &self,
+        relationship_id: &PairwiseRelationshipId,
+        generation: u64,
+        now: u64,
+    ) -> Result<Self, IdentityError> {
+        if generation == 0 {
+            return Err(IdentityError::InvalidPairwiseIdentity(
+                "pairwise generation starts at one".to_owned(),
+            ));
+        }
+        let root_secret = self.bundle.root_secret()?;
+        let mut context = Vec::with_capacity(
+            PAIRWISE_CONTEXT_DOMAIN.len() + 16 + 8 + self.peer_id.to_bytes().len(),
+        );
+        context.extend_from_slice(PAIRWISE_CONTEXT_DOMAIN);
+        context.extend_from_slice(relationship_id.as_bytes());
+        context.extend_from_slice(&generation.to_le_bytes());
+        context.extend_from_slice(&self.peer_id.to_bytes());
+        Self::from_bundle(IdentityBundle::derive_pairwise(
+            &root_secret,
+            &context,
+            now,
+        )?)
+    }
+
+    /// Signed public certificate for one role.
+    pub fn certificate(&self, role: IdentityRole) -> Option<&IdentityCertificate> {
+        self.bundle.proof().certificate(role)
+    }
+
+    /// Public certificate chain and root-rotation history.
+    pub fn proof(&self) -> &IdentityProof {
+        self.bundle.proof()
+    }
+
+    /// Validate all certificates against the current time.
+    pub fn validate_certificates(&self) -> Result<(), IdentityError> {
+        self.bundle.validate_at(unix_time_seconds())
+    }
+
+    /// Validate all certificates against a caller-supplied time.
+    pub fn validate_certificates_at(&self, now: u64) -> Result<(), IdentityError> {
+        self.bundle.validate_at(now)
+    }
+
+    /// Root key first verified by a contact.
+    pub fn initial_root(&self) -> [u8; 32] {
+        self.bundle.proof().initial_root()
+    }
+
+    /// Verify a signed root transition against a previously trusted root.
+    pub fn verify_rotation(
+        &self,
+        trusted_root: [u8; 32],
+        record: &RotationRecord,
+        now: u64,
+    ) -> Result<(), IdentityError> {
+        record.validate(now)?;
+        if record.previous_root() != trusted_root {
+            return Err(IdentityError::InvalidRotation(
+                "rotation does not continue the trusted root".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Rotate the account root while preserving the same device, transport, and
+    /// role keys. Old contacts can verify the returned record against the root
+    /// they previously trusted.
+    pub fn rotate_root(
+        &mut self,
+        next: RootKey,
+        now: u64,
+    ) -> Result<RotationRecord, IdentityError> {
+        let next = next.into_keypair();
+        let record = RotationRecord::new(self.bundle.root(), &next, now)?;
+        record.validate(now)?;
+
+        let expires = now.saturating_add(DEFAULT_CERT_VALIDITY_SECONDS);
+        let next_root_key = next.public().to_bytes();
+        let device_key = self.bundle.proof().device().public_key();
+
+        let root_cert = IdentityCertificate::reissued_signed(
+            self.bundle.proof().root(),
+            next_root_key,
+            next_root_key,
+            now,
+            expires,
+            &next,
+        )?;
+        let device_cert = IdentityCertificate::reissued_signed(
+            self.bundle.proof().device(),
+            device_key,
+            next_root_key,
+            now,
+            expires,
+            &next,
+        )?;
+
+        fn reissue(
+            template: &IdentityCertificate,
+            issuer: [u8; 32],
+            issuer_key: &libp2p_identity::ed25519::Keypair,
+            now: u64,
+            expires: u64,
+        ) -> Result<IdentityCertificate, IdentityError> {
+            let public = template.public_key();
+            IdentityCertificate::reissued_signed(template, public, issuer, now, expires, issuer_key)
+        }
+
+        let transport_cert = reissue(
+            self.bundle
+                .proof()
+                .certificate(IdentityRole::Transport)
+                .expect("transport cert"),
+            device_key,
+            self.bundle.device(),
+            now,
+            expires,
+        )?;
+        let mls_cert = reissue(
+            self.bundle
+                .proof()
+                .certificate(IdentityRole::Mls)
+                .expect("mls cert"),
+            device_key,
+            self.bundle.device(),
+            now,
+            expires,
+        )?;
+        let application_cert = reissue(
+            self.bundle
+                .proof()
+                .certificate(IdentityRole::Application)
+                .expect("app cert"),
+            device_key,
+            self.bundle.device(),
+            now,
+            expires,
+        )?;
+        let file_cert = reissue(
+            self.bundle
+                .proof()
+                .certificate(IdentityRole::File)
+                .expect("file cert"),
+            device_key,
+            self.bundle.device(),
+            now,
+            expires,
+        )?;
+
+        let mut rotations = self.bundle.proof().rotations().to_vec();
+        rotations.push(record.clone());
+        let proof = IdentityProof::new(
+            self.bundle.proof().initial_root(),
+            root_cert,
+            device_cert,
+            transport_cert,
+            mls_cert,
+            application_cert,
+            file_cert,
+            rotations,
+        )?;
+        proof.validate_at(now)?;
+        self.bundle.set_root(next);
+        self.bundle.replace_proof(proof);
+        let pq_root = random_seed()?;
+        self.bundle
+            .replace_pq_seed(IdentityRole::Root, pq_root, now)?;
+        Ok(record)
+    }
+
+    /// Revoke one non-root role in the locally held proof. Root keys are
+    /// rotated instead of revoked. The reissued certificate remains signed by
+    /// the correct issuing key, so it can be sent in a public identity proof.
+    pub fn revoke_role(&mut self, role: IdentityRole) -> Result<(), IdentityError> {
+        let issuer: &libp2p_identity::ed25519::Keypair;
+        let mut certificate = match role {
+            IdentityRole::Root => return Err(IdentityError::WrongRole),
+            IdentityRole::Device => {
+                issuer = self.bundle.root();
+                self.bundle.proof().device().clone()
+            }
+            IdentityRole::Transport
+            | IdentityRole::Mls
+            | IdentityRole::Application
+            | IdentityRole::File => {
+                issuer = self.bundle.device();
+                self.bundle
+                    .proof()
+                    .certificate(role)
+                    .ok_or(IdentityError::WrongRole)?
+                    .clone()
+            }
+        };
+        let now = unix_time_seconds();
+        self.bundle.proof().validate_at(now)?;
+        certificate.set_revoked(true, issuer)?;
+        let mut proof = self.bundle.proof().clone();
+        proof.replace_certificate(certificate);
+        self.bundle.replace_proof(proof);
+        let pq_seed = random_seed()?;
+        self.bundle.replace_pq_seed(role, pq_seed, now)?;
+        Ok(())
+    }
+
+    /// Whether a role certificate in the local proof is marked revoked.
+    pub fn is_role_revoked(&self, role: IdentityRole) -> bool {
+        self.bundle
+            .proof()
+            .certificate(role)
+            .is_some_and(IdentityCertificate::revoked)
+    }
+
+    /// Raw transport private keypair bytes for the libp2p swarm only.
+    ///
+    /// This is *not* a role-separated export format: callers must use it only to
+    /// build a libp2p `Keypair`. The buffer zeroizes itself when dropped.
+    pub fn export_keypair_bytes(&self) -> zeroize::Zeroizing<Vec<u8>> {
+        zeroize::Zeroizing::new(
+            self.bundle
+                .transport()
+                .to_protobuf_encoding()
+                .expect("an Ed25519 keypair always encodes to protobuf"),
+        )
+    }
+
+    /// Rebuild a legacy transport-only identity. New code must use
+    /// [`Self::import_bundle_bytes`] so role keys survive a restart.
+    pub fn import_keypair_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
+        let keypair = Keypair::from_protobuf_encoding(bytes)
+            .map_err(|_| IdentityError::InvalidEnvelope("private key decode failed".to_owned()))?;
+        Self::from_keypair(keypair)
+    }
+
+    /// Encode the complete role-separated private bundle. The buffer zeroizes
+    /// itself and must only be written through authenticated encryption.
+    pub fn export_bundle_bytes(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, IdentityError> {
+        self.bundle.encode()
+    }
+
+    /// Import a complete role-separated bundle, or a legacy transport-only
+    /// keypair for explicit migration.
+    pub fn import_bundle_bytes(bytes: &[u8]) -> Result<Self, IdentityError> {
+        if bytes.starts_with(bundle::BUNDLE_MAGIC) {
+            let bundle = IdentityBundle::decode(bytes)?;
+            return Self::from_bundle(bundle);
+        }
+        Self::import_keypair_bytes(bytes)
+    }
+
+    /// Stable, out-of-band verification string for the transport key.
+    pub fn fingerprint(&self) -> &Fingerprint {
+        &self.fingerprint
+    }
+
+    /// Legacy transport-key signature. Application wire layers must use
+    /// [`Self::sign_with_role`] with their dedicated role.
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, IdentityError> {
+        self.bundle
+            .transport()
+            .sign(message)
+            .map_err(|err| IdentityError::Crypto(err.to_string()))
+    }
+
+    /// Verify a legacy transport-key signature.
+    pub fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+        self.public_key.verify(message, signature)
+    }
+
+    /// Sign application data with one role's independent private key.
+    pub fn sign_with_role(
+        &self,
+        role: IdentityRole,
+        message: &[u8],
+    ) -> Result<Vec<u8>, IdentityError> {
+        let signing_bytes = role_signing_bytes(role, message);
+        match role {
+            IdentityRole::Transport => self
+                .bundle
+                .transport()
+                .sign(&signing_bytes)
+                .map_err(|error| IdentityError::Crypto(error.to_string())),
+            IdentityRole::Root
+            | IdentityRole::Device
+            | IdentityRole::Mls
+            | IdentityRole::Application
+            | IdentityRole::File => Ok(self.bundle.role_key(role)?.sign(&signing_bytes)),
+        }
+    }
+
+    /// Sign a protocol payload whose own format supplies domain separation.
+    /// OpenMLS signatures must cover the exact MLS bytes, so the role key is
+    /// still separated, but this method does not add the application wire prefix.
+    pub fn sign_raw_with_role(
+        &self,
+        role: IdentityRole,
+        message: &[u8],
+    ) -> Result<Vec<u8>, IdentityError> {
+        match role {
+            IdentityRole::Transport => self
+                .bundle
+                .transport()
+                .sign(message)
+                .map_err(|error| IdentityError::Crypto(error.to_string())),
+            IdentityRole::Root
+            | IdentityRole::Device
+            | IdentityRole::Mls
+            | IdentityRole::Application
+            | IdentityRole::File => Ok(self.bundle.role_key(role)?.sign(message)),
+        }
+    }
+
+    /// Verify application data with one role's certified public key.
+    pub fn verify_with_role(
+        &self,
+        role: IdentityRole,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, IdentityError> {
+        let signing_bytes = role_signing_bytes(role, message);
+        match role {
+            IdentityRole::Transport => {
+                let public =
+                    PublicKey::try_decode_protobuf(&self.public_key_bytes()).map_err(|_| {
+                        IdentityError::InvalidEnvelope("public key decode failed".to_owned())
+                    })?;
+                Ok(public.verify(&signing_bytes, signature))
+            }
+            IdentityRole::Root
+            | IdentityRole::Device
+            | IdentityRole::Mls
+            | IdentityRole::Application
+            | IdentityRole::File => {
+                let bytes = self.role_public_bytes(role)?;
+                let public =
+                    libp2p_identity::ed25519::PublicKey::try_from_bytes(&bytes).map_err(|_| {
+                        IdentityError::InvalidCertificate("invalid role key".to_owned())
+                    })?;
+                Ok(public.verify(&signing_bytes, signature))
+            }
+        }
+    }
+}
+
+/// Sign raw MLS payload bytes with an ML-DSA-65 seed. OpenMLS requires the
+/// signature to cover exactly its serialized bytes, so no domain prefix is
+/// added here; role separation comes from the certified MLS seed.
+pub fn pq_sign_for_mls(
+    seed: &[u8; PQ_SEED_BYTES],
+    payload: &[u8],
+) -> Result<Vec<u8>, IdentityError> {
+    sign_seed(seed, payload)
+}
+
+/// Domain-separated bytes actually signed by a role key.
+pub fn role_signing_bytes(role: IdentityRole, message: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(role.signing_domain().len() + message.len());
+    bytes.extend_from_slice(role.signing_domain());
+    bytes.extend_from_slice(message);
+    bytes
+}
+
+/// Decode a raw 32-byte Ed25519 public key from the protobuf form carried in
+/// signed envelopes and MLS credentials.
+pub fn raw_ed25519_public_bytes_from_protobuf(
+    public_key_bytes: &[u8],
+) -> Result<[u8; 32], IdentityError> {
+    let public_key = PublicKey::try_decode_protobuf(public_key_bytes)
+        .map_err(|_| IdentityError::InvalidEnvelope("public key decode failed".to_owned()))?;
+    let ed25519 = public_key
+        .try_into_ed25519()
+        .map_err(|_| IdentityError::NotEd25519)?;
+    Ok(ed25519.to_bytes())
+}
+
+/// Verify a raw Ed25519 signature from a protobuf-encoded public key and bind
+/// it to an expected transport PeerId. Used only by legacy transport-signed
+/// wire layers; new layers verify role certificates instead.
+pub fn verify_signature_with_public_bytes(
+    message: &[u8],
+    signature: &[u8],
+    public_key_bytes: &[u8],
+    expected_peer: &PeerId,
+) -> Result<bool, IdentityError> {
+    let public_key = PublicKey::try_decode_protobuf(public_key_bytes)
+        .map_err(|_| IdentityError::InvalidEnvelope("public key decode failed".to_owned()))?;
+    if public_key.key_type() != KeyType::Ed25519 {
+        return Err(IdentityError::NotEd25519);
+    }
+    if &public_key.to_peer_id() != expected_peer {
+        return Err(IdentityError::PeerIdMismatch);
+    }
+    Ok(public_key.verify(message, signature))
+}
+
+/// Verify a signature with a raw Ed25519 public key without PeerId binding.
+/// Callers must first bind the key to an authenticated role certificate.
+pub fn verify_raw_signature(
+    public_key: &[u8; 32],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<bool, IdentityError> {
+    let public = libp2p_identity::ed25519::PublicKey::try_from_bytes(public_key)
+        .map_err(|_| IdentityError::InvalidCertificate("invalid role key".to_owned()))?;
+    Ok(public.verify(message, signature))
+}
+
+/// Derive the transport PeerId from a raw Ed25519 transport certificate key.
+pub fn peer_id_from_raw_ed25519(public_key: &[u8; 32]) -> Result<PeerId, IdentityError> {
+    let ed25519 = libp2p_identity::ed25519::PublicKey::try_from_bytes(public_key)
+        .map_err(|_| IdentityError::InvalidCertificate("invalid transport key".to_owned()))?;
+    Ok(PeerId::from(PublicKey::from(ed25519)))
+}
+
+/// Extract one certified role key from a self-contained public identity proof.
+///
+/// The transport certificate must derive exactly the PeerId authenticated by
+/// Noise. Expired, revoked, forged, or wrong-role proofs are rejected before a
+/// role key is returned.
+pub fn certified_role_public_key(
+    proof_bytes: &[u8],
+    role: IdentityRole,
+    expected_peer: &PeerId,
+    now: u64,
+) -> Result<[u8; 32], IdentityError> {
+    let proof = IdentityProof::from_bytes(proof_bytes)?;
+    proof.validate_at(now)?;
+    let transport = proof.role_public_key(IdentityRole::Transport)?;
+    if &peer_id_from_raw_ed25519(&transport)? != expected_peer {
+        return Err(IdentityError::PeerIdMismatch);
+    }
+    proof.role_public_key(role)
+}
+
+/// Extract one certified ML-DSA-65 role key from a self-contained PQ proof.
+/// The proof's root/device chain and PeerId binding are fully validated first.
+pub fn certified_pq_role_public_key(
+    proof_bytes: &[u8],
+    role: IdentityRole,
+    expected_peer: &PeerId,
+    now: u64,
+) -> Result<Vec<u8>, IdentityError> {
+    let proof = PqIdentityProof::from_bytes(proof_bytes)?;
+    proof.validate_at(expected_peer, now)?;
+    Ok(proof.role_public_key(role)?.to_vec())
+}
+
+/// Verify an ML-DSA-65 role signature against a self-contained PQ proof. The
+/// returned key is the certified key that verified the signature.
+pub fn verify_pq_application_signature(
+    proof_bytes: &[u8],
+    role: IdentityRole,
+    expected_peer: &PeerId,
+    message: &[u8],
+    signature: &[u8],
+    now: u64,
+) -> Result<Vec<u8>, IdentityError> {
+    let proof = PqIdentityProof::from_bytes(proof_bytes)?;
+    proof.validate_at(expected_peer, now)?;
+    proof.verify_role_signature(role, message, signature)?;
+    Ok(proof.role_public_key(role)?.to_vec())
+}
+
+/// Verify a role signature against a self-contained public identity proof.
+/// The returned key is the certified key that verified the signature.
+pub fn verify_application_signature(
+    proof_bytes: &[u8],
+    role: IdentityRole,
+    expected_peer: &PeerId,
+    message: &[u8],
+    signature: &[u8],
+    now: u64,
+) -> Result<[u8; 32], IdentityError> {
+    let role_key = certified_role_public_key(proof_bytes, role, expected_peer, now)?;
+    if !verify_raw_signature(&role_key, &role_signing_bytes(role, message), signature)? {
+        return Err(IdentityError::InvalidSignature);
+    }
+    Ok(role_key)
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Identity")
+            .field("peer_id", &self.peer_id.to_string())
+            .field("fingerprint", &self.fingerprint.as_str())
+            .field("proof", self.proof())
+            .field("private_keys", &"<redacted>")
+            .finish()
+    }
+}
