@@ -1,0 +1,14 @@
+format exit=0
+contact_trust exit=101
+network exit=0
+workspace_check exit=0
+workspace_tests exit=101
+clippy exit=0
+audit exit=1
+fuzz_audit exit=1
+advisory_floors exit=1
+locked_graphs exit=1
+advisory_paths exit=0
+diagnostics exit=0
+python_tests exit=0
+static_baseline exit=1

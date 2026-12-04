@@ -1,0 +1,55 @@
+name: Extended synthetic fuzz campaigns
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Fuzz seconds per target (hosted runner limits apply)'
+        type: choice
+        options: ['900', '14400']
+        default: '900'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extended-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  synthetic-fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        target: [fuzz_pairwise_identity, fuzz_pairwise_lifecycle, fuzz_pairwise_routes, fuzz_identity_certificates, fuzz_v4_envelope, fuzz_vault_db]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # pinned action
+        with:
+          toolchain: nightly-2026-12-01
+      - name: Install pinned cargo-fuzz
+        run: cargo +nightly-2026-12-01 install cargo-fuzz --locked --version 0.13.2
+      - name: Record toolchain and run target
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_BUDGET: ${{ inputs.duration || '900' }}
+          CAMPAIGN_SEED: ${{ github.run_number }}
+        run: |
+          rustc +nightly-2026-12-01 -Vv
+          cargo +nightly-2026-12-01 fuzz --version
+          python3 scripts/list_fuzz_targets.py
+          python3 scripts/run_fuzz_campaign.py --target "$TARGET" --seconds "$SECONDS_BUDGET" --seed "$CAMPAIGN_SEED" --output "$RUNNER_TEMP/extended-fuzz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: extended-fuzz-${{ matrix.target }}
+          path: ${{ runner.temp }}/extended-fuzz
+          if-no-files-found: warn
+          retention-days: 30

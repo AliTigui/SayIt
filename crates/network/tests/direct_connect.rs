@@ -39,8 +39,16 @@ where
 fn two_instances_connect_directly_with_zero_infrastructure() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = Network::start(&alice_identity, common::with_pins(local_config(), &[&bob_identity])).expect("alice network");
-    let mut bob = Network::start(&bob_identity, common::with_pins(local_config(), &[&alice_identity])).expect("bob network");
+    let mut alice = Network::start(
+        &alice_identity,
+        common::with_pins(local_config(), &[&bob_identity]),
+    )
+    .expect("alice network");
+    let mut bob = Network::start(
+        &bob_identity,
+        common::with_pins(local_config(), &[&alice_identity]),
+    )
+    .expect("bob network");
 
     let listening = |state: &ConnectionState| matches!(state, ConnectionState::Listening { addresses } if !addresses.is_empty());
     assert!(
@@ -112,14 +120,22 @@ fn mandatory_pq_transport_does_not_offer_or_accept_quic() {
         address.to_string().contains("/tcp/") && !address.to_string().contains("/quic")
     }));
     let target = format!("/ip4/127.0.0.1/udp/4001/quic-v1/p2p/{}", peer.peer_id());
-    assert!(Network::parse_address(&target).is_err(), "QUIC must not be accepted");
+    assert!(
+        Network::parse_address(&target).is_err(),
+        "QUIC must not be accepted"
+    );
     assert!(network.dial(target.parse().expect("multiaddr")).is_err());
 
     let config = NetworkConfig {
-        listen_addr: "/ip4/127.0.0.1/udp/0/quic-v1".parse().expect("QUIC address"),
+        listen_addr: "/ip4/127.0.0.1/udp/0/quic-v1"
+            .parse()
+            .expect("QUIC address"),
         ..common::with_pins(local_config(), &[&peer])
     };
-    assert!(Network::start(&identity, config).is_err(), "QUIC listener must not start");
+    assert!(
+        Network::start(&identity, config).is_err(),
+        "QUIC listener must not start"
+    );
 }
 
 #[test]

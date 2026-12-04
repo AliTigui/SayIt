@@ -1,0 +1,82 @@
+name: Locked graphs and SBOM validation
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lock-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Verify critical lock identities and SBOM digests
+        run: python3 scripts/check_locked_graphs.py --output "$RUNNER_TEMP/lock-policy.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: locked-graph-policy
+          path: ${{ runner.temp }}/lock-policy.json
+          if-no-files-found: error
+  fuzz-locked-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # pinned action
+        with:
+          toolchain: nightly-2026-12-01
+      - name: Locked fuzz target build (without sanitizer instrumentation)
+        working-directory: fuzz
+        run: cargo +nightly-2026-12-01 build --locked --bins
+      - name: Check lockfile integrity
+        if: always()
+        run: git diff --exit-code -- Cargo.lock fuzz/Cargo.lock
+  sbom:
+    name: Deterministic locked SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+      - name: Verify committed SBOM baselines
+        run: |
+          python3 scripts/generate_sbom.py \
+            --manifest-path Cargo.toml \
+            --workspace-name root \
+            --output "$RUNNER_TEMP/root.spdx.json"
+          python3 scripts/generate_sbom.py \
+            --manifest-path fuzz/Cargo.toml \
+            --workspace-name fuzz \
+            --output "$RUNNER_TEMP/fuzz.spdx.json"
+          cmp sbom/root.spdx.json "$RUNNER_TEMP/root.spdx.json"
+          cmp sbom/fuzz.spdx.json "$RUNNER_TEMP/fuzz.spdx.json"
+      - name: Verify deterministic regeneration
+        run: |
+          python3 scripts/generate_sbom.py \
+            --manifest-path Cargo.toml \
+            --workspace-name root \
+            --output "$RUNNER_TEMP/root-again.spdx.json"
+          python3 scripts/generate_sbom.py \
+            --manifest-path fuzz/Cargo.toml \
+            --workspace-name fuzz \
+            --output "$RUNNER_TEMP/fuzz-again.spdx.json"
+          cmp "$RUNNER_TEMP/root.spdx.json" "$RUNNER_TEMP/root-again.spdx.json"
+          cmp "$RUNNER_TEMP/fuzz.spdx.json" "$RUNNER_TEMP/fuzz-again.spdx.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom
+          path: sbom/*.spdx.json
+          if-no-files-found: error
+          retention-days: 14
+

@@ -1,0 +1,52 @@
+name: Dependency policy
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_AUDIT_VERSION: 0.23.0
+  CARGO_DENY_VERSION: 0.22.1
+
+jobs:
+  known-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test offline advisory gate
+        run: python3 -m unittest discover -s scripts -p test_crypto_advisories.py
+      - name: Reject known affected cryptographic dependencies in both lockfiles
+        run: python3 scripts/check_crypto_advisories.py
+  advisory-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: security-dependency-policy
+      - name: Install pinned audit tooling
+        run: |
+          cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+          cargo install cargo-deny --locked --version "$CARGO_DENY_VERSION"
+          cargo audit --version | grep -F "$CARGO_AUDIT_VERSION"
+          cargo deny --version | grep -F "$CARGO_DENY_VERSION"
+      - name: Audit both lockfiles and enforce shared policy
+        run: |
+          status=0
+          cargo audit --file Cargo.lock || status=1
+          cargo audit --file fuzz/Cargo.lock || status=1
+          cargo deny --locked --manifest-path Cargo.toml --config deny.toml check || status=1
+          cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check || status=1
+          exit "$status"

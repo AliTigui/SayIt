@@ -1,9 +1,9 @@
 {
   "graphs": {
     "fuzz": {
-      "lock_sha256": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870",
-      "package_entries": 751,
-      "registry_entries": 739,
+      "lock_sha256": "52206d8f5d76df349a52af886495afd82dae91544c4d63a343669dc3a49a8a29",
+      "package_entries": 737,
+      "registry_entries": 725,
       "reverse_edges": {
         "crypto-bigint": [
           {
@@ -134,28 +134,28 @@
           {
             "dependency": "rsa",
             "parent": "tor-key-forge",
-            "version": "0.48.0"
+            "version": "0.49.0"
           },
           {
             "dependency": "rsa",
             "parent": "tor-llcrypto",
-            "version": "0.48.0"
+            "version": "0.49.0"
           }
         ],
         "ssh-key-fork-arti": [
           {
             "dependency": "ssh-key-fork-arti",
             "parent": "tor-key-forge",
-            "version": "0.48.0"
+            "version": "0.49.0"
           },
           {
             "dependency": "ssh-key-fork-arti",
             "parent": "tor-keymgr",
-            "version": "0.48.0"
+            "version": "0.49.0"
           }
         ]
       },
-      "sbom_digest_matches": true,
+      "sbom_digest_matches": false,
       "sbom_entries": 751,
       "sbom_lock_digest": "45a89938eedf4c3c9a264c9b49fbb5a520c639a4f115d023d15acc0be64e4870",
       "versions": {
@@ -163,15 +163,12 @@
           "2.0.1"
         ],
         "aead": [
-          "0.5.2",
           "0.6.1"
         ],
         "aes": [
-          "0.8.4",
           "0.9.4"
         ],
         "aes-gcm": [
-          "0.10.3",
           "0.11.1"
         ],
         "aho-corasick": [
@@ -204,11 +201,8 @@
         "array-const-fn-init": [
           "0.1.1"
         ],
-        "arrayvec": [
-          "0.7.9"
-        ],
         "arti-client": [
-          "0.48.0"
+          "0.49.0"
         ],
         "ascii": [
           "1.1.0"
@@ -292,7 +286,6 @@
           "1.1.1"
         ],
         "blake2": [
-          "0.10.6",
           "0.11.0"
         ],
         "blanket": [
@@ -339,11 +332,9 @@
           "0.2.2"
         ],
         "chacha20": [
-          "0.10.2",
-          "0.9.1"
+          "0.10.2"
         ],
         "chacha20poly1305": [
-          "0.10.1",
           "0.11.0"
         ],
         "chrono": [
@@ -443,15 +434,13 @@
           "0.2.2"
         ],
         "ctr": [
-          "0.10.1",
-          "0.9.2"
+          "0.10.1"
         ],
         "ctutils": [
           "0.4.8"
         ],
         "curve25519-dalek": [
-          "4.1.3",
-          "5.0.0"
+          "5.1.0"
         ],
         "curve25519-dalek-derive": [
           "0.1.1"
@@ -601,7 +590,6 @@
           "0.14.0"
         ],
         "fiat-crypto": [
-          "0.2.9",
           "0.3.0"
         ],
         "figment": [
@@ -698,7 +686,6 @@
           "0.1.7"
         ],
         "ghash": [
-          "0.5.1",
           "0.6.0"
         ],
         "glob": [
@@ -727,7 +714,6 @@
           "0.17.2"
         ],
         "hashlink": [
-          "0.11.1",
           "0.12.2"
         ],
         "hax-lib": [
@@ -1099,7 +1085,7 @@
           "0.1.25"
         ],
         "libsqlite3-sys": [
-          "0.38.2"
+          "0.39.1"
         ],
         "linux-raw-sys": [
           "0.12.1"
@@ -1127,6 +1113,9 @@
         ],
         "memmap2": [
           "0.9.12"
+        ],
+        "metrics": [
+          "0.24.6"
         ],
         "minimal-lexical": [
           "0.2.1"
@@ -1238,9 +1227,6 @@
         ],
         "oneshot-fused-workaround": [
           "0.8.1"
-        ],
-        "opaque-debug": [
-          "0.3.1"
         ],
         "openmls": [
           "0.10.0-rc.1"
@@ -1391,11 +1377,9 @@
           "3.11.0"
         ],
         "poly1305": [
-          "0.8.0",
           "0.9.1"
         ],
         "polyval": [
-          "0.6.2",
           "0.7.3"
         ],
         "portable-atomic": [
@@ -1502,6 +1486,9 @@
         "rangemap": [
           "1.9.0"
         ],
+        "rapidhash": [
+          "4.5.1"
+        ],
         "rayon": [
           "1.12.0"
         ],
@@ -1561,7 +1548,7 @@
           "0.20.0"
         ],
         "rusqlite": [
-          "0.40.0"
+          "0.41.0"
         ],
         "rustc-hash": [
           "2.1.3"
@@ -1713,7 +1700,7 @@
           "1.16.6"
         ],
         "snow": [
-          "0.10.0"
+          "0.10.2"
         ],
         "socket2": [
           "0.6.5"
@@ -1856,115 +1843,115 @@
           "1.2.0+spec-1.1.0"
         ],
         "tor-async-utils": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-basic-utils": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-bytes": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-cell": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-cert": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-chanmgr": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-checkable": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-circmgr": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-config": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-config-path": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-consdiff": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-dirclient": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-dircommon": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-dirmgr": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-error": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-general-addr": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-guardmgr": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-hsclient": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-hscrypto": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-hsservice": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-key-forge": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-keymgr": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-linkspec": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-llcrypto": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-log-ratelim": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-memquota": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-memquota-cost": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-netdir": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-netdoc": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-persist": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-proto": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-protover": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-ptmgr": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-relay-selection": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-rtcompat": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-socksproto": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tor-units": [
-          "0.48.0"
+          "0.49.0"
         ],
         "tower-service": [
           "0.3.3"
@@ -2003,7 +1990,6 @@
           "0.2.6"
         ],
         "universal-hash": [
-          "0.5.1",
           "0.6.1"
         ],
         "unsigned-varint": [
@@ -5025,95 +5011,17 @@
     }
   },
   "manifest_exact_pins_missing_for_present_packages": {
-    "fuzz": {
-      "arti-client": {
-        "expected": "0.49.0",
-        "locked": [
-          "0.48.0"
-        ]
-      },
-      "rusqlite": {
-        "expected": "0.41.0",
-        "locked": [
-          "0.40.0"
-        ]
-      },
-      "tor-cell": {
-        "expected": "0.49.0",
-        "locked": [
-          "0.48.0"
-        ]
-      },
-      "tor-config": {
-        "expected": "0.49.0",
-        "locked": [
-          "0.48.0"
-        ]
-      },
-      "tor-hscrypto": {
-        "expected": "0.49.0",
-        "locked": [
-          "0.48.0"
-        ]
-      },
-      "tor-hsservice": {
-        "expected": "0.49.0",
-        "locked": [
-          "0.48.0"
-        ]
-      },
-      "tor-rtcompat": {
-        "expected": "0.49.0",
-        "locked": [
-          "0.48.0"
-        ]
-      }
-    },
+    "fuzz": {},
     "root": {}
   },
   "scope": "Static inventory only: no feature, target, runtime or advisory resolution",
   "shared_name_version_set_differences": {
-    "aead": {
-      "fuzz": [
-        "0.5.2",
-        "0.6.1"
-      ],
-      "root": [
-        "0.6.1"
-      ]
-    },
-    "aes": {
-      "fuzz": [
-        "0.8.4",
-        "0.9.4"
-      ],
-      "root": [
-        "0.9.4"
-      ]
-    },
-    "aes-gcm": {
-      "fuzz": [
-        "0.10.3",
-        "0.11.1"
-      ],
-      "root": [
-        "0.11.1"
-      ]
-    },
     "android_system_properties": {
       "fuzz": [
         "0.1.6"
       ],
       "root": [
         "0.1.7"
-      ]
-    },
-    "arti-client": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
       ]
     },
     "bitflags": {
@@ -5123,15 +5031,6 @@
       "root": [
         "1.3.2",
         "2.13.2"
-      ]
-    },
-    "blake2": {
-      "fuzz": [
-        "0.10.6",
-        "0.11.0"
-      ],
-      "root": [
-        "0.11.0"
       ]
     },
     "byteorder": {
@@ -5158,42 +5057,6 @@
         "1.12.0"
       ]
     },
-    "chacha20": {
-      "fuzz": [
-        "0.10.2",
-        "0.9.1"
-      ],
-      "root": [
-        "0.10.2"
-      ]
-    },
-    "chacha20poly1305": {
-      "fuzz": [
-        "0.10.1",
-        "0.11.0"
-      ],
-      "root": [
-        "0.11.0"
-      ]
-    },
-    "ctr": {
-      "fuzz": [
-        "0.10.1",
-        "0.9.2"
-      ],
-      "root": [
-        "0.10.1"
-      ]
-    },
-    "curve25519-dalek": {
-      "fuzz": [
-        "4.1.3",
-        "5.0.0"
-      ],
-      "root": [
-        "5.1.0"
-      ]
-    },
     "downcast-rs": {
       "fuzz": [
         "2.0.2"
@@ -5201,15 +5064,6 @@
       "root": [
         "1.2.1",
         "2.0.2"
-      ]
-    },
-    "fiat-crypto": {
-      "fuzz": [
-        "0.2.9",
-        "0.3.0"
-      ],
-      "root": [
-        "0.3.0"
       ]
     },
     "find-msvc-tools": {
@@ -5252,24 +5106,6 @@
       ],
       "root": [
         "2.7.0"
-      ]
-    },
-    "ghash": {
-      "fuzz": [
-        "0.5.1",
-        "0.6.0"
-      ],
-      "root": [
-        "0.6.0"
-      ]
-    },
-    "hashlink": {
-      "fuzz": [
-        "0.11.1",
-        "0.12.2"
-      ],
-      "root": [
-        "0.12.2"
       ]
     },
     "http": {
@@ -5334,14 +5170,6 @@
       "root": [
         "0.3.1",
         "0.4.1"
-      ]
-    },
-    "libsqlite3-sys": {
-      "fuzz": [
-        "0.38.2"
-      ],
-      "root": [
-        "0.39.1"
       ]
     },
     "linux-raw-sys": {
@@ -5414,24 +5242,6 @@
         "0.2.19"
       ]
     },
-    "poly1305": {
-      "fuzz": [
-        "0.8.0",
-        "0.9.1"
-      ],
-      "root": [
-        "0.9.1"
-      ]
-    },
-    "polyval": {
-      "fuzz": [
-        "0.6.2",
-        "0.7.3"
-      ],
-      "root": [
-        "0.7.3"
-      ]
-    },
     "redox_syscall": {
       "fuzz": [
         "0.5.18"
@@ -5456,14 +5266,6 @@
       ],
       "root": [
         "0.2.0"
-      ]
-    },
-    "rusqlite": {
-      "fuzz": [
-        "0.40.0"
-      ],
-      "root": [
-        "0.41.0"
       ]
     },
     "rustc-hash": {
@@ -5512,7 +5314,7 @@
     },
     "snow": {
       "fuzz": [
-        "0.10.0"
+        "0.10.2"
       ],
       "root": [
         "0.10.3"
@@ -5524,311 +5326,6 @@
       ],
       "root": [
         "0.6.3"
-      ]
-    },
-    "tor-async-utils": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-basic-utils": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-bytes": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-cell": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-cert": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-chanmgr": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-checkable": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-circmgr": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-config": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-config-path": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-consdiff": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-dirclient": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-dircommon": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-dirmgr": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-error": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-general-addr": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-guardmgr": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-hsclient": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-hscrypto": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-hsservice": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-key-forge": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-keymgr": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-linkspec": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-llcrypto": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-log-ratelim": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-memquota": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-memquota-cost": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-netdir": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-netdoc": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-persist": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-proto": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-protover": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-ptmgr": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-relay-selection": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-rtcompat": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-socksproto": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "tor-units": {
-      "fuzz": [
-        "0.48.0"
-      ],
-      "root": [
-        "0.49.0"
-      ]
-    },
-    "universal-hash": {
-      "fuzz": [
-        "0.5.1",
-        "0.6.1"
-      ],
-      "root": [
-        "0.6.1"
       ]
     },
     "windows-link": {

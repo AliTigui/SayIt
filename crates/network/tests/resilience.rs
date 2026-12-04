@@ -129,7 +129,11 @@ fn total_connection_limit_blocks_an_extra_peer() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
     let carol_identity = Identity::generate().expect("carol identity");
-    let mut alice = start_listener(&alice_identity, alice_config, &[&bob_identity, &carol_identity]);
+    let mut alice = start_listener(
+        &alice_identity,
+        alice_config,
+        &[&bob_identity, &carol_identity],
+    );
     let mut bob = start_listener(&bob_identity, local_config(), &[&alice_identity]);
     let mut carol = start_listener(&carol_identity, local_config(), &[&alice_identity]);
     let bob_target = target_for(listening_address(&mut bob), &bob_identity);

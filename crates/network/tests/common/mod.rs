@@ -8,7 +8,10 @@ pub fn with_pins(mut config: NetworkConfig, peers: &[&Identity]) -> NetworkConfi
             .expect("application public key");
         config
             .pq_transport
-            .insert(peer.peer_id().to_string().parse().expect("network PeerId"), &key)
+            .insert(
+                peer.peer_id().to_string().parse().expect("network PeerId"),
+                &key,
+            )
             .expect("verified test peer pin");
     }
     config

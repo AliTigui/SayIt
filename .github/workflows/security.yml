@@ -1,6 +1,7 @@
 name: Security gates
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -10,8 +11,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_AUDIT_VERSION: 0.23.0
-  CARGO_DENY_VERSION: 0.22.1
   CARGO_FUZZ_VERSION: 0.13.2
 
 # These gates verify source, locked dependency metadata, bounded fuzz smoke,
@@ -27,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Check diagnostic output and Debug derives
         run: python3 scripts/check_diagnostics.py
 
@@ -41,7 +42,11 @@ jobs:
       - name: Set evidence output path
         run: echo "OUT=$RUNNER_TEMP/network-privacy-evidence" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install and preflight observation tools
         run: |
@@ -75,8 +80,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Lint the Windows ACL facade
@@ -86,90 +94,156 @@ jobs:
       - name: Verify vault and attachment reparse-point rejection
         run: cargo test --locked -p p2p-storage
 
-  sbom:
-    name: Deterministic locked SBOM
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Verify committed SBOM baselines
-        run: |
-          python3 scripts/generate_sbom.py \
-            --manifest-path Cargo.toml \
-            --workspace-name root \
-            --output "$RUNNER_TEMP/root.spdx.json"
-          python3 scripts/generate_sbom.py \
-            --manifest-path fuzz/Cargo.toml \
-            --workspace-name fuzz \
-            --output "$RUNNER_TEMP/fuzz.spdx.json"
-          cmp sbom/root.spdx.json "$RUNNER_TEMP/root.spdx.json"
-          cmp sbom/fuzz.spdx.json "$RUNNER_TEMP/fuzz.spdx.json"
-      - name: Verify deterministic regeneration
-        run: |
-          python3 scripts/generate_sbom.py \
-            --manifest-path Cargo.toml \
-            --workspace-name root \
-            --output "$RUNNER_TEMP/root-again.spdx.json"
-          python3 scripts/generate_sbom.py \
-            --manifest-path fuzz/Cargo.toml \
-            --workspace-name fuzz \
-            --output "$RUNNER_TEMP/fuzz-again.spdx.json"
-          cmp "$RUNNER_TEMP/root.spdx.json" "$RUNNER_TEMP/root-again.spdx.json"
-          cmp "$RUNNER_TEMP/fuzz.spdx.json" "$RUNNER_TEMP/fuzz-again.spdx.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: sbom
-          path: sbom/*.spdx.json
-          if-no-files-found: error
-          retention-days: 14
+  locked-graphs:
+    uses: ./.github/workflows/locked-graphs.yml
 
   fuzz-smoke:
-    name: Bounded codec fuzz smoke
+    name: Bounded codec and lifecycle fuzz smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # pinned action
+        with:
+          toolchain: nightly-2026-12-01
       - name: Install pinned cargo-fuzz
-        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+        run: cargo +nightly-2026-12-01 install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
       - name: Verify fuzz tool version
         run: |
           cargo fuzz --version | grep -F "$CARGO_FUZZ_VERSION"
       - name: Verify fuzz boundary coverage
         run: python3 scripts/list_fuzz_targets.py > "$RUNNER_TEMP/fuzz-targets.txt"
-      - name: Build fuzz targets
-        working-directory: fuzz
-        run: cargo fuzz build
-      - name: Run short fuzz campaign
-        working-directory: fuzz
-        run: |
-          while IFS= read -r target
-          do
-            cargo fuzz run "$target" -- \
-              -max_total_time=30 -max_len=8192 -timeout=5 -rss_limit_mb=2048
-          done < "$RUNNER_TEMP/fuzz-targets.txt"
+      - name: Run short fuzz campaigns and retain evidence
+        run: python3 scripts/run_fuzz_campaign.py --seconds 30 --output "$RUNNER_TEMP/fuzz-smoke-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: fuzz-smoke-evidence
+          path: ${{ runner.temp }}/fuzz-smoke-evidence
+          if-no-files-found: warn
+          retention-days: 14
 
   dependency-policy:
-    name: Dependency advisories and policy
+    uses: ./.github/workflows/dependency-policy.yml
+
+  authenticated-traffic-shaping:
+    name: Authenticated traffic-shaping tests (synthetic streams)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: security-dependency-policy
-      - name: Install pinned audit tooling
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+      - name: Test synthetic model arithmetic
+        run: python3 -m unittest discover -s scripts -p test_traffic_shaping_model.py
+      - name: Test scheduler and PQ AEAD record integration
         run: |
-          cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
-          cargo install cargo-deny --locked --version "$CARGO_DENY_VERSION"
-      - name: Verify audit tool versions
+          python3 scripts/run_system_validation.py --suite shaping-regression --suite pq-record-regression --output "$RUNNER_TEMP/shaping-regression"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: shaping-regression
+          path: ${{ runner.temp }}/shaping-regression
+          if-no-files-found: warn
+          retention-days: 14
+
+  pairwise-route-policy:
+    name: Pairwise route enrollment and restart regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+      - name: Exercise enrollment and route validation
         run: |
-          cargo audit --version | grep -F "$CARGO_AUDIT_VERSION"
-          cargo deny --version | grep -F "$CARGO_DENY_VERSION"
-      - name: Advisory audit
-        run: cargo audit --file Cargo.lock
-      - name: License, ban, and source policy
-        run: cargo deny --locked --manifest-path Cargo.toml check
-      - name: Fuzz-toolchain advisory audit
-        run: cargo audit --file fuzz/Cargo.lock
-      - name: Fuzz-toolchain license, ban, and source policy
-        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check
+          python3 scripts/run_system_validation.py --suite chat-pairwise --suite identity-pairwise --suite network-pairwise --suite storage-pairwise --output "$RUNNER_TEMP/pairwise-regression"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: pairwise-regression
+          path: ${{ runner.temp }}/pairwise-regression
+          if-no-files-found: warn
+          retention-days: 14
+
+  mls-lifecycle:
+    name: MLS lifecycle and delayed commit regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+      - name: Exercise group lifecycle and refresh policy
+        run: |
+          python3 scripts/run_system_validation.py --suite mls --suite chat-refresh --output "$RUNNER_TEMP/mls-regression"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mls-regression
+          path: ${{ runner.temp }}/mls-regression
+          if-no-files-found: warn
+          retention-days: 14
+
+  private-storage-metadata:
+    name: Encrypted storage metadata, record integrity and authenticated expiry
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+      - name: Test migration SQL and synthetic extraction fixture
+        run: |
+          python3 -m unittest discover -s scripts -p test_private_metadata_schema.py -v
+          python3 -m unittest discover -s scripts -p test_record_integrity_schema.py -v
+          python3 -m unittest discover -s scripts -p test_pairwise_enrollment_schema.py -v
+          python3 -m unittest discover -s scripts -p test_contact_metadata_schema.py -v
+      - name: Test actual Rust vault and metadata authentication
+        run: cargo test --locked -p p2p-storage
+
+  release-manifest:
+    name: Signed release inventory regression tests (test-only keys)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_release_manifest.py
+
+  system-integration:
+    name: Local system integration and evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+      - name: Verify evidence runner and detector fixtures
+        run: python3 -m unittest discover -s scripts -p test_system_validation.py
+      - name: Exercise local integration suites
+        run: python3 scripts/run_system_validation.py --output "$RUNNER_TEMP/system-validation"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: system-validation
+          path: ${{ runner.temp }}/system-validation
+          if-no-files-found: warn
+          retention-days: 14

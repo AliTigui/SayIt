@@ -13,35 +13,39 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  packages:
-    name: ${{ matrix.asset_os }}
+  packages-ci:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    name: CI ${{ matrix.asset_os }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             asset_os: linux-x86_64
             package_arch: x86_64
-          - runner: windows-latest
+          - runner: windows-2025
             target: x86_64-pc-windows-msvc
             asset_os: windows-x86_64
             package_arch: x86_64
-          - runner: macos-13
+          - runner: macos-15-intel
             target: x86_64-apple-darwin
             asset_os: macos-x86_64
             package_arch: x86_64
-          - runner: macos-latest
+          - runner: macos-15
             target: aarch64-apple-darwin
             asset_os: macos-aarch64
             package_arch: aarch64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -66,7 +70,13 @@ jobs:
             in_workspace && /^version[[:space:]]*=/ { print $2; exit }
           ' Cargo.toml)"
           test -n "$version"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Validate workspace on target platform
+        run: cargo test --locked --workspace --target ${{ matrix.target }} -- --test-threads=1
 
       - name: Build release binary
         run: cargo build --locked --release -p p2p-desktop --features native --target ${{ matrix.target }}
@@ -98,6 +108,21 @@ jobs:
             -Version "${{ steps.version.outputs.version }}" `
             -OutDir dist
 
+      - name: Generate target-filtered native workspace SBOM
+        shell: bash
+        run: |
+          python scripts/generate_sbom.py --manifest-path Cargo.toml \
+            --workspace-name native-${{ matrix.asset_os }} \
+            --features p2p-desktop/native --filter-platform ${{ matrix.target }} \
+            --output dist/sbom-native-${{ matrix.asset_os }}.spdx.json
+      - name: Verify lockfiles were not changed
+        if: always()
+        run: git diff --exit-code -- Cargo.lock fuzz/Cargo.lock
+
+      - name: Record package build inputs and outputs
+        shell: bash
+        run: python scripts/record_release_build.py --target "${{ matrix.target }}" --asset-os "${{ matrix.asset_os }}" --dist dist
+
       - name: List artifacts
         shell: bash
         run: ls -l dist
@@ -109,43 +134,299 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  packages:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-security, release-ci]
+    name: Release ${{ matrix.asset_os }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    environment: production-native-${{ matrix.asset_os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset_os: linux-x86_64
+            package_arch: x86_64
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            asset_os: windows-x86_64
+            package_arch: x86_64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset_os: macos-x86_64
+            package_arch: x86_64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            asset_os: macos-aarch64
+            package_arch: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned action
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux windowing dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev \
+            libwayland-dev libxcb1-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libgl1-mesa-dev libfontconfig1-dev
+
+      - name: Resolve workspace version
+        id: version
+        shell: bash
+        run: |
+          version="$(awk -F '"' '
+            /^\[workspace\.package\]/ { in_workspace = 1; next }
+            /^\[/ { in_workspace = 0 }
+            in_workspace && /^version[[:space:]]*=/ { print $2; exit }
+          ' Cargo.toml)"
+          test -n "$version"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Validate workspace on target platform
+        run: cargo test --locked --workspace --target ${{ matrix.target }} -- --test-threads=1
+
+      - name: Build release binary
+        run: cargo build --locked --release -p p2p-desktop --features native --target ${{ matrix.target }}
+
+      - name: Package Linux artifacts
+        if: runner.os == 'Linux'
+        run: |
+          bash packaging/linux/package.sh \
+            "target/${{ matrix.target }}/release/p2p-desktop" \
+            "${{ steps.version.outputs.version }}" \
+            "${{ matrix.package_arch }}" \
+            dist
+
+      - name: Provision macOS signing identity (tag only)
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CERTIFICATE" && test -n "$CERT_PASSWORD"
+          umask 077
+          p12="$RUNNER_TEMP/p2p-signing.p12"
+          keychain="$RUNNER_TEMP/p2p-signing.keychain-db"
+          trap 'rm -f "$p12"' EXIT
+          printf '%s' "$CERTIFICATE" | base64 -D > "$p12"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+
+      - name: Provision Windows signing identity (tag only)
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_SIGNING_THUMBPRINT }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$env:CERTIFICATE -or !$env:CERT_PASSWORD -or !$env:EXPECTED_THUMBPRINT) { throw 'Missing production signing settings' }
+          $pfx = Join-Path $env:RUNNER_TEMP 'p2p-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE))
+            $password = ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            if ($cert.Thumbprint -notcontains $env:EXPECTED_THUMBPRINT) { throw 'Unexpected signing certificate' }
+          } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+
+      - name: Package macOS artifacts
+        if: runner.os == 'macOS'
+        env:
+          P2P_REQUIRE_NATIVE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+          MACOS_SIGNING_IDENTITY: ${{ startsWith(github.ref, 'refs/tags/v') && vars.MACOS_SIGNING_IDENTITY || '' }}
+          MACOS_NOTARY_APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_NOTARY_APPLE_ID || '' }}
+          MACOS_NOTARY_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/v') && vars.MACOS_NOTARY_TEAM_ID || '' }}
+          MACOS_NOTARY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_NOTARY_PASSWORD || '' }}
+        run: |
+          bash packaging/macos/package.sh \
+            "target/${{ matrix.target }}/release/p2p-desktop" \
+            "${{ steps.version.outputs.version }}" \
+            "${{ matrix.package_arch }}" \
+            dist
+
+      - name: Package Windows artifacts
+        if: runner.os == 'Windows'
+        env:
+          P2P_REQUIRE_NATIVE_SIGNING: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+          WINDOWS_SIGNING_THUMBPRINT: ${{ startsWith(github.ref, 'refs/tags/v') && vars.WINDOWS_SIGNING_THUMBPRINT || '' }}
+        shell: pwsh
+        run: |
+          ./packaging/windows/package.ps1 `
+            -Binary "target/${{ matrix.target }}/release/p2p-desktop.exe" `
+            -Version "${{ steps.version.outputs.version }}" `
+            -OutDir dist
+
+      - name: Remove temporary macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/p2p-signing.keychain-db"; then
+            security delete-keychain "$RUNNER_TEMP/p2p-signing.keychain-db"
+          fi
+
+      - name: Remove imported Windows signing certificate
+        if: always() && runner.os == 'Windows'
+        env:
+          EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_SIGNING_THUMBPRINT }}
+        shell: pwsh
+        run: |
+          if ($env:EXPECTED_THUMBPRINT -match '^[A-Fa-f0-9]{40}$') {
+            $path = "Cert:\CurrentUser\My\$env:EXPECTED_THUMBPRINT"
+            if (Test-Path $path) { Remove-Item $path -DeleteKey -ErrorAction Stop }
+          }
+
+      - name: Generate target-filtered native workspace SBOM
+        shell: bash
+        run: |
+          python scripts/generate_sbom.py --manifest-path Cargo.toml \
+            --workspace-name native-${{ matrix.asset_os }} \
+            --features p2p-desktop/native --filter-platform ${{ matrix.target }} \
+            --output dist/sbom-native-${{ matrix.asset_os }}.spdx.json
+      - name: Verify lockfiles were not changed
+        if: always()
+        run: git diff --exit-code -- Cargo.lock fuzz/Cargo.lock
+
+      - name: Record package build inputs and outputs
+        shell: bash
+        run: python scripts/record_release_build.py --target "${{ matrix.target }}" --asset-os "${{ matrix.asset_os }}" --dist dist
+
+      - name: Attest packaged outputs (tag only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: List artifacts
+        shell: bash
+        run: ls -l dist
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-${{ matrix.asset_os }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release-security:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/security.yml
+
+  release-ci:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+
   publish:
     name: Publish tag release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: packages
-    runs-on: ubuntu-latest
+    needs: [packages, release-security, release-ci]
+    runs-on: ubuntu-24.04
+    environment: production-release
+    concurrency:
+      group: production-release-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
+      attestations: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: dist-*
           path: dist
-          merge-multiple: true
+          merge-multiple: false
 
-      - name: Generate release SBOMs
+      - name: Verify and assemble matrix artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          python3 scripts/generate_sbom.py \
-            --manifest-path Cargo.toml \
-            --workspace-name root \
-            --output dist/sbom-root.spdx.json
-          python3 scripts/generate_sbom.py \
-            --manifest-path fuzz/Cargo.toml \
-            --workspace-name fuzz \
-            --output dist/sbom-fuzz.spdx.json
+          set -euo pipefail
+          mkdir assembled
+          for os in linux-x86_64 windows-x86_64 macos-x86_64 macos-aarch64; do
+            test -d "dist/dist-$os"
+            case "$os" in
+              linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+              windows-x86_64) target=x86_64-pc-windows-msvc ;;
+              macos-x86_64) target=x86_64-apple-darwin ;;
+              macos-aarch64) target=aarch64-apple-darwin ;;
+            esac
+            python3 scripts/record_release_build.py --verify --target "$target" --asset-os "$os" --dist "dist/dist-$os"
+            for file in "dist/dist-$os/"*; do
+              test -f "$file" && test ! -L "$file"
+              gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build.yml" \
+                --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+              name="$(basename "$file")"
+              test ! -e "assembled/$name"
+              cp -- "$file" "assembled/$name"
+            done
+          done
+          rm -rf dist
+          mv assembled dist
+
+      - name: Include validated workspace SBOM baselines
+        run: |
+          cp sbom/root.spdx.json dist/sbom-root.spdx.json
+          cp sbom/fuzz.spdx.json dist/sbom-fuzz.spdx.json
 
       - name: Build checksum manifest
         run: |
           cp packaging/NOTICE.md dist/NOTICE.md
           cd dist
-          find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | LC_ALL=C sort -z | xargs -0 sha256sum -- > SHA256SUMS
           sha256sum -c SHA256SUMS
 
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          files: dist/*
-          generate_release_notes: true
-          fail_on_unmatched_files: true
+      - name: Create complete signed release inventory
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY }}
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_ED25519_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_KEY" && test -n "$RELEASE_PUBLIC_KEY"
+          umask 077
+          key="$(mktemp)"
+          pub="$(mktemp)"
+          trap 'rm -f "$key" "$pub"' EXIT
+          printf '%s\n' "$RELEASE_KEY" > "$key"
+          printf '%s\n' "$RELEASE_PUBLIC_KEY" > "$pub"
+          python3 scripts/release_manifest.py create dist --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
+          python3 scripts/release_manifest.py sign dist --key "$key"
+          python3 scripts/release_manifest.py verify dist --key "$pub" --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
+
+      - name: Publish new tag release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo 'Existing release: refusing to replace assets' >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*

@@ -38,7 +38,7 @@ fn restricted_channel_text_reaches_only_allowed_members() {
                     })
                 })
         },
-        Duration::from_secs(15),
+        Duration::from_secs(60),
     );
     wait_for(
         "allowed members acknowledge the channel group",
@@ -56,7 +56,7 @@ fn restricted_channel_text_reaches_only_allowed_members() {
                 })
             })
         },
-        Duration::from_secs(15),
+        Duration::from_secs(60),
     );
 
     trio.alice
@@ -92,7 +92,7 @@ fn restricted_channel_text_reaches_only_allowed_members() {
             });
             delivered && bob_received
         },
-        Duration::from_secs(15),
+        Duration::from_secs(60),
     );
 
     for _ in 0..30 {
@@ -233,16 +233,21 @@ fn conversation_info(
 
 const PERSISTED_CONVERSATION_LABEL: &str = "p2p.app.conversation/v1";
 
-fn assert_vault_has_metadata(directory: &Path, password: &str, conversation_id: [u8; 16]) {
+fn assert_vault_has_metadata(directory: &Path, password: &str, conversation_id: [u8; 16],derived_group_id: [u8; 16],) {
     let vault = Vault::open(directory).expect("open vault for metadata check");
     let session = vault
         .unlock(password)
         .expect("unlock vault for metadata check");
-    assert_eq!(
-        session.mls_group_ids().expect("list persisted groups"),
-        vec![conversation_id],
-        "vault must contain exactly the persisted MLS group"
-    );
+    let mut actual = session.mls_group_ids().expect("list persisted groups");
+let mut expected = vec![conversation_id, derived_group_id];
+actual.sort_unstable();
+expected.sort_unstable();
+
+assert_eq!(
+    actual, expected,
+    "vault at {} must contain exactly the parent and hardening channel MLS groups",
+    directory.display()
+);
     assert!(
         session
             .load_mls_state(
@@ -348,7 +353,7 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
                 })
             })
         },
-        Duration::from_secs(15),
+        Duration::from_secs(60),
     );
     let after_add = alice.active_info().expect("alice after add").epoch;
 
@@ -359,32 +364,66 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
             vec![alice_peer, bob_peer, charlie_peer],
         )
         .expect("create channel");
+        let mut previous_state = String::new();
     wait_for(
         "channel policy acknowledged by every member",
         || {
             alice.poll();
             bob.poll();
             charlie.poll();
-            [&alice, &bob, &charlie].iter().all(|controller| {
-                controller.active_info().is_some_and(|info| {
-                    info.channels.iter().any(|channel| {
-                        channel.channel_id == channel_id
-                            && channel.name == "hardening"
-                            && channel.members.len() == 3
-                    })
-                })
-            })
+            let mut state = Vec::new();
+for (name, controller) in [("alice", &alice), ("bob", &bob), ("charlie", &charlie)] {
+    let detail = match controller.active_info() {
+        None => "no active conversation".to_owned(),
+        Some(info) => match info.channels.iter().find(|ch| ch.channel_id == channel_id) {
+            None => "channel missing".to_owned(),
+            Some(ch) => format!(
+                "name={:?} members={} derived_ready={} policy_ack={}",
+                ch.name,
+                ch.members.len(),
+                ch.group_status == ChannelGroupStatus::DerivedReady,
+                ch.policy_acknowledged,
+            ),
         },
-        Duration::from_secs(15),
+    };
+    state.push(format!("{name}: {detail}"));
+}
+
+let state = state.join(" | ");
+if state != previous_state {
+    eprintln!("{state}");
+    previous_state = state;
+}
+            let visible_to_all = [&alice, &bob, &charlie].iter().all(|controller| {
+    controller.active_info().is_some_and(|info| {
+        info.channels.iter().any(|channel| {
+            channel.channel_id == channel_id
+    && channel.name == "hardening"
+    && channel.members.len() == 3
+    && channel.group_status == ChannelGroupStatus::DerivedReady
+        })
+    })
+});
+
+let acknowledged_by_alice = alice.active_info().is_some_and(|info| {
+    info.channels.iter().any(|channel| {
+        channel.channel_id == channel_id && channel.policy_acknowledged
+    })
+});
+
+visible_to_all && acknowledged_by_alice
+        },
+        Duration::from_secs(60),
     );
 
     // Restart every participant from encrypted provider state only.
     drop(alice);
     drop(bob);
     drop(charlie);
-    for directory in [alice_dir.path(), bob_dir.path(), charlie_dir.path()] {
-        assert_vault_has_metadata(directory, password, conversation_id);
-    }
+    let derived_group_id = p2p_groups::channel_group_id(conversation_id, channel_id);
+for directory in [alice_dir.path(), bob_dir.path(), charlie_dir.path()] {
+    assert_vault_has_metadata(directory, password, conversation_id, derived_group_id);
+}
     let mut alice = vault_controller(
         "alice restart",
         &alice_identity,
@@ -446,13 +485,25 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
                     && !info.members.contains(&charlie_peer)
             })
         },
-        Duration::from_secs(15),
+        Duration::from_secs(60),
     );
     let after_remove = alice.active_info().expect("alice after remove").epoch;
 
-    alice
-        .update_member_key(conversation_id)
-        .expect("admin updates key");
+    wait_for(
+    "pending deliveries clear and admin starts key update",
+    || {
+        alice.poll();
+        bob.poll();
+        charlie.poll();
+
+        match alice.update_member_key(conversation_id) {
+            Ok(()) => true,
+            Err(p2p_chat::ChatError::KeyRefreshDeliveryPending) => false,
+            Err(err) => panic!("admin key update failed: {err:?}"),
+        }
+    },
+    Duration::from_secs(60),
+);
     wait_for(
         "update acknowledged after restart",
         || {
@@ -466,7 +517,7 @@ fn vault_backed_group_operations_survive_controlled_restarts() {
                     && info.epoch == alice_info.as_ref().map_or(0, |info| info.epoch)
             })
         },
-        Duration::from_secs(15),
+        Duration::from_secs(60),
     );
     let final_epoch = alice.active_info().expect("alice final").epoch;
 

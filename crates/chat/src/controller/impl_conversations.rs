@@ -480,8 +480,24 @@ impl MessengerController {
                 return Err(ChatError::NotGroupMember);
             }
             if !self.refresh_delivery_clear(conversation_id) {
-                return Err(ChatError::KeyRefreshDeliveryPending);
+    let queued = self.offline_queue.iter()
+        .filter(|item| item.conversation_id == conversation_id)
+        .count();
+    eprintln!("refresh blocked: offline entries={queued}");
+
+    for (message_id, peers) in &self.pending_receipts {
+        if self.message_conversations.get(message_id) == Some(&conversation_id) {
+            for peer in peers {
+                eprintln!(
+                    "refresh receipt: message={message_id:?} peer={peer:?} current_member={}",
+                    state.members.contains(peer)
+                );
             }
+        }
+    }
+
+    return Err(ChatError::KeyRefreshDeliveryPending);
+}
             if !self.refresh_connectivity_allows(state) {
                 return Err(ChatError::PeerNotConnected);
             }

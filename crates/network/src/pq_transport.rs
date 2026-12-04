@@ -934,7 +934,10 @@ mod tests {
         assert!(transport.acquire(&remote).is_err());
         assert!(replacement.check().is_err());
         registry.set(remote, Some(first_key));
-        assert!(old.check().is_err(), "re-import must not resurrect old lease");
+        assert!(
+            old.check().is_err(),
+            "re-import must not resurrect old lease"
+        );
         assert!(replacement.check().is_err());
         assert!(transport.acquire(&remote).is_ok());
         assert!(other.check().is_ok(), "unrelated contact is unaffected");
@@ -951,12 +954,28 @@ mod tests {
             let mut stream = PqStream::new(Cursor::new(Vec::new()), key(7), key(8), transcript(9));
             stream.lease = Some(Arc::clone(&lease));
             let mut connection = PqConnection::Raw(Box::new(stream), lease);
-            connection.write_all(b"before revocation").await.expect("write");
+            connection
+                .write_all(b"before revocation")
+                .await
+                .expect("write");
             registry.set(remote, None);
             registry.set(remote, Some(pin));
-            assert_eq!(connection.write_all(b"after revocation").await.unwrap_err().kind(), ErrorKind::PermissionDenied);
-            assert_eq!(connection.flush().await.unwrap_err().kind(), ErrorKind::PermissionDenied);
-            assert_eq!(connection.read(&mut [0u8; 1]).await.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert_eq!(
+                connection
+                    .write_all(b"after revocation")
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::PermissionDenied
+            );
+            assert_eq!(
+                connection.flush().await.unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
+            assert_eq!(
+                connection.read(&mut [0u8; 1]).await.unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
         });
     }
 

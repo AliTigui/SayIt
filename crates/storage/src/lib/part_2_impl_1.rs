@@ -442,7 +442,7 @@ impl Session {
             return Err(StorageError::PairwiseIdentityIntegrity("invalid enrollment ledger".to_owned()));
         }
         let mut markers = std::collections::BTreeSet::new();
-        for chunk in plaintext.chunks_exact(32) {
+        for chunk in plaintext.as_chunks::<32>().0  {
             if !markers.insert(fixed::<32>(chunk, "enrollment marker")?) {
                 return Err(StorageError::PairwiseIdentityIntegrity("duplicate enrollment marker".to_owned()));
             }

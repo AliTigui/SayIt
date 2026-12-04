@@ -138,10 +138,12 @@ fn legacy_peer_without_pq_admission_is_failed_closed() {
 
     let (attempted_tx, attempted_rx) = mpsc::channel();
     let legacy = spawn_legacy_peer(target, attempted_tx);
-    assert!(!attempted_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("legacy peer did not report a dial result"),
-        "legacy transport must fail before application admission");
+    assert!(
+        !attempted_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("legacy peer did not report a dial result"),
+        "legacy transport must fail before application admission"
+    );
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut saw_failure = false;
@@ -192,8 +194,16 @@ fn legacy_peer_without_pq_admission_is_failed_closed() {
 fn identify_observation_is_released_only_after_pq_admission() {
     let alice_identity = Identity::generate().expect("alice identity");
     let bob_identity = Identity::generate().expect("bob identity");
-    let mut alice = Network::start(&alice_identity, common::with_pins(identify_config(), &[&bob_identity])).expect("alice network");
-    let mut bob = Network::start(&bob_identity, common::with_pins(identify_config(), &[&alice_identity])).expect("bob network");
+    let mut alice = Network::start(
+        &alice_identity,
+        common::with_pins(identify_config(), &[&bob_identity]),
+    )
+    .expect("alice network");
+    let mut bob = Network::start(
+        &bob_identity,
+        common::with_pins(identify_config(), &[&alice_identity]),
+    )
+    .expect("bob network");
     let bob_listener = wait_for_listener(&mut bob);
     let bob_peer = PeerId::from_str(&bob_identity.peer_id().to_string()).expect("bob PeerId");
     let bob_target = format!("{bob_listener}/p2p/{}", bob_identity.peer_id())
