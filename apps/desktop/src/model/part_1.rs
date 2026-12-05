@@ -242,7 +242,7 @@ impl NetworkOptions {
                 "External SOCKS5: a local proxy is required, but its Tor identity and anonymity properties are NOT verified."
             }
             TransportPrivacyMode::Direct => {
-                "Direct TCP/QUIC: peer connections expose your IP address; this is an explicit non-private route."
+                "Direct TCP (QUIC disabled): peer connections expose your IP address; this is an explicit non-private route."
             }
         }
     }
@@ -261,7 +261,7 @@ pub fn route_status_label(mode: TransportPrivacyMode) -> &'static str {
         TransportPrivacyMode::TorRequired => {
             "Route: External SOCKS5 legacy alias (Tor not verified; anonymity not verified)"
         }
-        TransportPrivacyMode::Direct => "Route: Direct TCP/QUIC (IP exposed; not anonymous)",
+        TransportPrivacyMode::Direct => "Route: Direct TCP (IP exposed; not anonymous)",
     }
 }
 
@@ -302,7 +302,7 @@ pub fn file_send_summary() -> &'static str {
 /// Detailed network wording is opt-in so the default screen stays calm. All
 /// values remain off/empty unless the user changes them explicitly.
 pub fn network_settings_details() -> &'static str {
-    "A fresh install uses the embedded Arti Tor client with a persistent v3 onion service; startup fails closed and networking stays off if Arti cannot initialize. Direct TCP/QUIC, external SOCKS5, relays, discovery, AutoNAT and DCUtR are explicit opt-ins. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. An external SOCKS5 route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. In managed Tor mode all dials and listeners are Arti onion streams only; there is no SOCKS5 fallback. Bootstrapping and onion publication are reported from real Arti status APIs, not simulated. Tor limitations remain: the ISP/local network sees Tor use, entry guards see your source IP, traffic correlation is possible, a stable onion identity is correlatable, Tor is not end-to-end encryption, endpoints can be compromised, and timing/volume analysis remains. Arti onion services are maturity-limited and this is not a production anonymity claim. MLS v3 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but the network still observes timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. Settings apply when the network worker starts: lock and unlock the vault after changing them."
+    "A fresh install uses the embedded Arti Tor client with a persistent v3 onion service; startup fails closed and networking stays off if Arti cannot initialize. Direct TCP and external SOCKS5 are explicit opt-ins; QUIC is disabled for the pinned PQ transport. Discovery candidates are advisory only: never auto-dialed, trusted, or fingerprint-verified. Relay-only routing avoids direct peer connections, but relay operators still see IPs, timing, and sizes and can deny service; file transfer over a relay is disabled. An external SOCKS5 route requires a local proxy address and removes direct listeners and DNS lookups from this app; a configured SOCKS5 proxy is policy only and the proxy itself is not established as Tor, and timing correlation remains possible. In managed Tor mode all dials and listeners are Arti onion streams only; there is no SOCKS5 fallback. Bootstrapping and onion publication are reported from real Arti status APIs, not simulated. Tor limitations remain: the ISP/local network sees Tor use, entry guards see your source IP, traffic correlation is possible, a stable onion identity is correlatable, Tor is not end-to-end encryption, endpoints can be compromised, and timing/volume analysis remains. Arti onion services are maturity-limited and this is not a production anonymity claim. Application v4 hides sender, conversation, sequence, timestamp, and message kind inside encrypted MLS state, but the network still observes timing, direction, volume, and coarse size. Wire bytes carry no transferable long-term-key authorship proof; recipients with MLS state can still attribute messages. Apply settings to save them in the encrypted vault and restart connections. Restarting clears session-only message text and active transfers."
 }
 
 fn channel_group_label(status: ChannelGroupStatus) -> String {
@@ -585,7 +585,7 @@ pub fn security_rows_with_scanner(
         },
         StatusRow {
             label: "Message metadata",
-            value: "MLS v3 keeps sender, conversation, sequence, timestamp, and kind inside encrypted state; relays and proxies still observe IP, timing, volume, and coarse size".to_owned(),
+            value: "Application v4 keeps sender, conversation, sequence, timestamp, and kind inside encrypted MLS state; relays and proxies still observe IP, timing, volume, and coarse size".to_owned(),
         },
         StatusRow {
             label: "Authorship deniability",

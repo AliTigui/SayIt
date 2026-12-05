@@ -1,8 +1,54 @@
 impl MessengerApp {
     fn poll_worker(&mut self) {
         while let Ok(outcome) = self.receiver.try_recv() {
+            self.password.zeroize();
+            self.confirm_password.zeroize();
+            self.duress_password.zeroize();
+            self.confirm_duress_password.zeroize();
             match outcome.result {
                 Ok(session) => {
+                    // Read settings only from the authenticated vault. Invalid
+                    // routing settings must never silently enable direct networking.
+                    let settings = session
+                        .get_setting("desktop.network")
+                        .map_err(|error| error.to_string())
+                        .and_then(|saved| {
+                            saved
+                                .map(|value| NetworkOptions::from_saved_value(&value))
+                                .transpose()
+                        });
+                    let name = session.display_name();
+                    match (settings, name) {
+                        (Ok(options), Ok(name)) => {
+                            self.network_options = options.unwrap_or_default();
+                            self.username = name;
+                        }
+                        (Err(error), _) => {
+                            self.state = VaultState::Failed {
+                                operation: outcome.operation,
+                                message: error,
+                            };
+                            continue;
+                        }
+                        (_, Err(error)) => {
+                            self.state = VaultState::Failed {
+                                operation: outcome.operation,
+                                message: error.to_string(),
+                            };
+                            continue;
+                        }
+                    }
+                    self.local_scanner_enabled = match session.get_setting("desktop.local-scanner")
+                    {
+                        Ok(value) => value.as_deref() == Some("enabled"),
+                        Err(error) => {
+                            self.state = VaultState::Failed {
+                                operation: outcome.operation,
+                                message: error.to_string(),
+                            };
+                            continue;
+                        }
+                    };
                     self.session = Some(session);
                     if let Err(error) = self.start_chat() {
                         self.chat = None;
@@ -17,6 +63,7 @@ impl MessengerApp {
                         self.state = VaultState::Unlocked(info);
                         self.form_error = None;
                         self.chat_error = None;
+                        self.last_activity = std::time::Instant::now();
                     }
                 }
                 Err(error) => {
@@ -35,10 +82,23 @@ impl MessengerApp {
             }
             self.password.zeroize();
             self.confirm_password.zeroize();
+            self.duress_password.zeroize();
+            self.confirm_duress_password.zeroize();
         }
     }
 
     fn poll_chat(&mut self) {
+        while let Ok((generation, peer, result)) = self.scan_receiver.try_recv() {
+            if generation != self.session_generation {
+                continue;
+            }
+            self.scans_pending.remove(&peer);
+            if let Some(chat) = self.chat.as_mut()
+                && let Err(error) = chat.apply_file_scan(result)
+            {
+                self.chat_error = Some(error.to_string());
+            }
+        }
         if let Some(chat) = self.chat.as_mut() {
             chat.poll();
             if let Some(err) = chat.last_error().map(str::to_owned) {
@@ -75,12 +135,16 @@ impl MessengerApp {
             .network_options
             .to_config()
             .map_err(|e| e.to_string())?;
-        let controller = MessengerController::start_with_control_log(
+        let mut controller = MessengerController::start_with_vault_and_file_policy(
             &identity,
             config,
             session.try_clone().map_err(|e| e.to_string())?,
+            p2p_chat::FileConfig::default(),
+            desktop_file_policy(self.local_scanner_enabled),
+            p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
         )
         .map_err(|e| e.to_string())?;
+        controller.set_trust_policy(p2p_chat::ContactTrustPolicy::RequireVerified);
         self.chat = Some(controller);
         Ok(())
     }
@@ -107,7 +171,7 @@ impl MessengerApp {
                             &username,
                             &password,
                             &id,
-                            duress_password.as_deref(),
+                            duress_password.as_ref().map(|password| password.as_str()),
                             expires_at_unix,
                         )
                     }),
@@ -142,6 +206,12 @@ impl MessengerApp {
     }
 
     fn lock(&mut self) {
+        self.session_generation = self.session_generation.wrapping_add(1);
+        self.scans_pending.clear();
+        #[cfg(feature = "native")]
+        {
+            self.pending_save = None;
+        }
         self.chat = None;
         self.session = None;
         self.state = if self.vault.exists() {
@@ -149,10 +219,24 @@ impl MessengerApp {
         } else {
             VaultState::Missing
         };
-        self.message_text.clear();
-        self.peer_address.clear();
-        self.contact_peer_id.clear();
-        self.contact_uri_input.clear();
+        self.message_text.zeroize();
+        self.drafts.clear();
+        self.composer_context = None;
+        self.peer_address.zeroize();
+        self.contact_peer_id.zeroize();
+        self.contact_uri_input.zeroize();
+        self.channel_name.zeroize();
+        self.username.zeroize();
+        self.chat_search.zeroize();
+        self.verification_offer.zeroize();
+        self.verification_response.zeroize();
+        self.verification_reply.zeroize();
+        self.verification_sas.zeroize();
+        self.verification_expected_sas = None;
+        self.chat_error = None;
+        self.form_error = None;
+        self.profile_notice = None;
+        self.screen = Screen::Chats;
         self.show_delete_confirm = false;
         self.delete_confirm.clear();
         self.password.zeroize();
@@ -169,14 +253,14 @@ impl MessengerApp {
             self.form_error = Some("Type DELETE to confirm account deletion.".to_owned());
             return;
         }
+        // Stop the controller and release its vault connection before deleting.
+        self.chat = None;
         let result = if let Some(session) = self.session.take() {
             session.destroy()
         } else {
             self.vault.wipe()
         };
-        self.chat = None;
-        self.show_delete_confirm = false;
-        self.delete_confirm.clear();
+        self.lock();
         match result {
             Ok(()) => {
                 self.state = VaultState::Missing;
@@ -209,6 +293,18 @@ impl MessengerApp {
                             .color(p.text),
                     );
                     ui.label(RichText::new("local-first").color(p.muted));
+                    if let Some(chat) = self.chat.as_ref() {
+                        let route = chat.network_privacy_status().transport_mode;
+                        muted(
+                            ui,
+                            p,
+                            match route {
+                                TransportPrivacyMode::ManagedTor => "Tor",
+                                TransportPrivacyMode::Direct => "Direct · IP visible",
+                                _ => "External proxy",
+                            },
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ghost_button(
                             ui,
@@ -224,13 +320,6 @@ impl MessengerApp {
                         if self.session.is_some() && ghost_button(ui, p, "Lock") {
                             self.lock();
                         }
-                        if let Some(info) = self.unlocked_info() {
-                            ui.label(
-                                RichText::new(short(&info.peer_id, 18))
-                                    .monospace()
-                                    .color(p.muted),
-                            );
-                        }
                     });
                 });
             });
@@ -240,9 +329,7 @@ impl MessengerApp {
         if self.session.is_none() {
             return;
         }
-        Panel::left("nav")
-            .resizable(false)
-            .exact_size(190.0)
+        Panel::top("nav")
             .frame(
                 Frame::new()
                     .fill(p.panel)
@@ -250,33 +337,37 @@ impl MessengerApp {
                     .inner_margin(Margin::same(12)),
             )
             .show(ui, |ui| {
-                ui.add_space(6.0);
-                for screen in Screen::all() {
-                    let selected = self.screen == screen;
-                    let label = RichText::new(screen.label()).color(if selected {
-                        p.on_primary
-                    } else {
-                        p.text
-                    });
-                    let btn = Button::new(label)
-                        .fill(if selected { p.primary } else { p.panel })
-                        .stroke(Stroke::new(1.0, if selected { p.primary } else { p.line }))
-                        .corner_radius(10.0);
-                    if ui.add_sized([166.0, 34.0], btn).clicked() {
-                        self.screen = screen;
+                ui.horizontal_wrapped(|ui| {
+                    for screen in Screen::all() {
+                        let selected = self.screen == screen;
+                        let label = RichText::new(screen.label()).color(if selected {
+                            p.on_primary
+                        } else {
+                            p.text
+                        });
+                        let btn = Button::new(label)
+                            .fill(if selected { p.primary } else { p.panel })
+                            .stroke(Stroke::new(1.0, if selected { p.primary } else { p.line }))
+                            .corner_radius(10.0);
+                        if ui.add(btn).clicked() {
+                            self.screen = screen;
+                        }
                     }
-                    ui.add_space(4.0);
-                }
-                ui.add_space(12.0);
-                muted(
-                    ui,
-                    p,
-                    "No central servers. Your vault stays local on this device.",
-                );
+                });
             });
     }
 
     pub fn render(&mut self, ui: &mut Ui) {
+        // Network and Argon2 workers do not generate OS input events.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+        if self.session.is_some() {
+            if self.last_activity.elapsed() >= std::time::Duration::from_secs(5 * 60) {
+                self.lock();
+            } else if ui.input(|input| !input.events.is_empty()) {
+                self.last_activity = std::time::Instant::now();
+            }
+        }
         let p = palette(self.theme);
         apply_style(ui.ctx(), p);
         self.poll_worker();
@@ -286,9 +377,11 @@ impl MessengerApp {
         CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(20)))
             .show(ui, |ui| {
-                ScrollArea::vertical().show(ui, |ui| {
+                if self.session.is_some() && self.screen == Screen::Chats {
                     self.render_body(ui, p);
-                });
+                } else {
+                    ScrollArea::vertical().show(ui, |ui| self.render_body(ui, p));
+                }
             });
     }
 
@@ -296,6 +389,9 @@ impl MessengerApp {
         if let Some(note) = self.profile_notice.clone() {
             card(ui, p, |ui| {
                 ui.label(RichText::new(note).color(p.warn));
+                if ui.small_button("Dismiss").clicked() {
+                    self.profile_notice = None;
+                }
             });
             ui.add_space(8.0);
         }
@@ -311,7 +407,7 @@ impl MessengerApp {
                     muted(
                         ui,
                         p,
-                        "Argon2id runs on a worker thread. The UI stays responsive.",
+                        "Protecting your local messages. This may take a moment.",
                     );
                 });
             }
@@ -341,15 +437,19 @@ impl MessengerApp {
 
     fn render_create(&mut self, ui: &mut Ui, p: Palette) {
         card(ui, p, |ui| {
-            ui.heading("Create your local vault");
+            ui.heading("Welcome to P2P Messenger");
             muted(
                 ui,
                 p,
-                "Your account is device-local. Only a password is required. You can add an optional duress password and auto-delete timer.",
+                "Choose a name and password to protect your chats on this device. No phone number or email needed. Keep your password safe: there is no password reset.",
             );
             ui.add_space(10.0);
             ui.label("Profile name");
-            ui.add(TextEdit::singleline(&mut self.username).desired_width(320.0));
+            ui.add(
+                TextEdit::singleline(&mut self.username)
+                    .char_limit(64)
+                    .desired_width(320.0),
+            );
             ui.label("Password");
             ui.add(
                 TextEdit::singleline(&mut self.password)
@@ -363,7 +463,7 @@ impl MessengerApp {
                     .desired_width(320.0),
             );
             ui.add_space(6.0);
-            ui.label(RichText::new("Optional protection").strong());
+            ui.collapsing("Advanced: automatic deletion and duress password", |ui| {
             ui.label("Duress password (deletes local vault data when entered)");
             ui.add(
                 TextEdit::singleline(&mut self.duress_password)
@@ -396,11 +496,12 @@ impl MessengerApp {
                         ui.selectable_value(&mut self.auto_delete, choice, choice.label());
                     }
                 });
+            });
             if let Some(err) = self.form_error.clone() {
                 err_text(ui, p, err);
             }
             ui.add_space(8.0);
-            if primary_button(ui, p, "Create vault") {
+            if primary_button(ui, p, "Get started") {
                 self.submit_create();
             }
         });
@@ -432,22 +533,25 @@ impl MessengerApp {
                     Some("Duress password must differ from vault password.".to_owned());
                 return;
             }
-            Some(self.duress_password.clone())
+            Some(Zeroizing::new(std::mem::take(&mut self.duress_password)))
         };
         let expires_at_unix = self
             .auto_delete
             .seconds()
             .map(|s| now_unix() + s)
             .unwrap_or(0);
+        let password = Zeroizing::new(std::mem::take(&mut self.password));
         self.spawn_vault_action(
             VaultOperation::Creating,
             VaultAction::Create {
                 username: self.username.clone(),
-                password: self.password.clone(),
+                password,
                 duress_password: duress,
                 expires_at_unix,
             },
         );
+        self.confirm_password.zeroize();
+        self.confirm_duress_password.zeroize();
     }
 
     fn render_unlock(&mut self, ui: &mut Ui, p: Palette) {
@@ -473,11 +577,10 @@ impl MessengerApp {
                 if self.password.is_empty() {
                     self.form_error = Some("Password is required.".to_owned());
                 } else {
+                    let password = Zeroizing::new(std::mem::take(&mut self.password));
                     self.spawn_vault_action(
                         VaultOperation::Unlocking,
-                        VaultAction::Unlock {
-                            password: self.password.clone(),
-                        },
+                        VaultAction::Unlock { password },
                     );
                 }
             }
@@ -487,10 +590,13 @@ impl MessengerApp {
     fn render_unlocked(&mut self, ui: &mut Ui, p: Palette) {
         if let Some(err) = self.chat_error.clone() {
             card(ui, p, |ui| {
-                err_text(ui, p, format!("Controller: {err}"));
+                err_text(ui, p, err);
                 ui.add_space(4.0);
                 if ghost_button(ui, p, "Dismiss") {
                     self.chat_error = None;
+                    if let Some(chat) = self.chat.as_mut() {
+                        chat.clear_error();
+                    }
                 }
             });
             ui.add_space(8.0);
@@ -506,69 +612,196 @@ impl MessengerApp {
     }
 
     fn screen_chats(&mut self, ui: &mut Ui, p: Palette) {
-        card(ui, p, |ui| {
+        ui.horizontal(|ui| {
             ui.heading("Chats");
+            if primary_button(ui, p, "New chat") {
+                self.screen = Screen::Contacts;
+            }
+        });
+        let Some(chat) = self.chat.as_ref() else {
+            muted(ui, p, "Chat is starting…");
+            return;
+        };
+        let conversations = chat.conversation_infos();
+        let active = chat.active_info();
+        let contacts = match chat.trusted_contacts() {
+            Ok(contacts) => contacts,
+            Err(error) => {
+                err_text(ui, p, error.to_string());
+                return;
+            }
+        };
+        let name = |peer| crate::model::contact_name(&contacts, peer);
+        if conversations.is_empty() {
+            ui.add_space(40.0);
+            ui.heading("Your conversations start here");
             muted(
                 ui,
                 p,
-                "Connect to a peer by their full address. Messages use the active MLS conversation when available.",
+                "Add a contact, compare your verification codes, then start chatting.",
             );
-            ui.add_space(8.0);
-            ui.label("Peer address or .onion endpoint");
-            ui.add(
-                TextEdit::singleline(&mut self.peer_address)
-                    .desired_width(520.0)
-                    .hint_text("/ip4/.../p2p/... or .onion:port"),
-            );
-            ui.horizontal(|ui| {
-                if primary_button(ui, p, "Connect / Dial") {
-                    self.dial_peer();
-                }
-                if ghost_button(ui, p, "Start conversation") {
-                    self.start_conversation();
+            return;
+        }
+        ui.add(TextEdit::singleline(&mut self.chat_search).hint_text("Search chats"));
+        ScrollArea::vertical()
+            .id_salt("chat_list")
+            .max_height(120.0)
+            .show(ui, |ui| {
+                for conversation in &conversations {
+                    let title = name(conversation.peer);
+                    if !title
+                        .to_lowercase()
+                        .contains(&self.chat_search.to_lowercase())
+                    {
+                        continue;
+                    }
+                    if ui
+                        .selectable_label(
+                            active
+                                .as_ref()
+                                .is_some_and(|a| a.conversation_id == conversation.conversation_id),
+                            title,
+                        )
+                        .clicked()
+                        && let Some(chat) = self.chat.as_mut()
+                        && let Err(error) = chat.select_conversation(conversation.conversation_id)
+                    {
+                        self.chat_error = Some(error.to_string());
+                    }
                 }
             });
+        let active = self.chat.as_ref().and_then(|chat| chat.active_info());
+        let Some(active) = active else { return };
+        let context = active
+            .active_channel
+            .map(|channel| (active.conversation_id, channel));
+        self.switch_composer(context);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name(active.peer)).strong().size(20.0));
+            if ui.small_button("Chat details").clicked() {
+                self.screen = Screen::Groups;
+            }
+            if ui.small_button("Files").clicked() {
+                self.screen = Screen::Files;
+            }
         });
-        ui.add_space(10.0);
-        card(ui, p, |ui| {
-            ui.heading("Message");
-            ui.label("Text");
+        let blocked = crate::model::composer_block_reason(&active);
+        muted(
+            ui,
+            p,
+            blocked
+                .unwrap_or("End-to-end encrypted • delivery requires the other device to connect"),
+        );
+        muted(
+            ui,
+            p,
+            "Message text is session-only and disappears when you lock or close the app.",
+        );
+        let messages = self
+            .chat
+            .as_ref()
+            .map(|chat| chat.active_messages())
+            .unwrap_or_default();
+        let height = (ui.available_height() - 115.0).max(100.0);
+        ScrollArea::vertical()
+            .id_salt(("history", context))
+            .stick_to_bottom(true)
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if messages.is_empty() {
+                    muted(ui, p, "Say hello. Messages appear here.");
+                } else {
+                    for msg in &messages {
+                        let local = msg.origin == p2p_chat::MessageOrigin::Local;
+                        ui.with_layout(
+                            if local {
+                                Layout::right_to_left(Align::TOP)
+                            } else {
+                                Layout::left_to_right(Align::TOP)
+                            },
+                            |ui| {
+                                Frame::new()
+                                    .fill(if local { p.primary_soft } else { p.card })
+                                    .corner_radius(12.0)
+                                    .inner_margin(12)
+                                    .show(ui, |ui| {
+                                        ui.set_max_width((ui.available_width() * 0.8).max(100.0));
+                                        ui.vertical(|ui| {
+                                            if !local {
+                                                muted(ui, p, name(msg.peer));
+                                            }
+                                            ui.label(&msg.text);
+                                            if let Some(delivery) = msg.delivery {
+                                                muted(
+                                                    ui,
+                                                    p,
+                                                    crate::model::delivery_label(delivery),
+                                                );
+                                            }
+                                        });
+                                    });
+                            },
+                        );
+                        ui.add_space(6.0);
+                    }
+                }
+            });
+        ui.separator();
+        let can_send = blocked.is_none() && !self.message_text.trim().is_empty();
+        let mut send = false;
+        ui.add_enabled_ui(blocked.is_none(), |ui| {
+            // Consume Enter before TextEdit inserts a newline; Shift+Enter is multiline.
+            let editor_id = ui.make_persistent_id("message_composer");
+            if ui.memory(|memory| memory.has_focus(editor_id)) {
+                send = ui
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
             ui.add(
                 TextEdit::multiline(&mut self.message_text)
-                    .desired_rows(4)
+                    .id(editor_id)
+                    .hint_text("Type a message…")
+                    .desired_rows(2)
+                    .char_limit(p2p_chat::MAX_CHANNEL_TEXT_BYTES)
                     .desired_width(f32::INFINITY),
             );
             ui.horizontal(|ui| {
-                if primary_button(ui, p, "Send") {
-                    self.send_message();
+                if ui
+                    .add_enabled(cfg!(feature = "native"), Button::new("Attach file"))
+                    .clicked()
+                {
+                    self.pick_and_send_file();
                 }
-                if ghost_button(ui, p, "Clear") {
-                    self.message_text.clear();
-                }
+                send |= ui
+                    .add_enabled(can_send, Button::new("Send").fill(p.primary_soft))
+                    .clicked();
+                muted(ui, p, "Enter to send · Shift+Enter for a new line");
             });
         });
-        ui.add_space(10.0);
-        card(ui, p, |ui| {
-            ui.heading("Recent messages");
-            let Some(chat) = self.chat.as_ref() else {
-                muted(ui, p, "Chat controller not running.");
-                return;
-            };
-            let messages = chat.active_messages();
-            if messages.is_empty() {
-                muted(ui, p, "No messages yet.");
-            } else {
-                for msg in messages.iter().rev().take(30).rev() {
-                    let who = if msg.origin == p2p_chat::MessageOrigin::Local {
-                        "You"
-                    } else {
-                        "Peer"
-                    };
-                    ui.label(RichText::new(format!("{who}: {}", msg.text)).color(p.text));
-                    ui.add_space(2.0);
-                }
-            }
-        });
+        if send && can_send {
+            self.send_message();
+        }
+    }
+
+    fn switch_composer(&mut self, context: Option<([u8; 16], [u8; 16])>) {
+        if self.composer_context == context {
+            return;
+        }
+        if let Some(previous) = self.composer_context {
+            self.drafts.insert(
+                previous,
+                Zeroizing::new(std::mem::take(&mut self.message_text)),
+            );
+        } else {
+            self.message_text.zeroize();
+        }
+        self.message_text = context
+            .and_then(|key| self.drafts.remove(&key))
+            .map(|draft| draft.to_string())
+            .unwrap_or_default();
+        self.composer_context = context;
     }
 
     fn dial_peer(&mut self) {
@@ -606,8 +839,17 @@ impl MessengerApp {
                 return;
             }
         };
-        if let Err(e) = chat.start_conversation(peer) {
-            self.chat_error = Some(e.to_string());
+        let existing = chat
+            .conversation_infos()
+            .into_iter()
+            .find(|info| info.members.len() == 2 && info.members.contains(&peer));
+        let result = match existing {
+            Some(info) => chat.select_conversation(info.conversation_id),
+            None => chat.start_conversation(peer).map(|_| ()),
+        };
+        match result {
+            Ok(()) => self.screen = Screen::Chats,
+            Err(e) => self.chat_error = Some(e.to_string()),
         }
     }
 
@@ -632,105 +874,26 @@ impl MessengerApp {
         }
         match chat.send_channel_text(peer, channel_id, &text) {
             Ok(_) => {
-                self.message_text.clear();
+                self.message_text.zeroize();
             }
             Err(e) => self.chat_error = Some(e.to_string()),
         }
     }
 
     fn screen_contacts(&mut self, ui: &mut Ui, p: Palette) {
-        card(ui, p, |ui| {
-            ui.heading("Contacts & Trust");
-            muted(
-                ui,
-                p,
-                "Trust is explicit. Verify contacts out-of-band before treating them as trusted.",
-            );
-            ui.add_space(8.0);
-            ui.label("Peer ID");
-            ui.add(
-                TextEdit::singleline(&mut self.contact_peer_id)
-                    .desired_width(520.0)
-                    .hint_text("12D3KooW..."),
-            );
-            ui.horizontal(|ui| {
-                if ghost_button(ui, p, "Copy my Peer ID")
-                    && let Some(info) = self.unlocked_info()
-                {
-                    ui.ctx().copy_text(info.peer_id);
-                    self.profile_notice = Some("Your Peer ID copied to clipboard.".to_owned());
-                }
-                if ghost_button(ui, p, "Use entered ID for chat") {
-                    self.profile_notice = Some(
-                        "Peer ID kept in contact field. Use Chats > Start conversation.".to_owned(),
-                    );
-                }
-            });
-            ui.add_space(8.0);
-            ui.label("Import contact URI");
-            ui.add(
-                TextEdit::singleline(&mut self.contact_uri_input)
-                    .desired_width(520.0)
-                    .hint_text("p2p-contact://..."),
-            );
-            if primary_button(ui, p, "Import contact URI") {
-                let uri = self.contact_uri_input.trim().to_owned();
-                if uri.is_empty() {
-                    self.chat_error = Some("Enter a contact URI to import.".to_owned());
-                } else if let Some(chat) = self.chat.as_mut() {
-                    match chat.import_contact_uri(&uri) {
-                        Ok(record) => {
-                            self.profile_notice =
-                                Some(format!("Imported contact {}", record.peer()));
-                            self.contact_uri_input.clear();
-                            self.chat_error = None;
-                        }
-                        Err(e) => self.chat_error = Some(e.to_string()),
-                    }
-                }
-            }
-            muted(
-                ui,
-                p,
-                "Verification requires SAS/contact verification flow; trust is not set from this button.",
-            );
-        });
-        ui.add_space(10.0);
-        card(ui, p, |ui| {
-            ui.heading("Trusted contacts");
-            let Some(chat) = self.chat.as_ref() else {
-                muted(ui, p, "Chat controller not running.");
-                return;
-            };
-            match chat.trusted_contacts() {
-                Ok(contacts) => {
-                    if contacts.is_empty() {
-                        muted(ui, p, "No trusted contacts yet.");
-                    }
-                    for c in contacts {
-                        let rows =
-                            contact_trust_rows(chat.trust_policy(), std::slice::from_ref(&c));
-                        for row in rows {
-                            ui.label(
-                                RichText::new(format!("{}: {}", row.label, row.value))
-                                    .color(p.text),
-                            );
-                        }
-                        ui.separator();
-                    }
-                }
-                Err(e) => err_text(ui, p, e.to_string()),
-            }
-        });
+        self.render_contact_book(ui, p);
     }
 
     fn screen_groups(&mut self, ui: &mut Ui, p: Palette) {
         card(ui, p, |ui| {
-            ui.heading("Groups / Channels");
+            ui.heading("Chat details");
+            if ghost_button(ui, p, "Back to chat") {
+                self.screen = Screen::Chats;
+            }
             muted(
                 ui,
                 p,
-                "Group and channel support is available through the chat controller. This screen shows active conversation info and basic actions.",
+                "Channels organize messages within this conversation.",
             );
             ui.add_space(8.0);
             ui.label("Channel name");
@@ -763,30 +926,8 @@ impl MessengerApp {
                 muted(ui, p, "No active conversation. Start one in Chats.");
                 return;
             };
-            ui.label(format!("Peer: {}", active.peer));
-            ui.label(format!("Status: {:?}", active.status));
-            ui.label(format!("Conversation: {}", hex16(&active.conversation_id)));
-            ui.add_space(8.0);
-            ui.label(RichText::new("Channels").strong());
-            if active.channels.is_empty() {
-                muted(ui, p, "No channels.");
-            } else {
-                for ch in &active.channels {
-                    let is_active = active.active_channel == Some(ch.channel_id);
-                    let label = if is_active {
-                        format!("{} (active)", ch.name)
-                    } else {
-                        ch.name.clone()
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        if !is_active && ghost_button(ui, p, "Select") {
-                            // selection done below via mutable pass
-                        }
-                    });
-                }
-                // Mutate selection outside immutable borrow
-            }
+            ui.label(active.status.description());
+            ui.label(format!("{} members", active.members.len()));
         });
         // Channel selection actions
         if let Some(chat) = self.chat.as_mut()
@@ -816,13 +957,77 @@ impl MessengerApp {
                         self.chat_error = Some(e.to_string());
                     }
                 }
+                ui.collapsing("Group members", |ui| {
+                    let local = chat.identity().peer_id();
+                    let is_admin = active.admin == local;
+                    let contacts = match chat.trusted_contacts() {
+                        Ok(contacts) => contacts,
+                        Err(error) => {
+                            err_text(ui, p, error.to_string());
+                            return;
+                        }
+                    };
+                    for peer in &active.members {
+                        ui.horizontal(|ui| {
+                            ui.label(if *peer == local {
+                                "You".to_owned()
+                            } else {
+                                crate::model::contact_name(&contacts, *peer)
+                            });
+                            if is_admin
+                                && *peer != local
+                                && ui.small_button("Remove").clicked()
+                                && let Err(error) = chat.remove_member(conv, *peer)
+                            {
+                                self.chat_error = Some(error.to_string());
+                            }
+                        });
+                    }
+                    if is_admin {
+                        for contact in contacts.iter().filter(|contact| {
+                            contact.state() == p2p_chat::ContactTrustState::Verified
+                                && !active.members.contains(&contact.peer())
+                        }) {
+                            if ui
+                                .button(format!(
+                                    "Add {}",
+                                    crate::model::contact_name(&contacts, contact.peer())
+                                ))
+                                .clicked()
+                                && let Err(error) = chat.add_member(conv, contact.peer())
+                            {
+                                self.chat_error = Some(error.to_string());
+                            }
+                        }
+                        if active.pending_operation.is_some()
+                            && ui.button("Retry pending update").clicked()
+                            && let Err(error) = chat.retry_pending_group_operation(conv)
+                        {
+                            self.chat_error = Some(error.to_string());
+                        }
+                    }
+                });
             });
         }
     }
 
     fn screen_files(&mut self, ui: &mut Ui, p: Palette) {
+        #[cfg(feature = "native")]
+        if self.pending_save.is_some() {
+            muted(
+                ui,
+                p,
+                "A file could not be saved. Retry below with a new filename, or discard the in-memory copy.",
+            );
+            if ui.button("Discard unsaved copy").clicked() {
+                self.pending_save = None;
+            }
+        }
         card(ui, p, |ui| {
             ui.heading("Files");
+            if ghost_button(ui, p, "Back to chat") {
+                self.screen = Screen::Chats;
+            }
             muted(ui, p, file_send_summary());
             ui.add_space(6.0);
             muted(ui, p, file_picker_hint());
@@ -843,7 +1048,13 @@ impl MessengerApp {
             }
             ui.add_space(6.0);
             let can_send = active_peer.is_some();
-            if primary_button(ui, p, "Pick file and send") {
+            if ui
+                .add_enabled(
+                    can_send && cfg!(feature = "native"),
+                    Button::new("Choose file"),
+                )
+                .clicked()
+            {
                 if !can_send {
                     self.chat_error =
                         Some("No active conversation/peer to send file to.".to_owned());
@@ -861,7 +1072,7 @@ impl MessengerApp {
         ui.add_space(10.0);
         card(ui, p, |ui| {
             ui.heading("Transfers");
-            let Some(chat) = self.chat.as_ref() else {
+            let Some(chat) = self.chat.as_mut() else {
                 muted(ui, p, "Chat controller not running.");
                 return;
             };
@@ -871,10 +1082,88 @@ impl MessengerApp {
                 return;
             }
             for t in transfers {
-                ui.label(format!(
-                    "{:?} peer={} bytes={} status={:?}",
-                    t.direction, t.peer, t.size, t.status
-                ));
+                ui.label(format!("{} · {} bytes", t.name, t.size));
+                ui.label(t.status.description());
+                let progress = if t.chunks_total == 0 {
+                    0.0
+                } else {
+                    t.chunks_done as f32 / t.chunks_total as f32
+                };
+                ui.add(egui::ProgressBar::new(progress).show_percentage());
+                if t.status.active()
+                    && ui.button("Cancel transfer").clicked()
+                    && let Err(error) = chat.abort_file(t.peer)
+                {
+                    self.chat_error = Some(error.to_string());
+                }
+                if t.direction == p2p_chat::TransferDirection::Incoming && t.status.completed() {
+                    muted(ui, p, t.scan.description());
+                    if !self.local_scanner_enabled {
+                        muted(
+                            ui,
+                            p,
+                            "Enable local ClamAV scanning in Settings to save TXT, PNG and GIF files.",
+                        );
+                    }
+                    if ui
+                        .add_enabled(
+                            self.local_scanner_enabled && !self.scans_pending.contains(&t.peer),
+                            Button::new("Scan file"),
+                        )
+                        .clicked()
+                    {
+                        match chat.file_scan_task(t.peer) {
+                            Ok(task) => {
+                                self.scans_pending.insert(t.peer);
+                                let tx = self.scan_sender.clone();
+                                let generation = self.session_generation;
+                                thread::spawn(move || {
+                                    let _ = tx.send((generation, t.peer, task()));
+                                });
+                            }
+                            Err(error) => self.chat_error = Some(error.to_string()),
+                        }
+                    }
+                    if self.scans_pending.contains(&t.peer) {
+                        ui.spinner();
+                    }
+                    #[cfg(feature = "native")]
+                    if t.scan.permits_release()
+                        && (!t.released
+                            || self
+                                .pending_save
+                                .as_ref()
+                                .is_some_and(|(id, _)| *id == t.transfer_id))
+                        && self
+                            .pending_save
+                            .as_ref()
+                            .is_none_or(|(id, _)| *id == t.transfer_id)
+                        && ui.button("Save file…").clicked()
+                        && let Some(path) = FileDialog::new().set_file_name(&t.name).save_file()
+                    {
+                        if self.pending_save.is_none() {
+                            match chat.approve_and_release_file(t.peer) {
+                                Ok(file) => self.pending_save = Some((t.transfer_id, file)),
+                                Err(error) => self.chat_error = Some(error.to_string()),
+                            }
+                        }
+                        if let Some((_, file)) = self.pending_save.as_ref() {
+                            match save_released_file(&path, file) {
+                                Ok(()) => {
+                                    self.pending_save = None;
+                                    self.profile_notice =
+                                        Some("File saved outside the encrypted vault.".to_owned());
+                                }
+                                Err(error) => self.chat_error = Some(error),
+                            }
+                        }
+                    }
+                    if ui.button("Cancel file release").clicked()
+                        && let Err(error) = chat.cancel_file(t.peer)
+                    {
+                        self.chat_error = Some(error.to_string());
+                    }
+                }
                 if !t.name.is_empty() {
                     ui.label(
                         RichText::new(format!("name: {}", t.name))

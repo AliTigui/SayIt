@@ -5,9 +5,15 @@ server, message server, or central discovery service. Conversations use pinned
 OpenMLS `0x0051` (ML-KEM-768 / ML-DSA-65), v4 application frames, an encrypted
 local vault, and an explicit trusted-contact workflow.
 
+Run the desktop with `cargo run --locked -p p2p-desktop --features native`.
+See the [desktop guide](docs/DESKTOP_GUIDE.md) for adding contacts, verification,
+chatting and optional local file scanning, and the
+[current release assessment](docs/RELEASE_READINESS.md) for implemented repairs
+and remaining blockers.
 
 
-## Source-level features (candidate; runtime validation pending)
+
+## Implemented features
 
 - Device-scoped, role-separated identities with Ed25519 and ML-DSA-65 keys.
 - Mutual verification transcript with nonces, SHA-256 binding, and an explicit
@@ -48,13 +54,22 @@ local vault, and an explicit trusted-contact workflow.
 
 ## Security build status
 
-Production release is blocked. See `SECURITY_BUILD_REPRODUCIBILITY.md` for
-locked build instructions, dependency synchronization and current limitations.
+Production release is blocked. The native Linux desktop builds with the locked
+dependencies. The lock/SBOM consistency check passes, but the cryptographic
+dependency policy still fails. See [release readiness](docs/RELEASE_READINESS.md)
+for current limitations and verification commands. Older `SECURITY_*.md` phase
+reports describe historical snapshots rather than the current build result.
 
 
 ### Phase 3 transport candidate
-Managed Tor now requires the new authenticated shaping protocol v2; older Tor builds are incompatible. Candidate is not compiled or release-ready. See [security traffic shaping](SECURITY_TRAFFIC_SHAPING.md) for profile rates, bandwidth and migration limitations. P0 dependency gates remain failing.
+Managed Tor requires authenticated shaping protocol v2; older Tor builds are
+incompatible. See [security traffic shaping](SECURITY_TRAFFIC_SHAPING.md) for
+profile rates, bandwidth and migration limitations. Live traffic-analysis
+validation and dependency remediation remain release blockers.
 
 ### Audit status
 
-No independent audit or successful Rust build has been demonstrated for this snapshot. The dependency and graph gates currently fail. See [audit readiness](SECURITY_AUDIT_READINESS.md) and [claim matrix](audit/CLAIM_MATRIX.md). Do not treat source-level features as independently verified guarantees.
+No independent audit has been demonstrated. See
+[audit readiness](SECURITY_AUDIT_READINESS.md) and
+[claim matrix](audit/CLAIM_MATRIX.md). Compilation and tests are not independent
+cryptographic or anonymity guarantees.

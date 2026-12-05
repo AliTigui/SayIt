@@ -43,20 +43,50 @@ impl MessengerApp {
             muted(
                 ui,
                 p,
-                "Share your Profile ID / Peer ID so others can contact you. Keep your vault password private.",
+                "Share your contact link and connection address with a friend. Keep your password private.",
             );
             ui.add_space(8.0);
-            ui.label(RichText::new("Profile ID / Peer ID").strong());
-            ui.add(TextEdit::singleline(&mut info.peer_id.clone()).desired_width(520.0));
             ui.horizontal(|ui| {
-                if primary_button(ui, p, "Copy Peer ID") {
+                if primary_button(ui, p, "Copy contact link") {
+                    self.copy_contact_link(ui);
+                }
+            });
+            ui.collapsing("Identity details", |ui| {
+                ui.label(format!("Peer ID: {}", info.peer_id));
+                if ghost_button(ui, p, "Copy Peer ID") {
                     ui.ctx().copy_text(info.peer_id.clone());
                     self.profile_notice = Some("Peer ID copied to clipboard.".to_owned());
                 }
+                ui.label(format!("Fingerprint: {}", info.fingerprint));
+                ui.label(format!("KDF: {}", info.kdf_summary));
             });
-            ui.add_space(6.0);
-            ui.label(format!("Fingerprint: {}", info.fingerprint));
-            ui.label(format!("KDF: {}", info.kdf_summary));
+            if let Some(chat) = self.chat.as_ref() {
+                let addresses = chat.listen_addresses();
+                if addresses.is_empty() {
+                    muted(
+                        ui,
+                        p,
+                        "Connection address is not ready yet. Tor may take a few minutes.",
+                    );
+                }
+                for address in addresses {
+                    let address = address.to_string();
+                    // Listener announcements may omit the expected peer identity.
+                    let address = if address.contains("/p2p/") {
+                        address
+                    } else {
+                        format!("{address}/p2p/{}", info.peer_id)
+                    };
+                    if ui
+                        .button("Copy connection address")
+                        .on_hover_text(&address)
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(address);
+                        self.profile_notice = Some("Connection address copied.".to_owned());
+                    }
+                }
+            }
         });
         ui.add_space(10.0);
         card(ui, p, |ui| {
@@ -69,8 +99,12 @@ impl MessengerApp {
             ui.add_space(8.0);
             if let Some(session) = self.session.as_ref() {
                 match session.expiry_requires_confirmation() {
-                    Ok(true) => { ui.label("Legacy auto-delete was not authenticated. Confirm a new setting below; no deletion is scheduled until confirmed."); }
-                    Err(_) => { ui.label("Expiry policy authentication failed."); }
+                    Ok(true) => {
+                        ui.label("Legacy auto-delete was not authenticated. Confirm a new setting below; no deletion is scheduled until confirmed.");
+                    }
+                    Err(_) => {
+                        ui.label("Expiry policy authentication failed.");
+                    }
                     Ok(false) => {}
                 }
             }
@@ -151,9 +185,9 @@ impl MessengerApp {
             );
             ui.horizontal(|ui| {
                 if primary_button(ui, p, "Set duress password") {
-                    let current = self.profile_current_password.clone();
-                    let new_duress = self.profile_new_duress.clone();
-                    let confirm = self.profile_confirm_duress.clone();
+                    let current = Zeroizing::new(self.profile_current_password.clone());
+                    let new_duress = Zeroizing::new(self.profile_new_duress.clone());
+                    let confirm = Zeroizing::new(self.profile_confirm_duress.clone());
                     if new_duress.is_empty() {
                         self.chat_error = Some(
                             "Enter a new duress password, or use Clear duress password.".to_owned(),
@@ -173,7 +207,7 @@ impl MessengerApp {
                     }
                 }
                 if ghost_button(ui, p, "Clear duress password") {
-                    let current = self.profile_current_password.clone();
+                    let current = Zeroizing::new(self.profile_current_password.clone());
                     if let Some(session) = self.session.as_ref() {
                         match session.clear_duress_password(&current) {
                             Ok(()) => {
@@ -224,11 +258,25 @@ impl MessengerApp {
             muted(
                 ui,
                 p,
+                "Your chats lock automatically after 5 minutes without activity.",
+            );
+            ui.checkbox(
+                &mut self.local_scanner_enabled,
+                "Use local ClamAV to scan received files",
+            );
+            muted(
+                ui,
+                p,
+                "Requires clamd on 127.0.0.1:3310. File contents are sent only to that local service; configure it not to retain samples. Saving is limited to validated TXT, PNG and GIF files after a clean scan.",
+            );
+            muted(
+                ui,
+                p,
                 "Network settings are local configuration. Managed Tor is the default privacy route; changing modes can affect metadata exposure.",
             );
             ui.add_space(8.0);
             ui.label("Transport mode");
-            let mode_label = route_status_label(self.network_options.transport_mode);
+            let mode_label = route_choice_label(self.network_options.transport_mode);
             egui::ComboBox::from_id_salt("transport_mode")
                 .selected_text(mode_label)
                 .show_ui(ui, |ui| {
@@ -240,19 +288,31 @@ impl MessengerApp {
                         ui.selectable_value(
                             &mut self.network_options.transport_mode,
                             mode,
-                            route_status_label(mode),
+                            route_choice_label(mode),
                         );
                     }
                 });
-            ui.label("SOCKS5 proxy (ExternalSocks5 only)");
-            ui.add(
-                TextEdit::singleline(&mut self.network_options.socks5_proxy).desired_width(320.0),
+            muted(ui, p, self.network_options.route_semantics());
+            if self.network_options.transport_mode.uses_external_socks5() {
+                ui.label("Proxy address (IP:port)");
+                ui.add(
+                    TextEdit::singleline(&mut self.network_options.socks5_proxy)
+                        .desired_width(320.0),
+                );
+            } else {
+                self.network_options.socks5_proxy.clear();
+            }
+            ui.add_space(8.0);
+            ui.collapsing("Advanced network details", |ui| {
+                muted(ui, p, network_settings_details());
+            });
+            ui.add_space(8.0);
+            muted(
+                ui,
+                p,
+                "Applying settings restarts connections and clears session-only messages.",
             );
-            ui.add_space(8.0);
-            ui.label(RichText::new("Details").strong());
-            muted(ui, p, network_settings_details());
-            ui.add_space(8.0);
-            if primary_button(ui, p, "Apply network settings") {
+            if primary_button(ui, p, "Apply settings") {
                 self.apply_network_settings();
             }
         });
@@ -279,6 +339,25 @@ impl MessengerApp {
     }
 
     fn apply_network_settings(&mut self) {
+        if !self.scans_pending.is_empty()
+            || self.chat.as_ref().is_some_and(|chat| {
+                chat.file_transfers()
+                    .iter()
+                    .any(|file| file.status.active())
+            })
+        {
+            self.chat_error = Some(
+                "Finish or cancel active transfers and wait for scans before applying settings."
+                    .to_owned(),
+            );
+            return;
+        }
+        #[cfg(feature = "native")]
+        if self.pending_save.is_some() {
+            self.chat_error =
+                Some("Save or discard the unsaved file before applying settings.".to_owned());
+            return;
+        }
         let Some(session) = self.session.as_ref() else {
             self.chat_error = Some("Vault is locked.".to_owned());
             return;
@@ -291,7 +370,33 @@ impl MessengerApp {
                 return;
             }
         };
-        let controller = match MessengerController::start_with_control_log(
+        let saved = match self.network_options.saved_value() {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.chat_error = Some(error);
+                return;
+            }
+        };
+        if let Err(error) = session.set_setting("desktop.network", &saved) {
+            self.chat_error = Some(error.to_string());
+            return;
+        }
+        if let Err(error) = session.set_setting(
+            "desktop.local-scanner",
+            if self.local_scanner_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            },
+        ) {
+            self.chat_error = Some(error.to_string());
+            return;
+        }
+        // Stop the old worker first so a privacy-mode change cannot leave two
+        // transports running against the same identity and MLS provider.
+        self.chat = None;
+        self.session_generation = self.session_generation.wrapping_add(1);
+        let mut controller = match MessengerController::start_with_vault_and_file_policy(
             &identity,
             config,
             match session.try_clone() {
@@ -301,6 +406,9 @@ impl MessengerApp {
                     return;
                 }
             },
+            p2p_chat::FileConfig::default(),
+            desktop_file_policy(self.local_scanner_enabled),
+            p2p_chat::DEFAULT_FILE_TRANSFER_TIMEOUT,
         ) {
             Ok(c) => c,
             Err(e) => {
@@ -308,9 +416,8 @@ impl MessengerApp {
                 return;
             }
         };
+        controller.set_trust_policy(p2p_chat::ContactTrustPolicy::RequireVerified);
         self.chat = Some(controller);
-        self.profile_notice = Some(
-            "Network settings applied. Controller restarted with new configuration.".to_owned(),
-        );
+        self.profile_notice = Some("Settings saved. Reconnect to continue chatting.".to_owned());
     }
 }

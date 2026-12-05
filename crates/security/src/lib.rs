@@ -1,12 +1,14 @@
 //! Independent file scanning interface and release policy.
 //!
-//! This crate deliberately contains no scanner implementation. With no
+//! Includes an optional loopback-only ClamAV INSTREAM adapter. With no
 //! independent scanner configured, the result is `Unavailable`, and a
 //! quarantine release is denied. Integrity verification is not a malware scan.
 
 #![forbid(unsafe_code)]
 
+mod clamav;
 mod format;
+pub use clamav::ClamAvScanner;
 
 use std::fmt;
 use std::sync::Arc;

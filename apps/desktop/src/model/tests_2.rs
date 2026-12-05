@@ -87,7 +87,7 @@ fn network_details_keep_the_bounded_non_claims() {
     assert!(details.contains("relay"));
     assert!(details.contains("maturity-limited"));
     assert!(details.contains("not a production anonymity claim"));
-    assert!(details.contains("MLS v3 hides sender"));
+    assert!(details.contains("Application v4 hides sender"));
     assert!(details.contains("Wire bytes carry no transferable long-term-key authorship proof"));
     assert!(details.contains("configured SOCKS5 proxy is policy only"));
 }

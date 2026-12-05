@@ -47,9 +47,11 @@ fn configured_scanner_releases_only_after_validation_and_approval() {
         Duration::from_secs(20),
     );
 
+    let stale_scan = bob.file_scan_task(alice_peer).expect("prepare delayed scan");
+    let scan = bob.file_scan_task(alice_peer).expect("prepare worker scan");
+    let result = thread::spawn(scan).join().expect("scanner thread");
     assert_eq!(
-        bob.scan_file(alice_peer)
-            .expect("scan by configured scanner"),
+        bob.apply_file_scan(result).expect("apply bound scan"),
         ScanStatus::CleanNoThreatDetected
     );
     let before_approval = bob
@@ -99,6 +101,10 @@ fn configured_scanner_releases_only_after_validation_and_approval() {
             })
         },
         Duration::from_secs(20),
+    );
+    assert_eq!(
+        bob.apply_file_scan(stale_scan()).expect_err("old scan must not authorize the replacement transfer").to_string(),
+        p2p_chat::ChatError::FileTransferMissing.to_string(),
     );
     assert_eq!(
         bob.scan_file(alice_peer).expect("scan cancel file"),

@@ -144,6 +144,7 @@ fn vault_round_trip_preserves_identity_and_settings_without_plaintext() {
             .create(USERNAME, PASSWORD, &identity)
             .expect("create vault");
         assert_eq!(session.identity().peer_id(), peer_id);
+        assert_eq!(session.display_name().expect("authenticated profile name"), USERNAME);
         assert_eq!(session.identity().fingerprint().as_str(), fingerprint);
         assert_eq!(session.get_setting("missing").expect("read missing"), None);
         assert_eq!(session.kdf_params(), p2p_crypto::Argon2Params::RECOMMENDED);
@@ -174,6 +175,7 @@ fn vault_round_trip_preserves_identity_and_settings_without_plaintext() {
 
     let reopened = vault.unlock(PASSWORD).expect("unlock");
     assert_eq!(reopened.identity().peer_id(), peer_id);
+    assert_eq!(reopened.display_name().expect("restored profile name"), USERNAME);
     assert_eq!(reopened.identity().fingerprint().as_str(), fingerprint);
     assert_eq!(
         reopened

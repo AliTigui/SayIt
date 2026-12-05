@@ -1,4 +1,49 @@
+/// Opaque scanner result bound to the exact incoming transfer. It cannot be
+/// constructed by a UI or used to approve a replacement transfer.
+pub struct FileScanResult {
+    peer: PeerId,
+    transfer_id: [u8; 16],
+    outcome: p2p_security::ScanOutcome,
+}
+
 impl MessengerController {
+    /// Prepare a bounded scan for a worker thread; plaintext is zeroized when
+    /// the returned job is dropped or completes.
+    pub fn file_scan_task(
+        &self,
+        peer: PeerId,
+    ) -> Result<impl FnOnce() -> FileScanResult + Send + 'static, ChatError> {
+        let incoming = self
+            .incoming_files
+            .get(&peer)
+            .ok_or(ChatError::FileTransferMissing)?;
+        let bytes = incoming.plaintext_for_scan()?;
+        let name = incoming.name().to_owned();
+        let transfer_id = *incoming.transfer_id();
+        let config = self.security_config.clone();
+        Ok(move || FileScanResult {
+            peer,
+            transfer_id,
+            outcome: config.scan(&ScanRequest {
+                name: &name,
+                bytes: &bytes,
+            }),
+        })
+    }
+
+    pub fn apply_file_scan(&mut self, result: FileScanResult) -> Result<ScanStatus, ChatError> {
+        let incoming = self
+            .incoming_files
+            .get_mut(&result.peer)
+            .ok_or(ChatError::FileTransferMissing)?;
+        if incoming.transfer_id() != &result.transfer_id {
+            return Err(ChatError::FileTransferMissing);
+        }
+        incoming.apply_scan(result.outcome)?;
+        incoming.refresh_approval(self.security_config.release_policy());
+        Ok(incoming.scan_status())
+    }
+
     /// Number of outbound file frames whose transport responses are still
     /// being tracked. This is a public count only; no file bytes or keys are
     /// exposed. It returns to zero on completion, failure, timeout, or abort.

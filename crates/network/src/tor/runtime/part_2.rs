@@ -630,7 +630,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_lifecycles_are_accepted() {
+    fn unsupported_rotation_is_rejected_instead_of_silently_using_persistent_identity() {
         let rotating = OnionIdentityLifecycle::Rotating {
             interval_days: 30,
             grace_period_hours: 48,
@@ -639,9 +639,11 @@ mod tests {
             identity_lifecycle: rotating,
             ..ManagedTorConfig::default()
         };
-        config
-            .validate()
-            .expect("Rotating lifecycle should be accepted");
+        assert!(matches!(
+            config.validate(),
+            Err(NetworkError::InvalidConfig(_))
+        ));
+        assert!(!rotating.is_supported());
 
         let ephemeral_config = ManagedTorConfig {
             identity_lifecycle: OnionIdentityLifecycle::Ephemeral,
@@ -650,6 +652,9 @@ mod tests {
         ephemeral_config
             .validate()
             .expect("Ephemeral lifecycle should be accepted");
+        ManagedTorConfig::default()
+            .validate()
+            .expect("persistent lifecycle");
     }
 
     #[test]

@@ -47,6 +47,14 @@ impl ContactPayload {
             return Err(IdentityError::PeerIdMismatch);
         }
         if let Some(name) = &display_name {
+            if name.chars().any(|character| {
+                character.is_control()
+                    || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            }) {
+                return Err(IdentityError::InvalidContactPayload(
+                    "display name contains invisible formatting controls".to_owned(),
+                ));
+            }
             if name.trim().is_empty() {
                 return Err(IdentityError::InvalidContactPayload(
                     "display name cannot be empty".to_owned(),
@@ -242,6 +250,33 @@ mod tests {
         let encoded = payload.encode();
         assert!(!encoded.contains('📱'));
         assert_eq!(ContactPayload::parse(&encoded).expect("parse"), payload);
+    }
+
+    #[test]
+    fn contact_names_reject_multiline_and_direction_override_spoofing() {
+        let identity = sample();
+        for name in [
+            "Alice\nVerified",
+            "Alice\u{202e}txt.exe",
+            "\u{2066}Bob\u{2069}",
+        ] {
+            assert!(
+                ContactPayload::new(
+                    identity.peer_id(),
+                    identity.public_key().clone(),
+                    Some(name.to_owned()),
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            ContactPayload::new(
+                identity.peer_id(),
+                identity.public_key().clone(),
+                Some("ليلى".to_owned()),
+            )
+            .is_ok()
+        );
     }
 
     #[test]

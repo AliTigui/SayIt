@@ -25,8 +25,8 @@ pub use channel::{
 };
 pub use controller::{
     ChannelGroupStatus, ChannelInfo, ChatMessage, ContactTrustPolicy, ConversationInfo,
-    ConversationStatus, DEFAULT_FILE_TRANSFER_TIMEOUT, KeyRefreshPolicy, MAX_FILE_TRANSFER_TIMEOUT,
-    MessageOrigin, MessengerController, RedialState,
+    ConversationStatus, DEFAULT_FILE_TRANSFER_TIMEOUT, FileScanResult, KeyRefreshPolicy,
+    MAX_FILE_TRANSFER_TIMEOUT, MessageOrigin, MessengerController, RedialState,
 };
 use libp2p::Multiaddr;
 pub use libp2p_identity::PeerId;
@@ -41,10 +41,11 @@ pub use p2p_identity::{
     ContactTrustState, PairwiseIdentityRecord, PairwiseIdentityState, PairwiseRelationshipId,
     TrustChangeReason, TrustedContactRecord, VerificationSummary,
 };
+pub use p2p_messaging::DeliveryState;
 pub use p2p_security::{
-    FileFormat, FileScanner, MAX_RELEASE_BYTES, MAX_RELEASE_CHUNKS, MAX_RELEASE_NAME_BYTES,
-    ReleasePolicy, ReleaseRejection, ScanOutcome, ScanRequest, ScanResult, ScanStatus,
-    SecurityConfig, is_safe_file_name,
+    ClamAvScanner, FileFormat, FileScanner, MAX_RELEASE_BYTES, MAX_RELEASE_CHUNKS,
+    MAX_RELEASE_NAME_BYTES, ReleasePolicy, ReleaseRejection, ScanOutcome, ScanRequest, ScanResult,
+    ScanStatus, SecurityConfig, is_safe_file_name,
 };
 pub use setup::{SETUP_MAGIC, SETUP_VERSION, SetupEnvelope, SetupMessage};
 use thiserror::Error;

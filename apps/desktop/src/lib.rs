@@ -27,7 +27,7 @@ pub fn run() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("P2P Messenger")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([920.0, 620.0]),
+            .with_min_inner_size([600.0, 500.0]),
         ..Default::default()
     };
 

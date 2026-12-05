@@ -26,12 +26,12 @@ use p2p_storage::{Session, StorageError, Vault};
 #[cfg(feature = "native")]
 use rfd::FileDialog;
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::model::{
-    NetworkInfo, NetworkOptions, Theme, UnlockedInfo, VaultOperation, VaultState,
-    contact_trust_rows, file_picker_hint, file_send_summary, network_settings_details, next_theme,
-    route_status_label, runtime_banner, security_rows_with_scanner,
+    NetworkInfo, NetworkOptions, Theme, UnlockedInfo, VaultOperation, VaultState, file_picker_hint,
+    file_send_summary, network_settings_details, next_theme, runtime_banner,
+    security_rows_with_scanner,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -178,12 +178,12 @@ fn err_text(ui: &mut Ui, p: Palette, text: impl Into<String>) {
 enum VaultAction {
     Create {
         username: String,
-        password: String,
-        duress_password: Option<String>,
+        password: Zeroizing<String>,
+        duress_password: Option<Zeroizing<String>>,
         expires_at_unix: i64,
     },
     Unlock {
-        password: String,
+        password: Zeroizing<String>,
     },
 }
 
@@ -191,6 +191,8 @@ struct VaultOutcome {
     operation: VaultOperation,
     result: Result<Session, StorageError>,
 }
+
+type ScanCompletion = (u64, p2p_chat::PeerId, p2p_chat::FileScanResult);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -213,15 +215,8 @@ impl Screen {
             Self::Settings => "Settings",
         }
     }
-    fn all() -> [Screen; 6] {
-        [
-            Self::Chats,
-            Self::Contacts,
-            Self::Groups,
-            Self::Files,
-            Self::Profile,
-            Self::Settings,
-        ]
+    fn all() -> [Screen; 4] {
+        [Self::Chats, Self::Contacts, Self::Profile, Self::Settings]
     }
 }
 
@@ -289,18 +284,39 @@ pub struct MessengerApp {
     profile_current_password: String,
     profile_new_duress: String,
     profile_confirm_duress: String,
+    chat_search: String,
+    verification_offer: String,
+    verification_response: String,
+    verification_reply: String,
+    verification_sas: String,
+    verification_expected_sas: Option<String>,
+    composer_context: Option<([u8; 16], [u8; 16])>,
+    drafts: std::collections::HashMap<([u8; 16], [u8; 16]), Zeroizing<String>>,
+    last_activity: std::time::Instant,
+    scan_sender: mpsc::Sender<ScanCompletion>,
+    scan_receiver: mpsc::Receiver<ScanCompletion>,
+    scans_pending: std::collections::HashSet<p2p_chat::PeerId>,
+    session_generation: u64,
+    local_scanner_enabled: bool,
+    #[cfg(feature = "native")]
+    pending_save: Option<([u8; 16], p2p_chat::ReleasedFile)>,
 }
 
 impl MessengerApp {
     pub fn new(info: AppInfo) -> Result<Self, StorageError> {
         let vault = Vault::open(vault_directory())?;
+        Ok(Self::with_vault(info, vault))
+    }
+
+    fn with_vault(info: AppInfo, vault: Vault) -> Self {
         let state = if vault.exists() {
             VaultState::Locked
         } else {
             VaultState::Missing
         };
         let (sender, receiver) = mpsc::channel();
-        Ok(Self {
+        let (scan_sender, scan_receiver) = mpsc::channel();
+        Self {
             info,
             vault,
             session: None,
@@ -330,7 +346,23 @@ impl MessengerApp {
             profile_current_password: String::new(),
             profile_new_duress: String::new(),
             profile_confirm_duress: String::new(),
-        })
+            chat_search: String::new(),
+            verification_offer: String::new(),
+            verification_response: String::new(),
+            verification_reply: String::new(),
+            verification_sas: String::new(),
+            verification_expected_sas: None,
+            composer_context: None,
+            drafts: std::collections::HashMap::new(),
+            last_activity: std::time::Instant::now(),
+            scan_sender,
+            scan_receiver,
+            scans_pending: std::collections::HashSet::new(),
+            session_generation: 0,
+            local_scanner_enabled: false,
+            #[cfg(feature = "native")]
+            pending_save: None,
+        }
     }
 
     pub fn session(&self) -> Option<&Session> {

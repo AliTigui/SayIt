@@ -64,11 +64,13 @@ fn security_rows_report_real_vault_and_network_state() {
         row.label == "Key agreement"
             && row.value.contains("0x0051")
             && row.value.contains("ML-DSA-65")
-            && row.value.contains("X25519MLKEM768")
+            && row.value.contains("ML-KEM-768")
+            && row.value.contains("separate pinned PQ handshake")
+            && row.value.contains("QUIC is disabled")
             && row.value.contains("classical")
     }));
     assert!(rows.iter().any(|row| {
-        row.label == "Message metadata" && row.value.contains("MLS v3 keeps sender")
+        row.label == "Message metadata" && row.value.contains("v4 keeps sender")
     }));
     assert!(rows.iter().any(|row| {
         row.label == "Authorship deniability" && row.value.contains("group members with MLS state")
@@ -760,8 +762,10 @@ fn privacy_rows_distinguish_configuration_from_observation() {
     assert_eq!(value("SOCKS5 proxy"), "Not configured");
     assert!(value("Key agreement").contains("0x0051"));
     assert!(value("Key agreement").contains("ML-DSA-65"));
-    assert!(value("Key agreement").contains("X25519MLKEM768"));
-    assert!(value("Key agreement").contains("PeerId authentication remain classical"));
+    assert!(value("Key agreement").contains("ML-KEM-768"));
+    assert!(value("Key agreement").contains("classical Noise"));
+    assert!(value("Key agreement").contains("separate pinned PQ handshake"));
+    assert!(value("Key agreement").contains("QUIC is disabled"));
     assert!(value("Message metadata").contains("relays and proxies still observe IP"));
     assert!(value("Authorship deniability").contains("No transferable"));
     assert!(value("Route policy").contains("Direct allowed"));

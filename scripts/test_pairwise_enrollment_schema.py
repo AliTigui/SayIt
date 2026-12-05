@@ -5,8 +5,11 @@ import unittest
 from test_private_metadata_schema import ROOT, LEGACY, sql_constant, execute_sql
 
 SOURCE = (ROOT / 'crates/storage/src/lib/part_2_impl_1.rs').read_text()
-CREATE = re.search(r'tx.execute_batch\("(CREATE TABLE pairwise_enrollment .*?;)"\)', SOURCE, re.S).group(1)
-DELETE = re.findall(r'tx.execute\("(DELETE FROM pairwise_(?:remote_peers|routes|identities) WHERE blind_index=\?1)"', SOURCE)
+CREATE = re.search(r'tx\s*\.\s*execute_batch\s*\(\s*"(CREATE TABLE pairwise_enrollment .*?;)"\s*\)', SOURCE, re.S).group(1)
+# rustfmt can move the SQL argument to the next line; formatting is not part
+# of the transaction contract. Execute the actual SQL, with keys bound by
+# table rather than depending on source statement order.
+DELETE = re.findall(r'tx\s*\.\s*execute\s*\(\s*"(DELETE FROM (pairwise_(?:remote_peers|routes|identities)) WHERE blind_index\s*=\s*\?1)"', SOURCE)
 
 class PairwiseEnrollmentSchemaTests(unittest.TestCase):
     def setUp(self):
@@ -50,8 +53,10 @@ class PairwiseEnrollmentSchemaTests(unittest.TestCase):
         for commit in (False,True):
             self.db.execute('BEGIN IMMEDIATE')
             self.db.execute('UPDATE pairwise_enrollment SET ledger=? WHERE id=1', (b'y'*104,))
-            for sql,key in zip(DELETE,(b'p'*32,b'r'*32,b'i'*32)):
-                self.db.execute(sql,(key,))
+            keys = {'pairwise_remote_peers': b'p'*32, 'pairwise_routes': b'r'*32, 'pairwise_identities': b'i'*32}
+            self.assertEqual({table for _, table in DELETE}, set(keys))
+            for sql,table in DELETE:
+                self.db.execute(sql,(keys[table],))
             if commit:
                 self.db.commit()
             else:

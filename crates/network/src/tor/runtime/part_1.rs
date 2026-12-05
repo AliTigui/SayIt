@@ -55,11 +55,8 @@ use super::{TorEvent, TorServiceStatus, TorStatus};
 
 // Onion-service identity lifecycle policy.
 //
-// Only [`Self::Persistent`] is implemented. The other variants are explicit,
-// fail-closed placeholders so callers cannot accidentally assume that a
-// rotation or ephemeral policy exists. See
-// `docs/NETWORK_PRIVACY_AUDIT.md` for the lifecycle architecture.
-//use serde::{Serialize, Deserialize};
+// Persistent and per-session ephemeral identities are implemented. Scheduled
+// rotation is rejected until publication, overlap and contact migration exist.
 
 /// Onion-service identity lifecycle policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -77,10 +74,7 @@ pub enum OnionIdentityLifecycle {
 
 impl OnionIdentityLifecycle {
     pub fn is_supported(self) -> bool {
-        matches!(
-            self,
-            Self::Persistent | Self::Ephemeral | Self::Rotating { .. }
-        )
+        matches!(self, Self::Persistent | Self::Ephemeral)
     }
 
     pub fn description(self) -> &'static str {
@@ -93,7 +87,7 @@ impl OnionIdentityLifecycle {
                 // Static string not possible with fields; use a generic description.
                 // Callers needing details should format from fields.
                 let _ = (interval_days, grace_period_hours);
-                "rotating onion identity (scheduled rotation with bounded overlap; best-effort)"
+                "scheduled onion rotation (not available)"
             }
             Self::Ephemeral => "ephemeral onion identity (generated fresh per session)",
         }
